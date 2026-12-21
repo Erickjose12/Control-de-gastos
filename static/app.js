@@ -50,6 +50,8 @@ const state = {
   },
   deleteTransactionId: null,
   deleteTransactionIds: [],
+  papelera: { transactions: [], debts: [], ahorros: [], counts: {} },
+  pendingDeleteEntity: null,
   weddingAttachmentExpenseId: null,
   weddingPaymentExpenseId: null,
   weddingAttachmentPaymentId: null,
@@ -60,30 +62,360 @@ const state = {
   debtAttachmentPaymentId: null,
   debtDetailDebtId: null,
   importDebtId: null,
+  jobs: null,
+  jobPaymentJobId: null,
+  jobAttachmentPaymentId: null,
+  jobDepositPaymentId: null,
   debtImportTransactions: [],
   ahorroDetailAhorroId: null,
   ahorroMovementAhorroId: null,
   theme: localStorage.getItem("finanzas-theme") || "dark",
   uiBound: false,
+  charts: { category: null, trend: null, reportsCategory: null, reportsTrend: null },
+  activeReportTab: "summary",
 };
+
+// ---- Tablas: paginacion, filas por pagina, orden por columna, filtros y totales ----
+const PAGE_SIZES = [10, 25, 50, 100];
+let pageSize = PAGE_SIZES.includes(Number(localStorage.getItem("finanzas-page-size")))
+  ? Number(localStorage.getItem("finanzas-page-size"))
+  : PAGE_SIZES[0];
+document.documentElement.dataset.pageSize = String(pageSize);
+const pagerState = {}; // key -> { page, sig }
+const pagerRerender = {}; // key -> funcion que vuelve a pintar esa lista
+const sortState = {}; // key -> { col, dir } ; sin entrada = orden original
+
+function pagerSignature(...parts) {
+  // Cambiar de busqueda o de mes vuelve a la pagina 1.
+  return [...parts, $("monthInput")?.value || ""].join("|");
+}
+
+function sortRows(key, rows, accessors) {
+  const sort = sortState[key];
+  const get = sort && accessors[sort.col];
+  if (!get) return rows;
+  const dir = sort.dir === "desc" ? -1 : 1;
+  return [...rows].sort((a, b) => {
+    const x = get(a);
+    const y = get(b);
+    if (typeof x === "number" && typeof y === "number") return (x - y) * dir;
+    return String(x ?? "").localeCompare(String(y ?? ""), "es", { numeric: true, sensitivity: "base" }) * dir;
+  });
+}
+
+function toggleSort(th) {
+  const key = th.dataset.sortKey;
+  const col = th.dataset.sort;
+  const current = sortState[key];
+  if (!current || current.col !== col) sortState[key] = { col, dir: "asc" };
+  else if (current.dir === "asc") sortState[key] = { col, dir: "desc" };
+  else delete sortState[key];
+  const active = sortState[key];
+  document.querySelectorAll(`th[data-sort-key="${key}"]`).forEach((header) => {
+    const on = active && active.col === header.dataset.sort;
+    header.setAttribute("aria-sort", on ? (active.dir === "asc" ? "ascending" : "descending") : "none");
+  });
+  pagerRerender[key]?.();
+}
+
+document.addEventListener("click", (event) => {
+  const th = event.target.closest("th[data-sort]");
+  if (th) toggleSort(th);
+});
+
+document.addEventListener("keydown", (event) => {
+  if ((event.key === "Enter" || event.key === " ") && event.target.matches?.("th[data-sort]")) {
+    event.preventDefault();
+    toggleSort(event.target);
+  }
+});
+
+function paginate(key, items, anchorEl, rerender, sig = pagerSignature()) {
+  const fullSig = `${sig}|${pageSize}|${sortState[key] ? `${sortState[key].col}:${sortState[key].dir}` : ""}`;
+  const entry = pagerState[key] || (pagerState[key] = { page: 1, sig: fullSig });
+  if (entry.sig !== fullSig) {
+    entry.sig = fullSig;
+    entry.page = 1;
+  }
+  const total = items.length;
+  const pages = Math.max(1, Math.ceil(total / pageSize));
+  entry.page = Math.min(Math.max(entry.page, 1), pages);
+  pagerRerender[key] = rerender;
+
+  let host = document.getElementById(`pager-${key}`);
+  if (!host && anchorEl) {
+    host = document.createElement("div");
+    host.id = `pager-${key}`;
+    host.className = "pager";
+    host.dataset.pagerKey = key;
+    const after = anchorEl.closest(".table-wrap") || anchorEl;
+    // Con 10 filas por pagina la tabla ya cabe completa; con mas filas se desplaza con el encabezado fijo.
+    after.classList.add("paged");
+    after.insertAdjacentElement("afterend", host);
+  }
+  if (host) {
+    if (total <= PAGE_SIZES[0]) {
+      host.hidden = true;
+      host.innerHTML = "";
+    } else {
+      const from = (entry.page - 1) * pageSize + 1;
+      const to = Math.min(entry.page * pageSize, total);
+      host.hidden = false;
+      host.innerHTML = `
+        <label class="pager-size">Filas
+          <select data-pager-size aria-label="Filas por página">
+            ${PAGE_SIZES.map((size) => `<option value="${size}" ${size === pageSize ? "selected" : ""}>${size}</option>`).join("")}
+          </select>
+        </label>
+        <span>${from}-${to} de ${total}</span>
+        <button class="table-action" type="button" data-pager-dir="-1" ${entry.page <= 1 ? "disabled" : ""}>&lsaquo; Anterior</button>
+        <span>Pagina ${entry.page} de ${pages}</span>
+        <button class="table-action" type="button" data-pager-dir="1" ${entry.page >= pages ? "disabled" : ""}>Siguiente &rsaquo;</button>`;
+    }
+  }
+  return items.slice((entry.page - 1) * pageSize, entry.page * pageSize);
+}
+
+document.addEventListener("click", (event) => {
+  const button = event.target.closest(".pager button[data-pager-dir]");
+  if (!button || button.disabled) return;
+  const key = button.closest(".pager").dataset.pagerKey;
+  const entry = pagerState[key];
+  if (!entry) return;
+  entry.page += Number(button.dataset.pagerDir);
+  pagerRerender[key]?.();
+});
+
+document.addEventListener("change", (event) => {
+  const select = event.target.closest?.("[data-pager-size]");
+  if (!select) return;
+  pageSize = Number(select.value);
+  localStorage.setItem("finanzas-page-size", String(pageSize));
+  document.documentElement.dataset.pageSize = String(pageSize);
+  Object.values(pagerRerender).forEach((rerender) => {
+    try {
+      rerender();
+    } catch {
+      // una lista que ya no esta en pantalla no debe frenar a las demas
+    }
+  });
+});
+
+// Llena un <select> de filtro con los valores presentes en los datos y conserva la seleccion si sigue existiendo.
+function fillFilterSelect(id, values, allLabel) {
+  const select = $(id);
+  const previous = select.value;
+  const unique = [...new Set(values.filter(Boolean))].sort((a, b) => String(a).localeCompare(String(b), "es"));
+  select.innerHTML = `<option value="">${allLabel}</option>` + unique.map((value) => `<option value="${escapeHtml(value)}">${escapeHtml(value)}</option>`).join("");
+  select.value = unique.includes(previous) ? previous : "";
+  return select.value;
+}
+
+// Linea de resumen bajo el buscador: "Mostrando X de Y · Total ..."; parts = [{ label, value, className }]
+function renderTableSummary(id, shown, total, noun, parts = []) {
+  const target = $(id);
+  if (!target) return;
+  if (total === 0) {
+    target.innerHTML = "";
+    return;
+  }
+  const count = shown === total ? `${total} ${noun}` : `Mostrando ${shown} de ${total} ${noun}`;
+  target.innerHTML =
+    `<span>${count}</span>` +
+    parts.map((part) => `<span class="${part.className || ""}"><small>${part.label}</small> ${part.value}</span>`).join("");
+}
+
+function setClearFiltersButton(id, active) {
+  const button = $(id);
+  if (button) button.hidden = !active;
+}
 
 const DOLLAR_SALE_ACCOUNT = "BAC - Cuenta ahorro USD";
 const SAVINGS_ACCOUNT = "Banrural - Cuenta ahorro";
 const FUND_ACCOUNT = "GYT - Cuenta ahorro sueldo";
 const AHORRO_TYPES = ["Ahorro", "Fondo"];
 
-const fmtMoney = new Intl.NumberFormat("es-GT", {
+// Modo privacidad: con el ojo del encabezado activo, todo monto (tablas, tarjetas, graficos) se pinta
+// como "Q ••••". Todos los montos pasan por fmtMoney / fmtUsd, asi que se enmascara en un solo punto.
+const privacy = { on: localStorage.getItem("finanzas-privacy") === "1" };
+document.documentElement.dataset.privacy = privacy.on ? "on" : "off";
+
+const moneyFormat = new Intl.NumberFormat("es-GT", {
   style: "currency",
   currency: "GTQ",
   currencyDisplay: "narrowSymbol",
 });
 
-const fmtUsd = new Intl.NumberFormat("en-US", {
+const usdFormat = new Intl.NumberFormat("en-US", {
   style: "currency",
   currency: "USD",
 });
 
+const fmtMoney = { format: (value) => (privacy.on ? "Q ••••" : moneyFormat.format(value)) };
+const fmtUsd = { format: (value) => (privacy.on ? "US$ ••••" : usdFormat.format(value)) };
+
 const $ = (id) => document.getElementById(id);
+
+// ---- Avisos (toast) ----
+// toast(mensaje, { type: "success" | "error" | "info", actionLabel, onAction, duration })
+// Se apilan abajo a la derecha, se cierran solos (se pausan al pasar el mouse) y los lectores de pantalla los anuncian.
+const TOAST_ICONS = {
+  success: `<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>`,
+  error: `<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 8v5M12 16.5v.01"/></svg>`,
+  info: `<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 7.5v.01"/></svg>`,
+};
+const TOAST_MAX = 4;
+
+function toast(message, options = {}) {
+  const region = document.getElementById("toastRegion");
+  if (!region || !message) return null;
+  const type = options.type || "success";
+  // Un mismo aviso repetido no se apila: se reemplaza.
+  region.querySelectorAll(".toast").forEach((node) => {
+    if (node.dataset.message === message) node.remove();
+  });
+  while (region.children.length >= TOAST_MAX) region.firstElementChild.remove();
+
+  const node = document.createElement("div");
+  node.className = `toast ${type}`;
+  node.dataset.message = message;
+  node.setAttribute("role", type === "error" ? "alert" : "status");
+  node.innerHTML = `
+    <span class="toast-icon">${TOAST_ICONS[type] || TOAST_ICONS.info}</span>
+    <span class="toast-text"></span>
+    ${options.actionLabel ? `<button class="toast-action" type="button"></button>` : ""}
+    <button class="toast-close" type="button" aria-label="Cerrar aviso">&times;</button>`;
+  node.querySelector(".toast-text").textContent = message;
+
+  const duration = options.duration ?? (options.actionLabel ? 8000 : type === "error" ? 7000 : 4000);
+  let timer = null;
+  const close = () => {
+    clearTimeout(timer);
+    node.classList.add("leaving");
+    setTimeout(() => node.remove(), 180);
+  };
+  const arm = () => {
+    clearTimeout(timer);
+    if (duration > 0) timer = setTimeout(close, duration);
+  };
+  node.addEventListener("mouseenter", () => clearTimeout(timer));
+  node.addEventListener("mouseleave", arm);
+  node.querySelector(".toast-close").addEventListener("click", close);
+  const action = node.querySelector(".toast-action");
+  if (action) {
+    action.textContent = options.actionLabel;
+    action.addEventListener("click", async () => {
+      action.disabled = true;
+      close();
+      try {
+        await options.onAction?.();
+      } catch (error) {
+        toast(readableError(error) || "No se pudo completar la acción.", { type: "error" });
+      }
+    });
+  }
+  region.appendChild(node);
+  arm();
+  return node;
+}
+
+// Confirma un guardado: limpia el mensaje en linea del formulario y avisa con un toast.
+function done(statusId, message) {
+  const status = document.getElementById(statusId);
+  if (status) status.textContent = "";
+  toast(message, { type: "success" });
+}
+
+// Aviso de eliminacion con "Deshacer" cuando el servidor indica que la Papelera puede devolverlo todo.
+function toastDeleted(message, undo) {
+  if (!undo || !undo.trashIds?.length) {
+    toast(message, { type: "info" });
+    return;
+  }
+  toast(message, {
+    type: "info",
+    actionLabel: "Deshacer",
+    onAction: async () => {
+      for (const trashId of undo.trashIds) {
+        await api(`/api/papelera/${undo.kind}/${trashId}/restore`, { method: "POST" });
+      }
+      await Promise.all([refreshAfterPapeleraAction(), refreshMonthlyData(), loadDueSoon()]);
+      toast("Se restauró lo que eliminaste.", { type: "success" });
+    },
+  });
+}
+
+// ---- Estados vacios con guia ----
+// emptyState({ icon, title, text, actions: [{ label, type, target, primary }] })
+//   type: "focus" (lleva a un campo; "formId:campo" para campos por nombre), "view" (abre una pantalla),
+//         "clear" (limpia buscador/filtros: lista de ids separados por coma) o "click" (pulsa un elemento).
+const EMPTY_ICONS = {
+  inbox: `<path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.5 5.1 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.5-6.9A2 2 0 0 0 16.7 4H7.3a2 2 0 0 0-1.8 1.1z"/>`,
+  card: `<rect x="2" y="5" width="20" height="14" rx="2"/><path d="M2 10h20"/>`,
+  savings: `<path d="M19 7a7 7 0 0 0-13 3H4a1 1 0 0 0-1 1v2a1 1 0 0 0 1 1h1.5a7 7 0 0 0 3.5 3.7V20h3v-1.5h3V20h3v-3.3a4 4 0 0 0 2-3.4V11a4 4 0 0 0-1-4z"/>`,
+  money: `<circle cx="12" cy="12" r="9"/><path d="M14.5 9a2.5 2.5 0 0 0-2.5-1.5c-1.4 0-2.5.8-2.5 2s1 1.7 2.5 2 2.5.8 2.5 2-1.1 2-2.5 2A2.5 2.5 0 0 1 9.5 15M12 6v1.5M12 16.5V18"/>`,
+  house: `<path d="m3 11 9-8 9 8"/><path d="M5 10v10h14V10"/><path d="M10 20v-6h4v6"/>`,
+  briefcase: `<rect x="2" y="7" width="20" height="14" rx="2"/><path d="M16 21V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v16"/>`,
+  search: `<circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/>`,
+  calendar: `<rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/>`,
+  bank: `<path d="M3 10 12 4l9 6"/><path d="M5 10v8M9.5 10v8M14.5 10v8M19 10v8M3 21h18"/>`,
+};
+
+function emptyState({ icon = "inbox", title, text = "", actions = [] }) {
+  const buttons = actions
+    .map(
+      (action) =>
+        `<button type="button" class="${action.primary ? "primary" : "ghost"}" data-empty-action="${action.type}" data-empty-target="${escapeHtml(action.target)}">${action.label}</button>`,
+    )
+    .join("");
+  return `
+    <div class="empty-state">
+      <span class="empty-icon"><svg viewBox="0 0 24 24" width="26" height="26" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">${EMPTY_ICONS[icon] || EMPTY_ICONS.inbox}</svg></span>
+      <strong>${title}</strong>
+      ${text ? `<p>${text}</p>` : ""}
+      ${buttons ? `<div class="empty-actions">${buttons}</div>` : ""}
+    </div>`;
+}
+
+const emptyRow = (colspan, options) => `<tr><td class="empty-cell" colspan="${colspan}">${emptyState(options)}</td></tr>`;
+
+// Cuando hay datos pero la busqueda o los filtros no dejan ninguno.
+function noResultsState(noun, clearIds) {
+  return emptyState({
+    icon: "search",
+    title: `No encontramos ${noun}`,
+    text: "Prueba con otra palabra o quita los filtros.",
+    actions: [{ label: "Limpiar búsqueda y filtros", type: "clear", target: clearIds }],
+  });
+}
+
+document.addEventListener("click", (event) => {
+  const button = event.target.closest("[data-empty-action]");
+  if (!button) return;
+  const type = button.dataset.emptyAction;
+  const target = button.dataset.emptyTarget;
+  const openView = (viewId) => document.querySelector(`.nav-item[data-view="${viewId}"]`)?.click();
+  if (type === "view") {
+    openView(target);
+  } else if (type === "click") {
+    document.getElementById(target)?.click();
+  } else if (type === "clear") {
+    target.split(",").forEach((id) => {
+      const field = document.getElementById(id);
+      if (!field) return;
+      field.value = "";
+      field.dispatchEvent(new Event(field.tagName === "SELECT" ? "change" : "input", { bubbles: true }));
+    });
+  } else if (type === "focus") {
+    const [formId, fieldName] = target.split(":");
+    const field = fieldName ? document.getElementById(formId)?.elements[fieldName] : document.getElementById(formId);
+    if (!field) return;
+    const view = field.closest(".view-section");
+    if (view && !view.classList.contains("active")) openView(view.id);
+    field.scrollIntoView({ behavior: "smooth", block: "center" });
+    setTimeout(() => field.focus({ preventScroll: true }), 250);
+  }
+});
 
 function currentUsdRate() {
   const value = Number($("importExchangeRate")?.value);
@@ -94,9 +426,12 @@ function applyTheme(theme) {
   state.theme = theme === "light" ? "light" : "dark";
   document.documentElement.dataset.theme = state.theme;
   localStorage.setItem("finanzas-theme", state.theme);
-  $("themeToggleText").textContent = state.theme === "light" ? "Light" : "Dark";
-  $("themeToggle").setAttribute("aria-label", state.theme === "light" ? "Cambiar a modo oscuro" : "Cambiar a modo claro");
-  document.querySelector(".theme-toggle-icon").textContent = state.theme === "light" ? "\u2600" : "\u263E";
+  // La etiqueta dice a que modo se cambia; el sol o la luna resaltado muestra el modo actual.
+  const toggle = $("themeToggle");
+  $("themeToggleText").textContent = state.theme === "light" ? "Modo oscuro" : "Modo claro";
+  toggle.setAttribute("aria-label", state.theme === "light" ? "Cambiar a modo oscuro" : "Cambiar a modo claro");
+  toggle.setAttribute("aria-checked", String(state.theme === "dark"));
+  toggle.dataset.mode = state.theme;
 }
 
 async function api(path, options = {}) {
@@ -130,8 +465,6 @@ async function boot() {
   hideLogin();
   const logoutBtn = $("logoutBtn");
   if (logoutBtn) logoutBtn.hidden = AUTH_DISABLED;
-  const separator = document.querySelector(".brand-actions-separator");
-  if (separator) separator.hidden = AUTH_DISABLED;
   try {
     await load();
   } catch (error) {
@@ -142,7 +475,15 @@ async function boot() {
 function readableError(error) {
   const text = String(error?.message || error || "Ocurrio un error");
   const match = text.match(/<p>Message:\s*([^<]+)<\/p>/i);
-  return match ? match[1].replaceAll("..", ".") : text;
+  if (match) return match[1].replaceAll("..", ".");
+  // Las respuestas de error en JSON ({"ok": false, "message": "..."}) se muestran solo con el mensaje.
+  try {
+    const parsed = JSON.parse(text);
+    if (parsed && typeof parsed.message === "string") return parsed.message;
+  } catch (parseError) {
+    // No era JSON: se muestra el texto tal cual.
+  }
+  return text;
 }
 
 function optionList(values, selected) {
@@ -151,15 +492,23 @@ function optionList(values, selected) {
     .join("");
 }
 
+// "Hoy" segun la hora de esta computadora (no UTC): pasadas las 6 pm en Guatemala, toISOString()
+// ya devuelve la fecha de manana.
+function todayLocalIso() {
+  const now = new Date();
+  const pad = (value) => String(value).padStart(2, "0");
+  return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+}
+
 function defaultDateForSelectedMonth() {
   const selectedMonth = $("monthInput").value;
-  const today = new Date().toISOString().slice(0, 10);
+  const today = todayLocalIso();
   if (!selectedMonth) return today;
   return today.startsWith(selectedMonth) ? today : `${selectedMonth}-01`;
 }
 
 function setWeddingDefaultDates() {
-  const today = new Date().toISOString().slice(0, 10);
+  const today = todayLocalIso();
   $("weddingExpenseForm").elements.date.value = today;
   $("weddingExpenseForm").elements.paymentDate.value = today;
 }
@@ -240,11 +589,15 @@ function renderImportTotals() {
 async function load() {
   applyTheme(state.theme);
   state.meta = await api("/api/meta");
+  loadProfile();
   if (state.meta.latestMonth) {
     $("monthInput").value = state.meta.latestMonth;
   }
   $("accountSelect").innerHTML = optionList(state.meta.accounts, "GYT - Cuenta ahorro sueldo");
-  $("manualAccount").innerHTML = optionList([DOLLAR_SALE_ACCOUNT], DOLLAR_SALE_ACCOUNT);
+  $("manualAccount").innerHTML = optionList(state.meta.accounts, DOLLAR_SALE_ACCOUNT);
+  $("housePaymentAccount").innerHTML = optionList(state.meta.accounts, SAVINGS_ACCOUNT);
+  $("weddingPaymentAccount").innerHTML = optionList(state.meta.accounts, SAVINGS_ACCOUNT);
+  $("weddingInitialPaymentAccount").innerHTML = optionList(state.meta.accounts, SAVINGS_ACCOUNT);
   $("cashExpenseCategory").innerHTML = optionList(state.meta.expenseCategories, "Otros gastos");
   $("manualForm").elements.date.value = defaultDateForSelectedMonth();
   $("cashExpenseDate").value = defaultDateForSelectedMonth();
@@ -270,6 +623,9 @@ async function refreshAll() {
     loadAhorros(),
     loadReports(),
     loadImportExchangeRate(),
+    loadPapelera(),
+    loadDueSoon(),
+    loadJobs(),
   ]);
 }
 
@@ -279,8 +635,67 @@ async function loadAhorros() {
 }
 
 async function loadDebts() {
-  state.debts = await api("/api/debts/state");
+  const month = $("monthInput").value;
+  const data = await api(`/api/debts/state?month=${encodeURIComponent(month)}`);
+  if ($("monthInput").value !== month) return;
+  state.debts = data;
   renderDebts();
+}
+
+async function loadPapelera() {
+  state.papelera = await api("/api/papelera");
+  renderPapelera();
+}
+
+function papeleraRowHtml(kind, item) {
+  let badge = "Movimiento";
+  let title = "";
+  let subtitle = "";
+  if (kind === "transaction") {
+    title = `${fmtMoney.format(item.amount)} · ${escapeHtml(item.type)}`;
+    subtitle = `${escapeHtml(formatDisplayDate(item.date))} · ${escapeHtml(item.description || "")}`;
+    if (item.cascadeLabel) subtitle += ` · ${escapeHtml(item.cascadeLabel)}`;
+  } else if (kind === "debt") {
+    badge = "Deuda";
+    title = `${escapeHtml(item.name)} · ${fmtMoney.format(item.current_balance)}`;
+    subtitle = [item.type, item.bank].filter(Boolean).map(escapeHtml).join(" · ");
+  } else {
+    badge = "Ahorro";
+    title = escapeHtml(item.name);
+    subtitle = [item.type, item.bank].filter(Boolean).map(escapeHtml).join(" · ");
+  }
+  return `
+    <div class="wedding-payment-row" data-papelera-kind="${kind}" data-trash-id="${item.trash_id}">
+      <div class="wedding-payment-row-main">
+        <strong>${title}</strong>
+        <small>${subtitle}</small>
+      </div>
+      <div class="wedding-payment-row-actions">
+        <span class="pill">${badge}</span>
+        <button class="table-action success-text" type="button" data-papelera-action="restore">Restaurar</button>
+        <button class="table-action danger-text" type="button" data-papelera-action="purge">Eliminar definitivamente</button>
+      </div>
+    </div>`;
+}
+
+function renderPapelera() {
+  const data = state.papelera || {};
+  const rows = [
+    ...(data.transactions || []).map((item) => papeleraRowHtml("transaction", item)),
+    ...(data.debts || []).map((item) => papeleraRowHtml("debt", item)),
+    ...(data.ahorros || []).map((item) => papeleraRowHtml("ahorro", item)),
+  ];
+  const pagedRows = paginate("papelera", rows, $("papeleraList"), renderPapelera);
+  $("papeleraList").innerHTML = rows.length
+    ? pagedRows.join("")
+    : `<p class="wedding-payment-history-empty">La papelera esta vacia.</p>`;
+  const total = data.counts?.total || 0;
+  $("openPapeleraBtn").textContent = total > 0 ? `Papelera (${total})` : "Papelera";
+  $("papeleraEmptyBtn").hidden = total === 0;
+}
+
+async function refreshAfterPapeleraAction() {
+  await Promise.all([loadPapelera(), loadDashboard(), loadDebts(), loadAhorros()]);
 }
 
 async function loadImportExchangeRate() {
@@ -306,7 +721,11 @@ async function loadImports() {
 
 async function loadDashboard() {
   const month = $("monthInput").value;
-  state.dashboard = await api(`/api/dashboard?month=${encodeURIComponent(month)}`);
+  const data = await api(`/api/dashboard?month=${encodeURIComponent(month)}`);
+  // El usuario pudo cambiar el mes mientras esta peticion estaba en curso; si ya no
+  // coincide, esta respuesta quedo vieja y aplicarla pisaria los datos del mes actual.
+  if ($("monthInput").value !== month) return;
+  state.dashboard = data;
   renderDashboard();
 }
 
@@ -315,15 +734,32 @@ async function loadWedding() {
   renderWedding();
 }
 
+async function loadJobs() {
+  const month = $("monthInput").value;
+  const data = await api(`/api/jobs/state?month=${encodeURIComponent(month)}`);
+  if ($("monthInput").value !== month) return;
+  state.jobs = data;
+  renderJobs();
+}
+
+async function loadDueSoon() {
+  state.dueSoon = await api(`/api/dashboard/due-soon?days=${dueWindowDays()}`);
+  renderDueSoon();
+}
+
 async function loadHouse() {
   const month = $("monthInput").value;
-  state.house = await api(`/api/house/state?month=${encodeURIComponent(month)}`);
+  const data = await api(`/api/house/state?month=${encodeURIComponent(month)}`);
+  if ($("monthInput").value !== month) return;
+  state.house = data;
   renderHouse();
 }
 
 async function loadReports() {
   const month = $("monthInput").value;
-  state.reports = await api(`/api/reports?month=${encodeURIComponent(month)}`);
+  const data = await api(`/api/reports?month=${encodeURIComponent(month)}`);
+  if ($("monthInput").value !== month) return;
+  state.reports = data;
   renderReports();
 }
 
@@ -331,33 +767,49 @@ function renderMonthlyControl() {
   const data = state.monthlyControl || {};
   const budget = Number(data.budget || 0);
   const remaining = Number(data.remaining || 0);
-  $("monthlyBudgetKpi").textContent = fmtMoney.format(budget);
-  $("monthlyDebitKpi").textContent = fmtMoney.format(Number(data.importedDebits || 0));
-  $("monthlyRemainingKpi").textContent = fmtMoney.format(remaining);
+  $("monthlyBudgetKpi").textContent = fmtMoney.format(remaining);
+  $("monthlyDebitKpi").textContent = fmtMoney.format(Number(data.totalDebits || 0));
   $("monthlyBudgetAmount").value = Number.isFinite(budget) ? budget.toFixed(2) : "0.00";
-  $("monthlyRemainingCard").classList.toggle("negative", remaining < 0);
+  $("monthlyBudgetCard").classList.toggle("negative", remaining < 0);
 }
 
 async function loadMonthlyControl() {
   const month = $("monthInput").value;
-  state.monthlyControl = await api(`/api/monthly-control?month=${encodeURIComponent(month)}`);
+  const data = await api(`/api/monthly-control?month=${encodeURIComponent(month)}`);
+  if ($("monthInput").value !== month) return;
+  state.monthlyControl = data;
   renderMonthlyControl();
 }
 
 async function refreshMonthlyData() {
-  await Promise.all([loadDashboard(), loadMonthlyControl(), loadDebts(), loadAhorros()]);
+  await Promise.all([loadDashboard(), loadMonthlyControl(), loadDebts(), loadAhorros(), loadPapelera(), loadJobs()]);
 }
+function monthlySavingsNet(transactions) {
+  // Los movimientos de Ahorro/Fondo quedan vinculados a ahorro_id y por eso build_dashboard()
+  // los excluye de sus totales (para no contarlos dos veces); el ahorro real de este mes hay
+  // que recalcularlo aparte a partir de savingsTransactions. Solo cuentan las entradas al
+  // ahorro (Ahorro/Transferencia a fondo/Venta USD); las salidas ("Gasto") no restan aqui,
+  // ya que esto es "cuanto ahorraste este mes", no el neto contra lo que sacaste.
+  return (transactions || []).reduce((sum, tx) => {
+    if (tx.type === "Gasto") return sum;
+    return sum + Number(tx.amount || 0);
+  }, 0);
+}
+
 function renderDashboard() {
   const data = state.dashboard;
   $("incomeKpi").textContent = fmtMoney.format(data.income);
   $("expenseKpi").textContent = fmtMoney.format(data.expenses);
   $("balanceKpi").textContent = fmtMoney.format(data.available);
   $("initialBalanceKpi").textContent = fmtMoney.format(data.initialBalance || 0);
-  $("rateKpi").textContent = `${fmtMoney.format(data.savings)} / ${Math.round(data.savingsRate * 100)}%`;
+  const savingsNet = monthlySavingsNet(data.savingsTransactions);
+  $("rateKpi").textContent = data.income
+    ? `${fmtMoney.format(savingsNet)} / ${Math.round((savingsNet / data.income) * 100)}%`
+    : fmtMoney.format(savingsNet);
 
   $("accountSummary").innerHTML =
     (data.byBank || []).length === 0
-      ? `<p class="empty">Sin movimientos por banco en este mes.</p>`
+      ? emptyState({ icon: "bank", title: "Sin movimientos por banco", text: "Aparecerán cuando registres o importes movimientos de este mes." })
       : data.byBank
           .map((item) => {
             const tone = item.net >= 0 ? "positive" : "negative";
@@ -370,33 +822,65 @@ function renderDashboard() {
                 <div class="bank-summary-grid">
                   <span class="income"><small>Ingresos</small>${fmtMoney.format(item.income || 0)}</span>
                   <span class="expense"><small>Gastos</small>${fmtMoney.format(item.expenses || 0)}</span>
+                  ${item.transfers ? `<span class="expense"><small>Pagos de tarjeta/deuda</small>${fmtMoney.format(item.transfers)}</span>` : ""}
                 </div>
               </div>`;
           })
           .join("");
 
+  // "Venta USD" tiene su propia seccion dedicada (Venta dolares) y los pagos de empresas
+  // viven en Trabajos; se excluyen aqui para no duplicar la misma fila en dos secciones,
+  // igual que ya pasa con Ahorro/Fondo. Siguen contando en los totales del mes.
+  const movementsThisSection = data.transactions.filter((tx) => tx.type !== "Venta USD" && !tx.from_job);
   const transactionQuery = normalizeSearch($("transactionsSearch").value);
-  const filteredTransactions = data.transactions.filter((tx) =>
-    matchesSearch(
-      [
-        tx.date,
-        tx.type,
-        tx.category,
-        tx.account,
-        tx.description,
-        fmtMoney.format(tx.amount),
-        tx.source_import_id ? "Importado" : "Manual",
-      ],
-      transactionQuery,
-    ),
+  const typeFilter = fillFilterSelect("transactionsTypeFilter", movementsThisSection.map((tx) => tx.type), "Todos");
+  const categoryFilter = fillFilterSelect("transactionsCategoryFilter", movementsThisSection.map((tx) => tx.category), "Todas");
+  const accountFilter = fillFilterSelect("transactionsAccountFilter", movementsThisSection.map((tx) => tx.account), "Todas");
+  const originFilter = $("transactionsOriginFilter").value;
+  const originOf = (tx) => (tx.source_import_id ? "Importado" : "Manual");
+  const matchedTransactions = movementsThisSection.filter(
+    (tx) =>
+      (!typeFilter || tx.type === typeFilter) &&
+      (!categoryFilter || tx.category === categoryFilter) &&
+      (!accountFilter || tx.account === accountFilter) &&
+      (!originFilter || originOf(tx) === originFilter) &&
+      matchesSearch(
+        [tx.date, tx.type, tx.category, tx.account, tx.description, fmtMoney.format(tx.amount), originOf(tx)],
+        transactionQuery,
+      ),
+  );
+  const filteredTransactions = sortRows("transactions", matchedTransactions, {
+    date: (tx) => tx.date,
+    type: (tx) => tx.type,
+    category: (tx) => tx.category,
+    account: (tx) => tx.account,
+    description: (tx) => tx.description,
+    amount: (tx) => Number(tx.amount || 0),
+    origin: originOf,
+  });
+  setClearFiltersButton("transactionsClearFilters", Boolean(typeFilter || categoryFilter || accountFilter || originFilter));
+  const totalsByType = (type) => matchedTransactions.filter((tx) => tx.type === type).reduce((sum, tx) => sum + Number(tx.amount || 0), 0);
+  renderTableSummary(
+    "transactionsSummary",
+    matchedTransactions.length,
+    movementsThisSection.length,
+    "movimientos",
+    [["Ingreso", "Ingresos"], ["Gasto", "Gastos"], ["Ahorro", "Ahorro"], ["Transferencia", "Transferencias"]]
+      .map(([type, label]) => ({ type, label, total: totalsByType(type) }))
+      .filter((part) => part.total !== 0)
+      .map((part) => ({ label: part.label, value: fmtMoney.format(part.total), className: amountClassForType(part.type) })),
   );
 
+  const pagedTransactions = paginate(
+    "transactions", filteredTransactions, $("transactionsBody"), renderDashboard,
+    pagerSignature(transactionQuery, typeFilter, categoryFilter, accountFilter, originFilter),
+  );
   $("transactionsBody").innerHTML =
-    data.transactions.length === 0
-      ? `<tr><td class="empty" colspan="9">Sin movimientos registrados.</td></tr>`
+    movementsThisSection.length === 0
+      ? emptyRow(9, { icon: "inbox", title: "Aún no hay movimientos en este mes", text: "Registra un gasto en efectivo o importa el estado de cuenta de una tarjeta desde «Tus deudas». Si esperabas ver datos, revisa el mes en el selector de arriba.", actions: [{ label: "Registrar gasto", type: "focus", target: "cashExpenseDescription", primary: true }] })
       : filteredTransactions.length === 0
-        ? `<tr><td class="empty" colspan="9">No hay movimientos que coincidan con la busqueda.</td></tr>`
-        : filteredTransactions
+        ? emptyRow(9, { icon: "search", title: "No encontramos movimientos", text: "Prueba con otra palabra o quita los filtros.", actions: [{ label: "Limpiar búsqueda y filtros", type: "clear", target: "transactionsSearch,transactionsTypeFilter,transactionsCategoryFilter,transactionsAccountFilter,transactionsOriginFilter" }] })
+        : pagedTransactions
           .map(
             (tx) => `
             <tr data-transaction-id="${tx.id}">
@@ -420,6 +904,264 @@ function renderDashboard() {
           .join("");
   updateBulkDeleteState();
   renderSavingSales();
+  renderDashboardKpiExtras();
+}
+
+function cssVar(name) {
+  return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+}
+
+function chartPalette() {
+  return ["--violet", "--blue", "--teal", "--green", "--amber", "--red"].map(cssVar).filter(Boolean);
+}
+
+function renderDashboardKpiExtras() {
+  const dashboard = state.dashboard;
+  if (!dashboard) return;
+  const net = Number(dashboard.income || 0) - Number(dashboard.expenses || 0);
+  $("dashboardNetKpi").textContent = fmtMoney.format(net);
+  $("dashboardNetKpi").classList.toggle("negative-text", net < 0);
+  $("dashboardSavingsTotalKpi").textContent = fmtMoney.format(state.ahorros?.totalBalance || 0);
+}
+
+function renderDashboardCategoryChart() {
+  if (typeof Chart === "undefined") return;
+  const canvas = $("dashboardCategoryChart");
+  const byCategory = state.reports?.byCategory || [];
+  const hasData = byCategory.length > 0;
+  $("dashboardCategoryEmpty").hidden = hasData;
+  canvas.hidden = !hasData;
+  if (!hasData) {
+    if (state.charts.category) {
+      state.charts.category.destroy();
+      state.charts.category = null;
+    }
+    return;
+  }
+  const labels = byCategory.map(([category]) => category);
+  const values = byCategory.map(([, amount]) => Number(amount || 0));
+  const palette = chartPalette();
+  const colors = labels.map((_, index) => palette[index % palette.length] || "#8292b5");
+  const textColor = cssVar("--ink");
+  if (state.charts.category) {
+    state.charts.category.destroy();
+  }
+  state.charts.category = new Chart(canvas, {
+    type: "doughnut",
+    data: { labels, datasets: [{ data: values, backgroundColor: colors, borderWidth: 0 }] },
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      plugins: {
+        legend: { position: "bottom", labels: { color: textColor, boxWidth: 12, padding: 10, font: { size: 11 } } },
+        tooltip: { callbacks: { label: (ctx) => `${ctx.label}: ${fmtMoney.format(ctx.parsed)}` } },
+      },
+    },
+  });
+}
+
+function renderDashboardTrendChart() {
+  if (typeof Chart === "undefined") return;
+  const canvas = $("dashboardTrendChart");
+  const trend = state.reports?.trend || [];
+  const labels = trend.map((item) => reportMonthLabel(item.month));
+  const textColor = cssVar("--ink");
+  const gridColor = cssVar("--line");
+  const data = {
+    labels,
+    datasets: [
+      {
+        label: "Ingresos",
+        data: trend.map((item) => Number(item.income || 0)),
+        borderColor: cssVar("--green"),
+        backgroundColor: cssVar("--green"),
+        tension: 0.3,
+      },
+      {
+        label: "Gastos",
+        data: trend.map((item) => Number(item.expenses || 0)),
+        borderColor: cssVar("--red"),
+        backgroundColor: cssVar("--red"),
+        tension: 0.3,
+      },
+    ],
+  };
+  if (state.charts.trend) {
+    state.charts.trend.destroy();
+  }
+  state.charts.trend = new Chart(canvas, {
+    type: "line",
+    data,
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      scales: {
+        x: { ticks: { color: textColor }, grid: { color: gridColor } },
+        y: { ticks: { color: textColor, callback: (value) => (privacy.on ? "" : fmtMoney.format(value)) }, grid: { color: gridColor } },
+      },
+      plugins: {
+        legend: { position: "bottom", labels: { color: textColor } },
+        tooltip: { callbacks: { label: (ctx) => `${ctx.dataset.label}: ${fmtMoney.format(ctx.parsed.y)}` } },
+      },
+    },
+  });
+}
+
+function renderDashboardRecurring() {
+  const summary = state.reports?.recurringSummary || {};
+  const due = Number(summary.dueThisMonth || 0);
+  const paid = Number(summary.paidThisMonth || 0);
+  const pending = Number(summary.pendingThisMonth || 0);
+  const monthlyEquivalent = Number(summary.monthlyEquivalent || 0);
+  if (!monthlyEquivalent && !due) {
+    $("dashboardRecurringSummary").innerHTML = `<p class="empty">Sin gastos recurrentes activos.</p>`;
+    return;
+  }
+  const progress = due > 0 ? Math.round((paid / due) * 100) : 100;
+  $("dashboardRecurringSummary").innerHTML = `
+    <article class="report-bank-card">
+      <div class="report-bank-card-head">
+        <div>
+          <strong>Recurrentes del mes</strong>
+          <small>${progress}% pagado</small>
+        </div>
+        <div>
+          <small>Pendiente</small>
+          <span class="${pending > 0 ? "negative" : "positive"}">${fmtMoney.format(pending)}</span>
+        </div>
+      </div>
+      <div class="report-mini-track">
+        <div class="report-mini-fill" style="width:${Math.min(100, Math.max(0, progress))}%"></div>
+      </div>
+      <div class="report-bank-metrics">
+        <span class="income"><small>Pagado</small>${fmtMoney.format(paid)}</span>
+        <span class="expense"><small>Debido este mes</small>${fmtMoney.format(due)}</span>
+        <span><small>Equivalente mensual</small>${fmtMoney.format(monthlyEquivalent)}</span>
+      </div>
+    </article>`;
+}
+
+const DUE_WINDOWS = [7, 15, 30];
+const DUE_GROUP_LIMIT = 6;
+
+function dueWindowDays() {
+  const saved = Number(localStorage.getItem("finanzas-due-days"));
+  return DUE_WINDOWS.includes(saved) ? saved : 15;
+}
+
+function dueViewAvailable(view) {
+  // Un modulo oculto del menu (p. ej. Gastos de boda) no se abre desde el Dashboard.
+  if (!view) return false;
+  const nav = document.querySelector(`.nav-item[data-view="${view}"]`);
+  return Boolean(nav && !nav.hidden);
+}
+
+function dueBadge(item) {
+  if (item.overdue) return { top: String(-item.days), bottom: item.days === -1 ? "día atraso" : "días atraso", tone: "overdue" };
+  if (item.days === 0) return { top: "Hoy", bottom: "vence", tone: "today" };
+  return { top: String(item.days), bottom: item.days === 1 ? "día" : "días", tone: item.days <= 3 ? "soon" : "ok" };
+}
+
+function dueRowHtml(item) {
+  const badge = dueBadge(item);
+  const clickable = dueViewAvailable(item.view);
+  const tag = clickable ? "button" : "div";
+  const attrs = clickable ? `type="button" data-due-view="${escapeHtml(item.view)}" title="Abrir ${escapeHtml(item.sourceLabel)}"` : "";
+  const amount = item.amount === null || item.amount === undefined
+    ? `<strong class="due-amount-unknown">Monto sin definir</strong>`
+    : `<strong>${fmtMoney.format(item.amount)}</strong>`;
+  const note = item.amountNote ? `${escapeHtml(item.amountNote)} · ` : "";
+  return `
+    <${tag} class="due-row ${badge.tone}" ${attrs}>
+      <span class="due-badge"><b>${escapeHtml(badge.top)}</b><small>${escapeHtml(badge.bottom)}</small></span>
+      <span class="due-main">
+        <strong>${escapeHtml(item.title)} <span class="due-tag">${escapeHtml(item.sourceLabel)}</span></strong>
+        <small>${escapeHtml(item.subtitle || "")}${item.usdBalance ? ` · saldo ${escapeHtml(fmtUsd.format(item.usdBalance))}` : ""}</small>
+      </span>
+      <span class="due-amount">${amount}<small>${note}${escapeHtml(item.label)}</small></span>
+    </${tag}>`;
+}
+
+function renderDueSoon() {
+  const target = $("dashboardDueSoon");
+  if (!target) return;
+  const days = state.dueSoon?.windowDays || dueWindowDays();
+  document.querySelectorAll("[data-due-days]").forEach((button) => {
+    const active = Number(button.dataset.dueDays) === days;
+    button.classList.toggle("active", active);
+    button.setAttribute("aria-pressed", String(active));
+  });
+
+  const items = state.dueSoon?.items || [];
+  const overdue = items.filter((item) => item.overdue);
+  const upcoming = items.filter((item) => !item.overdue);
+  const total = (list) => list.reduce((sum, item) => sum + Number(item.amount || 0), 0);
+  const withoutAmount = items.filter((item) => item.amount === null || item.amount === undefined).length;
+
+  if (items.length === 0) {
+    $("dueSoonSummary").innerHTML = "";
+    target.innerHTML = `
+      ${emptyState({ icon: "calendar", title: `Nada vence en los próximos ${days} días`, text: "Para que aparezcan tus pagos, indica el día de pago en tus tarjetas y préstamos, y el día de vencimiento de la casa.", actions: [{ label: "Tarjetas y préstamos", type: "view", target: "movementsView" }, { label: "Gastos de la casa", type: "view", target: "houseView" }] })}`;
+    return;
+  }
+
+  const chip = (tone, label, value, detail) => `
+    <div class="due-chip ${tone}"><span>${label}</span><strong>${value}</strong>${detail ? `<small>${detail}</small>` : ""}</div>`;
+  const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+  $("dueSoonSummary").innerHTML = [
+    overdue.length ? chip("overdue", "Vencidos", fmtMoney.format(total(overdue)), plural(overdue.length, "pago", "pagos")) : "",
+    chip("ok", `Próximos ${days} días`, fmtMoney.format(total(upcoming)), plural(upcoming.length, "pago", "pagos")),
+    withoutAmount ? chip("muted", "Sin monto definido", String(withoutAmount), "no suman al total") : "",
+  ].join("");
+
+  const groups = [
+    ["Vencidos", overdue],
+    ["Esta semana", upcoming.filter((item) => item.days <= 7)],
+    ["Más adelante", upcoming.filter((item) => item.days > 7)],
+  ];
+  const expanded = state.dueExpanded || (state.dueExpanded = {});
+  target.innerHTML = groups
+    .filter(([, list]) => list.length)
+    .map(([title, list]) => {
+      const open = expanded[title];
+      const shown = open ? list : list.slice(0, DUE_GROUP_LIMIT);
+      const hidden = list.length - shown.length;
+      const toggle = list.length > DUE_GROUP_LIMIT
+        ? `<button class="due-more" type="button" data-due-more="${title}">${open ? "Mostrar menos" : `Mostrar ${hidden} más`}</button>`
+        : "";
+      return `
+      <h3 class="due-group-title">${title} <span>${list.length}</span></h3>
+      ${shown.map(dueRowHtml).join("")}${toggle}`;
+    })
+    .join("");
+}
+
+document.addEventListener("click", (event) => {
+  const windowButton = event.target.closest("[data-due-days]");
+  if (windowButton) {
+    localStorage.setItem("finanzas-due-days", windowButton.dataset.dueDays);
+    loadDueSoon();
+    return;
+  }
+  const more = event.target.closest("[data-due-more]");
+  if (more) {
+    const key = more.dataset.dueMore;
+    state.dueExpanded = { ...state.dueExpanded, [key]: !state.dueExpanded?.[key] };
+    renderDueSoon();
+    return;
+  }
+  const row = event.target.closest("[data-due-view]");
+  if (row) document.querySelector(`.nav-item[data-view="${row.dataset.dueView}"]`)?.click();
+});
+
+function renderDashboardExtras() {
+  if (state.dueSoon && $("summaryView")) renderDueSoon();
+  if (!state.reports || !$("summaryView")) return;
+  renderDashboardKpiExtras();
+  renderDashboardCategoryChart();
+  renderDashboardTrendChart();
+  renderDashboardGoals(state.reports.wedding || {}, state.reports.house || {});
+  renderDashboardRecurring();
 }
 
 function reportMonthLabel(month) {
@@ -456,21 +1198,27 @@ function renderReportBreakdown(targetId, rows, emptyText) {
 
 function renderComparisonCard(label, metric, toneWhenUp = "positive") {
   const delta = Number(metric?.delta || 0);
-  const percent = Number(metric?.percent || 0);
+  const hasPercent = metric?.percent !== null && metric?.percent !== undefined;
   const tone =
     delta === 0 ? "neutral" : delta > 0 ? toneWhenUp : toneWhenUp === "positive" ? "negative" : "positive";
   const sign = delta > 0 ? "+" : "";
-  const percentText = delta === 0 ? "0%" : `${sign}${Math.round(percent * 100)}%`;
+  // El porcentaje solo tiene signo propio cuando viene de una base positiva real (ver
+  // compare_metric en server.py); si no, mostramos solo el monto para no dar un "+-100%".
+  const percentText = !hasPercent
+    ? null
+    : delta === 0
+      ? "0%"
+      : `${Math.round(Number(metric.percent) * 100)}%`;
   return `
     <article class="comparison-card ${tone}">
       <span>${escapeHtml(label)}</span>
       <strong>${fmtMoney.format(metric?.current || 0)}</strong>
       <small>Antes: ${fmtMoney.format(metric?.previous || 0)}</small>
-      <em>${sign}${fmtMoney.format(delta)} · ${percentText}</em>
+      <em>${sign}${fmtMoney.format(delta)}${percentText !== null ? ` · ${percentText}` : ""}</em>
     </article>`;
 }
 
-function renderReportGoals(wedding, house) {
+function goalsCardsHtml(wedding, house) {
   const cards = [];
   if (wedding.hasData) {
     const progress = Math.round(Number(wedding.progress || 0) * 100);
@@ -510,8 +1258,19 @@ function renderReportGoals(wedding, house) {
         </div>
       </article>`);
   }
+  return cards;
+}
+
+function renderReportGoals(wedding, house) {
+  const cards = goalsCardsHtml(wedding, house);
   $("reportGoalsPanel").hidden = cards.length === 0;
   $("reportGoalsSummary").innerHTML = cards.join("");
+}
+
+function renderDashboardGoals(wedding, house) {
+  const cards = goalsCardsHtml(wedding, house);
+  $("dashboardGoalsPanel").hidden = cards.length === 0;
+  $("dashboardGoalsSummary").innerHTML = cards.join("");
 }
 
 function renderReports() {
@@ -519,9 +1278,9 @@ function renderReports() {
   const summary = data.summary || {};
   $("reportIncomeKpi").textContent = fmtMoney.format(summary.income || 0);
   $("reportExpenseKpi").textContent = fmtMoney.format(summary.expenses || 0);
-  $("reportSavingsKpi").textContent = `${fmtMoney.format(summary.savings || 0)} / ${Math.round(
-    Number(summary.savingsRate || 0) * 100,
-  )}%`;
+  $("reportSavingsKpi").textContent = summary.income
+    ? `${fmtMoney.format(summary.savings || 0)} / ${Math.round(Number(summary.savingsRate || 0) * 100)}%`
+    : fmtMoney.format(summary.savings || 0);
   $("reportBalanceKpi").textContent = fmtMoney.format(summary.balance || 0);
 
   const expenseChange = Number(summary.expenseChange || 0);
@@ -546,7 +1305,7 @@ function renderReports() {
   const banks = data.byBank || [];
   $("reportBankSummary").innerHTML =
     banks.length === 0
-      ? `<p class="empty">Sin movimientos por banco en este mes.</p>`
+      ? emptyState({ icon: "bank", title: "Sin movimientos por banco", text: "Aparecerán cuando registres o importes movimientos de este mes." })
       : banks
           .map((bank) => {
             const tone = Number(bank.net || 0) >= 0 ? "positive" : "negative";
@@ -570,46 +1329,8 @@ function renderReports() {
           })
           .join("");
 
-  const trend = data.trend || [];
-  const maxValue = Math.max(
-    ...trend.flatMap((row) => [Number(row.income || 0), Number(row.expenses || 0), Number(row.savings || 0)]),
-    1,
-  );
-  $("reportTrendChart").innerHTML = trend
-    .map((row) => {
-      const incomeHeight = (Number(row.income || 0) / maxValue) * 100;
-      const expenseHeight = (Number(row.expenses || 0) / maxValue) * 100;
-      const savingsHeight = (Number(row.savings || 0) / maxValue) * 100;
-      return `
-        <div class="report-month-group" title="${escapeHtml(row.month)}">
-          <div class="report-columns">
-            <span class="report-column income" style="height:${incomeHeight}%"></span>
-            <span class="report-column expense" style="height:${expenseHeight}%"></span>
-            <span class="report-column saving" style="height:${savingsHeight}%"></span>
-          </div>
-          <strong>${escapeHtml(reportMonthLabel(row.month))}</strong>
-        </div>`;
-    })
-    .join("");
-
-  const categories = data.byCategory || [];
-  const maxCategory = Math.max(...categories.map(([, amount]) => Number(amount)), 0);
-  $("reportCategoryBars").innerHTML =
-    categories.length === 0
-      ? `<p class="empty">Sin gastos por categoria en este mes.</p>`
-      : categories
-          .map(([category, amount]) => {
-            const width = maxCategory ? Math.max(4, (Number(amount) / maxCategory) * 100) : 0;
-            return `
-              <div class="bar-row">
-                <div class="bar-label">
-                  <span>${escapeHtml(category)}</span>
-                  <span>${fmtMoney.format(amount)}</span>
-                </div>
-                <div class="bar-track"><div class="bar-fill" style="width:${width}%"></div></div>
-              </div>`;
-          })
-          .join("");
+  renderReportsTrendChart();
+  renderReportsCategoryChart();
 
   renderReportBreakdown("reportAccountFlow", data.byAccount || [], "Sin movimientos por cuenta.");
 
@@ -618,7 +1339,7 @@ function renderReports() {
   const topExpenses = data.topExpenses || [];
   $("reportTopExpenses").innerHTML =
     topExpenses.length === 0
-      ? `<tr><td class="empty" colspan="5">Sin gastos registrados en este mes.</td></tr>`
+      ? emptyRow(5, { icon: "inbox", title: "Sin gastos en este mes", text: "Tus gastos más altos aparecerán aquí." })
       : topExpenses
           .map(
             (expense) => `
@@ -631,7 +1352,110 @@ function renderReports() {
               </tr>`,
           )
           .join("");
+
+  renderDashboardExtras();
 }
+
+function renderReportsCategoryChart() {
+  if (typeof Chart === "undefined" || state.activeReportTab !== "trends") return;
+  const canvas = $("reportCategoryCanvas");
+  const byCategory = state.reports?.byCategory || [];
+  const hasData = byCategory.length > 0;
+  $("reportCategoryEmpty").hidden = hasData;
+  canvas.hidden = !hasData;
+  if (!hasData) {
+    if (state.charts.reportsCategory) {
+      state.charts.reportsCategory.destroy();
+      state.charts.reportsCategory = null;
+    }
+    return;
+  }
+  const labels = byCategory.map(([category]) => category);
+  const values = byCategory.map(([, amount]) => Number(amount || 0));
+  const palette = chartPalette();
+  const colors = labels.map((_, index) => palette[index % palette.length] || "#8292b5");
+  const textColor = cssVar("--ink");
+  if (state.charts.reportsCategory) {
+    state.charts.reportsCategory.destroy();
+  }
+  state.charts.reportsCategory = new Chart(canvas, {
+    type: "doughnut",
+    data: { labels, datasets: [{ data: values, backgroundColor: colors, borderWidth: 0 }] },
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      plugins: {
+        legend: { position: "bottom", labels: { color: textColor, boxWidth: 12, padding: 10, font: { size: 11 } } },
+        tooltip: { callbacks: { label: (ctx) => `${ctx.label}: ${fmtMoney.format(ctx.parsed)}` } },
+      },
+    },
+  });
+}
+
+function renderReportsTrendChart() {
+  if (typeof Chart === "undefined" || state.activeReportTab !== "trends") return;
+  const canvas = $("reportTrendCanvas");
+  const trend = state.reports?.trend || [];
+  const labels = trend.map((item) => reportMonthLabel(item.month));
+  const textColor = cssVar("--ink");
+  const gridColor = cssVar("--line");
+  const data = {
+    labels,
+    datasets: [
+      {
+        label: "Ingresos",
+        data: trend.map((item) => Number(item.income || 0)),
+        borderColor: cssVar("--green"),
+        backgroundColor: cssVar("--green"),
+        tension: 0.3,
+      },
+      {
+        label: "Gastos",
+        data: trend.map((item) => Number(item.expenses || 0)),
+        borderColor: cssVar("--red"),
+        backgroundColor: cssVar("--red"),
+        tension: 0.3,
+      },
+    ],
+  };
+  if (state.charts.reportsTrend) {
+    state.charts.reportsTrend.destroy();
+  }
+  state.charts.reportsTrend = new Chart(canvas, {
+    type: "line",
+    data,
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      scales: {
+        x: { ticks: { color: textColor }, grid: { color: gridColor } },
+        y: { ticks: { color: textColor, callback: (value) => (privacy.on ? "" : fmtMoney.format(value)) }, grid: { color: gridColor } },
+      },
+      plugins: {
+        legend: { position: "bottom", labels: { color: textColor } },
+        tooltip: { callbacks: { label: (ctx) => `${ctx.dataset.label}: ${fmtMoney.format(ctx.parsed.y)}` } },
+      },
+    },
+  });
+}
+
+function setReportTab(tab) {
+  state.activeReportTab = tab;
+  document.querySelectorAll(".report-tab").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.reportTab === tab);
+  });
+  document.querySelectorAll(".report-tab-panel").forEach((panel) => {
+    panel.hidden = panel.dataset.reportTabPanel !== tab;
+  });
+  if (tab === "trends" && state.reports) {
+    renderReportsTrendChart();
+    renderReportsCategoryChart();
+  }
+}
+
+document.querySelectorAll(".report-tab").forEach((btn) => {
+  btn.addEventListener("click", () => setReportTab(btn.dataset.reportTab));
+});
 
 function exportReport(format) {
   const link = document.createElement("a");
@@ -649,7 +1473,9 @@ function printReport() {
 }
 
 function ahorroMovementLabel(type) {
-  return type === "Ahorro" ? "Entrada" : "Salida";
+  // "Gasto" es la unica salida real de un ahorro; todo lo demas que puede quedar
+  // vinculado (Ahorro, Transferencia de un Fondo, Venta USD) es dinero que entra.
+  return type === "Gasto" ? "Salida" : "Entrada";
 }
 
 function updateAhorroFormFields() {
@@ -699,16 +1525,22 @@ function renderAhorros() {
     matchesSearch([ahorro.name, ahorro.type, ahorro.bank, ahorro.account, fmtMoney.format(ahorro.current_balance)], query),
   );
 
+  const pagedAhorros = paginate("ahorros", filtered, $("ahorroGrid"), renderAhorros, pagerSignature(query));
   $("ahorroGrid").innerHTML =
     ahorros.length === 0
-      ? `<p class="empty">Aun no hay ahorros registrados.</p>`
+      ? emptyState({ icon: "savings", title: "Aún no tienes ahorros ni fondos", text: "Crea tu primera cuenta de ahorro o fondo para seguir su saldo y sus aportes.", actions: [{ label: "Crear ahorro", type: "focus", target: "ahorroForm:name", primary: true }] })
       : filtered.length === 0
-        ? `<p class="empty">No hay ahorros que coincidan con la busqueda.</p>`
-        : filtered.map((ahorro) => renderAhorroCard(ahorro)).join("");
+        ? noResultsState("ahorros", "ahorroSearch")
+        : pagedAhorros.map((ahorro) => renderAhorroCard(ahorro)).join("");
+
+  renderDashboardKpiExtras();
 }
 
 function savingSaleRows() {
-  const transactions = state.dashboard?.transactions || [];
+  const transactions = [
+    ...(state.dashboard?.transactions || []),
+    ...(state.dashboard?.savingsTransactions || []),
+  ];
   return transactions.filter((tx) => !tx.source_import_id && tx.type === "Venta USD");
 }
 
@@ -721,19 +1553,32 @@ function renderSavingSales() {
   $("savingSaleCountKpi").textContent = rows.length;
 
   const query = normalizeSearch($("savingSaleSearch").value);
-  const filteredRows = rows.filter((tx) =>
+  const matchedRows = rows.filter((tx) =>
     matchesSearch(
       [tx.date, tx.type, tx.category, tx.account, tx.description, fmtMoney.format(tx.amount)],
       query,
     ),
   );
+  const filteredRows = sortRows("savingSales", matchedRows, {
+    date: (tx) => tx.date,
+    type: (tx) => tx.type,
+    category: (tx) => tx.category,
+    account: (tx) => tx.account,
+    description: (tx) => tx.description,
+    amount: (tx) => Number(tx.amount || 0),
+  });
+  renderTableSummary("savingSaleSummary", matchedRows.length, rows.length, "ventas", [
+    { label: "Total", value: fmtMoney.format(matchedRows.reduce((sum, tx) => sum + Number(tx.amount || 0), 0)), className: "amount-income" },
+    { label: "USD", value: fmtUsd.format(matchedRows.reduce((sum, tx) => sum + Number(tx.usd_amount || 0), 0)) },
+  ]);
 
+  const pagedRows = paginate("savingSales", filteredRows, $("savingSaleBody"), renderSavingSales, pagerSignature(query));
   $("savingSaleBody").innerHTML =
     rows.length === 0
-      ? `<tr><td class="empty" colspan="7">Sin ventas de dolares registradas en este mes.</td></tr>`
+      ? emptyRow(7, { icon: "money", title: "Sin ventas de dólares en este mes", text: "Registra una venta con el formulario de arriba para llevar su seguimiento.", actions: [{ label: "Registrar venta", type: "focus", target: "manualForm:amount", primary: true }] })
       : filteredRows.length === 0
-        ? `<tr><td class="empty" colspan="7">No hay registros que coincidan con la busqueda.</td></tr>`
-        : filteredRows
+        ? emptyRow(7, { icon: "search", title: "No encontramos ventas", text: "Prueba con otra palabra.", actions: [{ label: "Limpiar búsqueda", type: "clear", target: "savingSaleSearch" }] })
+        : pagedRows
           .map(
             (tx) => `
             <tr data-id="${tx.id}">
@@ -761,26 +1606,38 @@ function renderSavingSales() {
 
 function renderImports() {
   const importQuery = normalizeSearch($("importsSearch").value);
-  const filteredImports = state.imports.filter((row) =>
-    matchesSearch(
-      [
-        row.date,
-        row.account,
-        row.description,
-        row.suggested_type,
-        row.suggested_category,
-        fmtMoney.format(row.amount),
-      ],
-      importQuery,
+  const filteredImports = sortRows(
+    "imports",
+    state.imports.filter((row) =>
+      matchesSearch(
+        [
+          row.date,
+          row.account,
+          row.description,
+          row.suggested_type,
+          row.suggested_category,
+          fmtMoney.format(row.amount),
+        ],
+        importQuery,
+      ),
     ),
+    {
+      date: (row) => row.date,
+      account: (row) => row.account,
+      description: (row) => row.description,
+      type: (row) => row.suggested_type,
+      category: (row) => row.suggested_category,
+      amount: (row) => Number(row.amount || 0),
+    },
   );
 
+  const pagedImports = paginate("imports", filteredImports, $("importsBody"), renderImports, pagerSignature(importQuery));
   $("importsBody").innerHTML =
     state.imports.length === 0
-      ? `<tr><td class="empty" colspan="6">No hay movimientos importados pendientes.</td></tr>`
+      ? emptyRow(7, { icon: "inbox", title: "No hay movimientos por revisar", text: "Sube el estado de cuenta (PDF o CSV) y sus movimientos aparecerán aquí para revisarlos antes de registrarlos.", actions: [{ label: "Elegir archivo", type: "click", target: "fileInput", primary: true }] })
       : filteredImports.length === 0
-        ? `<tr><td class="empty" colspan="6">No hay movimientos importados que coincidan con la busqueda.</td></tr>`
-        : filteredImports
+        ? emptyRow(7, { icon: "search", title: "No encontramos movimientos", text: "Prueba con otra palabra.", actions: [{ label: "Limpiar búsqueda", type: "clear", target: "importsSearch" }] })
+        : pagedImports
           .map(
             (row) => `
             <tr data-id="${row.id}">
@@ -790,6 +1647,9 @@ function renderImports() {
               <td>${escapeHtml(row.suggested_type)}</td>
               <td>${escapeHtml(row.suggested_category)}</td>
               <td class="money ${amountClassForType(row.suggested_type)}">${fmtMoney.format(row.amount)}</td>
+              <td class="actions-cell">
+                <button class="table-action danger-text" type="button" data-import-action="delete">Eliminar</button>
+              </td>
             </tr>`,
           )
           .join("");
@@ -849,12 +1709,13 @@ function renderWedding() {
     ),
   );
 
+  const pagedExpenses = paginate("wedding", expenses, $("weddingExpensesBody"), renderWedding, pagerSignature(query));
   $("weddingExpensesBody").innerHTML =
     data.expenses.length === 0
-      ? `<tr><td class="empty" colspan="9">Aun no hay gastos de boda registrados.</td></tr>`
+      ? emptyRow(9, { icon: "inbox", title: "Aún no hay gastos de boda", text: "Registra el primer gasto para empezar a seguir el presupuesto.", actions: [{ label: "Registrar gasto", type: "focus", target: "weddingExpenseForm:description", primary: true }] })
       : expenses.length === 0
-        ? `<tr><td class="empty" colspan="9">No hay gastos de boda que coincidan con la busqueda.</td></tr>`
-        : expenses
+        ? emptyRow(9, { icon: "search", title: "No encontramos gastos", text: "Prueba con otra palabra.", actions: [{ label: "Limpiar búsqueda", type: "clear", target: "weddingSearch" }] })
+        : pagedExpenses
           .map((expense) => {
             const needsPayment = Number(expense.pending_amount) > 0;
             const receiptsTone = needsPayment ? "success-text" : "warning-text";
@@ -891,7 +1752,7 @@ function renderWeddingPaymentHistory(expenseId) {
               <div class="wedding-payment-row" data-wedding-payment-id="${payment.id}">
                 <div class="wedding-payment-row-main">
                   <strong>${fmtMoney.format(payment.amount)}</strong>
-                  <small>${escapeHtml(formatDisplayDate(payment.date))}${payment.note ? ` · ${escapeHtml(payment.note)}` : ""}</small>
+                  <small>${escapeHtml(formatDisplayDate(payment.date))}${payment.originAccount ? ` · ${escapeHtml(payment.originAccount)}` : ""}${payment.note ? ` · ${escapeHtml(payment.note)}` : ""}</small>
                 </div>
                 <div class="wedding-payment-row-actions">
                   ${
@@ -900,6 +1761,8 @@ function renderWeddingPaymentHistory(expenseId) {
                          <button class="table-action" type="button" data-payment-action="attachment">Cambiar</button>`
                       : `<button class="table-action" type="button" data-payment-action="attachment">Adjuntar</button>`
                   }
+                  <button class="table-action warning-text" type="button" data-payment-action="edit">Editar</button>
+                  <button class="table-action danger-text" type="button" data-payment-action="delete">Eliminar</button>
                 </div>
               </div>`,
           )
@@ -911,33 +1774,46 @@ function renderHouse() {
   const payments = data.payments || [];
   $("houseTotalKpi").textContent = fmtMoney.format(data.total || 0);
   $("houseCountKpi").textContent = data.count || 0;
+  $("houseDueDayInput").value = data.dueDay ?? "";
 
   const query = normalizeSearch($("houseSearch").value);
-  const filtered = payments.filter((payment) =>
+  const matchedPayments = payments.filter((payment) =>
     matchesSearch(
       [
         payment.paymentDate,
         payment.description,
         fmtMoney.format(payment.amount),
+        payment.account || "",
         payment.attachment_name || "",
         payment.has_attachment ? "con archivo documento evidencia" : "sin archivo",
       ],
       query,
     ),
   );
+  const filtered = sortRows("house", matchedPayments, {
+    date: (payment) => payment.paymentDate,
+    description: (payment) => payment.description,
+    amount: (payment) => Number(payment.amount || 0),
+    account: (payment) => payment.account || "",
+  });
+  renderTableSummary("houseSummary", matchedPayments.length, payments.length, "pagos", [
+    { label: "Total", value: fmtMoney.format(matchedPayments.reduce((sum, payment) => sum + Number(payment.amount || 0), 0)), className: "amount-expense" },
+  ]);
 
+  const pagedPayments = paginate("house", filtered, $("housePaymentsBody"), renderHouse, pagerSignature(query));
   $("housePaymentsBody").innerHTML =
     payments.length === 0
-      ? `<tr><td class="empty" colspan="5">Aun no hay pagos de casa registrados en este mes.</td></tr>`
+      ? emptyRow(6, { icon: "house", title: "Aún no hay pagos de casa en este mes", text: "Registra un pago con su comprobante. Si indicas el día de vencimiento, te avisaremos en el Dashboard.", actions: [{ label: "Registrar pago", type: "focus", target: "housePaymentForm:description", primary: true }, { label: "Indicar día de vencimiento", type: "focus", target: "houseDueDayInput" }] })
       : filtered.length === 0
-        ? `<tr><td class="empty" colspan="5">No hay pagos de casa que coincidan con la busqueda.</td></tr>`
-        : filtered
+        ? emptyRow(6, { icon: "search", title: "No encontramos pagos", text: "Prueba con otra palabra.", actions: [{ label: "Limpiar búsqueda", type: "clear", target: "houseSearch" }] })
+        : pagedPayments
           .map(
             (payment) => `
             <tr data-house-payment-id="${payment.id}">
               <td>${escapeHtml(formatDisplayDate(payment.paymentDate))}</td>
               <td>${escapeHtml(payment.description)}</td>
               <td class="money">${fmtMoney.format(payment.amount)}</td>
+              <td>${escapeHtml(payment.account || "—")}</td>
               <td>
                 ${
                   payment.has_attachment
@@ -1044,12 +1920,13 @@ function renderDebts() {
     matchesSearch([debt.name, debt.type, debt.bank, fmtMoney.format(debt.current_balance)], query),
   );
 
+  const pagedDebts = paginate("debts", filtered, $("debtGrid"), renderDebts, pagerSignature(query));
   $("debtGrid").innerHTML =
     debts.length === 0
-      ? `<p class="empty">Aun no hay deudas ni tarjetas registradas.</p>`
+      ? emptyState({ icon: "card", title: "Aún no tienes deudas ni tarjetas", text: "Agrega una tarjeta o un préstamo con su día de pago y te avisaremos de sus vencimientos en el Dashboard.", actions: [{ label: "Agregar tarjeta o préstamo", type: "focus", target: "debtForm:name", primary: true }] })
       : filtered.length === 0
-        ? `<p class="empty">No hay deudas que coincidan con la busqueda.</p>`
-        : filtered.map((debt) => renderDebtCard(debt)).join("");
+        ? noResultsState("deudas", "debtSearch")
+        : pagedDebts.map((debt) => renderDebtCard(debt)).join("");
 }
 
 function renderDebtPaymentHistory(debtId) {
@@ -1063,8 +1940,8 @@ function renderDebtPaymentHistory(debtId) {
             (payment) => `
               <div class="wedding-payment-row" data-debt-payment-id="${payment.id}">
                 <div class="wedding-payment-row-main">
-                  <strong>${fmtMoney.format(payment.amount)}</strong>
-                  <small>${escapeHtml(formatDisplayDate(payment.date))}${payment.note ? ` · ${escapeHtml(payment.note)}` : ""}</small>
+                  <strong>${payment.currency === "USD" ? fmtUsd.format(payment.amount) : fmtMoney.format(payment.amount)}</strong>
+                  <small>${escapeHtml(formatDisplayDate(payment.date))}${payment.currency === "USD" && payment.exchangeRate ? ` · TC ${payment.exchangeRate.toFixed(4)}` : ""}${payment.note ? ` · ${escapeHtml(payment.note)}` : ""}</small>
                 </div>
                 <div class="wedding-payment-row-actions">
                   ${
@@ -1096,7 +1973,7 @@ function updateDebtFormFields() {
   document.querySelectorAll("#debtForm .debt-loan-other-only").forEach((el) => {
     el.hidden = isCard;
   });
-  $("debtAmountLabel").textContent = isOther ? "Monto a pagar" : "Monto del prestamo";
+  $("debtAmountLabel").textContent = isCard ? "Saldo actual" : isOther ? "Monto a pagar" : "Monto del prestamo";
   $("debtEndDateLabel").textContent = isOther ? "Fecha limite de pago" : "Fecha fin del prestamo";
 }
 
@@ -1109,13 +1986,14 @@ function formatDisplayDate(value) {
 function statusClass(status) {
   return {
     Pagado: "paid",
+    Recibido: "paid",
     Abonado: "partial",
     Pendiente: "pending",
   }[status] || "pending";
 }
 
 function updateManualDefaults() {
-  $("manualAccount").innerHTML = optionList([DOLLAR_SALE_ACCOUNT], DOLLAR_SALE_ACCOUNT);
+  $("manualAccount").innerHTML = optionList(state.meta.accounts, DOLLAR_SALE_ACCOUNT);
   $("cashExpenseCategory").innerHTML = optionList(state.meta.expenseCategories, "Otros gastos");
 }
 
@@ -1140,13 +2018,18 @@ function setActiveView(viewId) {
     movementsView: ["Gastos y deudas", "Gastos del mes, tarjetas, prestamos e importacion de estados de cuenta."],
     savingsAccountView: ["Ahorros", "Tus cuentas de ahorro y fondos, y su saldo actual."],
     savingsView: ["Venta dolares", "Seguimiento de ventas USD registradas manualmente."],
+    jobsView: ["Trabajos", "Lo que te paga cada empresa: sueldo mensual, aguinaldo, bono 14 y mas."],
     weddingView: ["Gastos de boda", "Presupuesto, abonos y proveedores del evento."],
     houseView: ["Gastos de la casa", "Control de pagos, documentos y evidencias de la casa."],
     reportsView: ["Reportes", "Analiza tendencias, categorias y comportamiento mensual."],
+    profileView: ["Mi perfil", "Tu foto, tus datos, el logo y color del sistema, y tu acceso."],
   };
   const [title, subtitle] = titles[viewId] || titles.summaryView;
   $("viewTitle").textContent = title;
   $("viewSubtitle").textContent = subtitle;
+  // El perfil no depende del mes: se oculta el selector y el chip queda marcado.
+  document.querySelector(".page-heading .month-picker").hidden = viewId === "profileView";
+  $("profileChip").classList.toggle("active", viewId === "profileView");
 }
 
 function bindNavigation() {
@@ -1249,6 +2132,9 @@ function closeModals() {
   state.importDebtId = null;
   state.ahorroDetailAhorroId = null;
   state.ahorroMovementAhorroId = null;
+  state.jobPaymentJobId = null;
+  state.jobAttachmentPaymentId = null;
+  state.jobDepositPaymentId = null;
   if ($("weddingAttachmentViewer")) {
     $("weddingAttachmentViewer").innerHTML = "";
   }
@@ -1358,7 +2244,7 @@ async function askDeleteTransaction(transactionId) {
   const tx = await api(`/api/transactions/${transactionId}`);
   state.deleteTransactionId = transactionId;
   state.deleteTransactionIds = [Number(transactionId)];
-  $("deleteTransactionText").textContent = `Vas a eliminar "${tx.description}" por ${fmtMoney.format(tx.amount)}. Esta accion no se puede deshacer.`;
+  $("deleteTransactionText").textContent = `Vas a eliminar "${tx.description}" por ${fmtMoney.format(tx.amount)}. Podras restaurarlo despues desde la Papelera.`;
   openModal("deleteTransactionModal");
 }
 
@@ -1380,7 +2266,7 @@ function askDeleteSelectedTransactions() {
   if (ids.length === 0) return;
   state.deleteTransactionId = null;
   state.deleteTransactionIds = ids;
-  $("deleteTransactionText").textContent = `Vas a eliminar ${ids.length} movimientos seleccionados. Esta accion no se puede deshacer.`;
+  $("deleteTransactionText").textContent = `Vas a eliminar ${ids.length} movimientos seleccionados. Podras restaurarlos despues desde la Papelera.`;
   openModal("deleteTransactionModal");
 }
 
@@ -1399,6 +2285,16 @@ async function showEditTransaction(transactionId) {
   openModal("editTransactionModal");
 }
 
+$("importSubmitBtn").addEventListener("click", (event) => {
+  // Antes de elegir un archivo este boton dice "Selecciona un archivo" pero es el submit
+  // del formulario; sin esto, un clic ahi mismo enviaba el formulario vacio y fallaba con
+  // "Falta archivo" en vez de abrir el selector de archivos.
+  if (!$("fileInput").files?.length) {
+    event.preventDefault();
+    $("fileInput").click();
+  }
+});
+
 $("importForm").addEventListener("submit", async (event) => {
   event.preventDefault();
   const form = event.currentTarget;
@@ -1407,7 +2303,7 @@ $("importForm").addEventListener("submit", async (event) => {
   $("importStatus").textContent = "Importando...";
   try {
     const result = await api("/api/import", { method: "POST", body: data });
-    $("importStatus").textContent = `Listo: ${result.count} movimientos cargados a revision.`;
+    done("importStatus", `${result.count} movimientos cargados a revisión.`);
     form.reset();
     $("accountSelect").innerHTML = optionList(state.meta.accounts, "GYT - Cuenta ahorro sueldo");
     syncSelectedFileName();
@@ -1424,7 +2320,7 @@ $("commitBtn").addEventListener("click", async () => {
     method: "POST",
     body: JSON.stringify({ debtId: state.importDebtId || null }),
   });
-  $("importStatus").textContent = `Registrados ${result.count} movimientos.`;
+  done("importStatus", `Se registraron ${result.count} movimientos.`);
   await loadImports();
   if (state.importDebtId) {
     await loadDebtCardTransactions(state.importDebtId);
@@ -1439,12 +2335,18 @@ async function clearImportDraft(message = "Carga cancelada.") {
   form.reset();
   $("accountSelect").innerHTML = optionList(state.meta.accounts, "GYT - Cuenta ahorro sueldo");
   syncSelectedFileName();
-  $("importStatus").textContent = message;
+  done("importStatus", message);
   await loadImports();
 }
 
 $("themeToggle").addEventListener("click", () => {
   applyTheme(state.theme === "light" ? "dark" : "light");
+  if (state.reports) {
+    renderDashboardCategoryChart();
+    renderDashboardTrendChart();
+    renderReportsTrendChart();
+    renderReportsCategoryChart();
+  }
 });
 
 $("loginForm").addEventListener("submit", async (event) => {
@@ -1465,6 +2367,34 @@ $("loginForm").addEventListener("submit", async (event) => {
     await load();
   } catch (error) {
     $("loginStatus").textContent = readableError(error);
+  }
+});
+
+function applyPrivacy() {
+  document.documentElement.dataset.privacy = privacy.on ? "on" : "off";
+  const button = $("privacyBtn");
+  button.setAttribute("aria-pressed", String(privacy.on));
+  const label = privacy.on ? "Mostrar montos" : "Ocultar montos";
+  button.setAttribute("aria-label", label);
+  button.title = `${label} (Alt+P)`;
+  $("privacyIconOn").hidden = privacy.on;
+  $("privacyIconOff").hidden = !privacy.on;
+}
+
+async function togglePrivacy() {
+  privacy.on = !privacy.on;
+  localStorage.setItem("finanzas-privacy", privacy.on ? "1" : "0");
+  applyPrivacy();
+  // Los montos se pintan al renderizar: se vuelve a dibujar todo con el nuevo formato.
+  await refreshAll();
+}
+
+applyPrivacy();
+$("privacyBtn").addEventListener("click", togglePrivacy);
+document.addEventListener("keydown", (event) => {
+  if (event.altKey && !event.ctrlKey && !event.metaKey && event.key.toLowerCase() === "p") {
+    event.preventDefault();
+    togglePrivacy();
   }
 });
 
@@ -1499,7 +2429,7 @@ $("monthlyBudgetForm").addEventListener("submit", async (event) => {
   });
   state.monthlyControl = result;
   renderMonthlyControl();
-  $("monthlyBudgetStatus").textContent = "Monto mensual guardado.";
+  done("monthlyBudgetStatus", "Monto mensual guardado.");
 });
 
 $("cashExpenseForm").addEventListener("submit", async (event) => {
@@ -1517,7 +2447,7 @@ $("cashExpenseForm").addEventListener("submit", async (event) => {
       body: formData,
     });
     if (result.month) $("monthInput").value = result.month;
-    $("cashExpenseStatus").textContent = "Gasto en efectivo guardado.";
+    done("cashExpenseStatus", "Gasto en efectivo guardado.");
     event.target.reset();
     $("cashExpenseDate").value = defaultDateForSelectedMonth();
     $("cashExpenseCategory").innerHTML = optionList(state.meta.expenseCategories, "Otros gastos");
@@ -1537,8 +2467,7 @@ $("manualForm").addEventListener("submit", async (event) => {
       method: "POST",
       body: formData,
     });
-    $("manualStatus").textContent = "Movimiento manual guardado.";
-    $("importStatus").textContent = "Movimiento manual guardado.";
+    done("manualStatus", "Movimiento manual guardado.");
     if (data.date) {
       $("monthInput").value = data.date.slice(0, 7);
     }
@@ -1603,14 +2532,14 @@ $("ahorroForm").addEventListener("submit", async (event) => {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(data),
       });
-      $("ahorroStatus").textContent = "Cambios guardados correctamente.";
+      done("ahorroStatus", "Cambios del ahorro guardados.");
     } else {
       state.ahorros = await api("/api/ahorros", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(data),
       });
-      $("ahorroStatus").textContent = "Ahorro guardado correctamente.";
+      done("ahorroStatus", "Ahorro creado.");
     }
     resetAhorroForm();
     renderAhorros();
@@ -1643,7 +2572,7 @@ function openAhorroMovementForm(ahorroId) {
   const form = $("ahorroMovementForm");
   form.reset();
   form.elements.ahorroId.value = ahorroId;
-  form.elements.date.value = new Date().toISOString().slice(0, 10);
+  form.elements.date.value = todayLocalIso();
   form.elements.description.value = isFondo ? "Aporte mensual a fondo" : "";
   $("ahorroMovementDirectionField").hidden = isFondo;
   $("ahorroMovementTitle").textContent = isFondo ? "Registrar aporte" : "Registrar movimiento";
@@ -1663,6 +2592,7 @@ $("ahorroMovementForm").addEventListener("submit", async (event) => {
       body: new FormData(form),
     });
     closeModals();
+    toast("Movimiento registrado.");
     renderAhorros();
     if (state.ahorroDetailAhorroId === ahorroId) {
       showAhorroDetail(ahorroId);
@@ -1698,34 +2628,48 @@ function renderAhorroDetailMovements(ahorro) {
   $("ahorroDetailMovementsCount").textContent = movements.length
     ? `${movements.length} movimiento${movements.length === 1 ? "" : "s"} registrado${movements.length === 1 ? "" : "s"}.`
     : "Sin movimientos registrados.";
+  const pagedMovements = paginate(
+    "ahorroDetail",
+    movements,
+    $("ahorroDetailMovementsBody"),
+    () => {
+      const current = (state.ahorros?.ahorros || []).find(
+        (entry) => String(entry.id) === String(state.ahorroDetailAhorroId),
+      );
+      if (current) renderAhorroDetailMovements(current);
+    },
+    pagerSignature(ahorro.id),
+  );
   $("ahorroDetailMovementsBody").innerHTML = movements.length
-    ? movements
-        .map(
-          (tx) => `
-          <tr data-id="${tx.id}">
-            <td>${escapeHtml(tx.date)}</td>
-            <td>${escapeHtml(ahorroMovementLabel(tx.type))}</td>
-            <td class="description">${escapeHtml(tx.description)}</td>
-            <td class="money ${amountClassForType(tx.type)}">${fmtMoney.format(tx.amount)}</td>
-            <td class="actions-cell">
+    ? pagedMovements
+        .map((tx) => {
+          const label = ahorroMovementLabel(tx.type);
+          const sign = label === "Salida" ? "-" : "+";
+          return `
+          <div class="wedding-payment-row" data-id="${tx.id}">
+            <div class="wedding-payment-row-main">
+              <strong class="money ${amountClassForType(tx.type)}">${sign}${fmtMoney.format(tx.amount)}</strong>
+              <small>${escapeHtml(formatDisplayDate(tx.date))} · ${escapeHtml(label)} · ${escapeHtml(tx.description)}</small>
+            </div>
+            <div class="wedding-payment-row-actions">
               <button class="table-action success-text" type="button" data-savings-action="view">Ver</button>
               ${
                 tx.attachment_path
-                  ? `<button class="table-action success-text" type="button" data-savings-action="view-attachment" data-attachment-name="${escapeHtml(tx.attachment_name || "Boleta")}" data-attachment-mime="${escapeHtml(tx.attachment_mime || "")}">Ver boleta</button>`
+                  ? `<button class="table-action success-text" type="button" data-savings-action="view-attachment" data-attachment-name="${escapeHtml(tx.attachment_name || "Boleta")}" data-attachment-mime="${escapeHtml(tx.attachment_mime || "")}">Boleta</button>`
                   : ""
               }
               <button class="table-action danger-text" type="button" data-savings-action="delete">Eliminar</button>
-            </td>
-          </tr>`,
-        )
+            </div>
+          </div>`;
+        })
         .join("")
-    : `<tr><td class="empty" colspan="5">Aun no hay movimientos registrados.</td></tr>`;
+    : `<p class="wedding-payment-history-empty">Aun no hay movimientos registrados.</p>`;
 }
 
 $("ahorroDetailMovementsBody").addEventListener("click", async (event) => {
   const button = event.target.closest("button[data-savings-action]");
   if (!button) return;
-  const transactionId = button.closest("tr").dataset.id;
+  const transactionId = button.closest("[data-id]").dataset.id;
   if (button.dataset.savingsAction === "view") {
     await showTransactionDetail(transactionId);
   } else if (button.dataset.savingsAction === "view-attachment") {
@@ -1737,6 +2681,19 @@ $("ahorroDetailMovementsBody").addEventListener("click", async (event) => {
   } else if (button.dataset.savingsAction === "delete") {
     await askDeleteTransaction(transactionId);
   }
+});
+
+$("ahorroDetailExportBtn").addEventListener("click", () => {
+  const ahorroId = state.ahorroDetailAhorroId;
+  if (!ahorroId) return;
+  const ahorro = (state.ahorros?.ahorros || []).find((entry) => String(entry.id) === String(ahorroId));
+  const link = document.createElement("a");
+  link.href = `/api/ahorros/${encodeURIComponent(ahorroId)}/export`;
+  link.download = `movimientos-${(ahorro?.name || "ahorro").replace(/[^\w-]+/g, "-")}-${todayLocalIso()}.xlsx`;
+  link.hidden = true;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
 });
 
 $("ahorroDetailMovementBtn").addEventListener("click", () => {
@@ -1754,12 +2711,15 @@ $("ahorroDetailEditBtn").addEventListener("click", () => {
   openAhorroEditForm(ahorro);
 });
 
-$("ahorroDetailDeleteBtn").addEventListener("click", async () => {
+$("ahorroDetailDeleteBtn").addEventListener("click", () => {
   const ahorroId = state.ahorroDetailAhorroId;
-  if (!ahorroId) return;
+  const ahorro = (state.ahorros.ahorros || []).find((entry) => String(entry.id) === String(ahorroId));
+  if (!ahorroId || !ahorro) return;
+  state.pendingDeleteEntity = { kind: "ahorro", id: ahorroId };
+  $("deleteEntityText").textContent =
+    `Vas a eliminar "${ahorro.name}" y todos sus movimientos. Podras restaurarlo despues desde la Papelera.`;
   closeModals();
-  await api(`/api/ahorros/${ahorroId}`, { method: "DELETE" });
-  await loadAhorros();
+  openModal("deleteEntityModal");
 });
 
 $("clearImportsBtn").addEventListener("click", async () => {
@@ -1800,7 +2760,26 @@ $("selectAllTransactions").addEventListener("change", (event) => {
 $("deleteSelectedBtn").addEventListener("click", askDeleteSelectedTransactions);
 
 $("importsSearch").addEventListener("input", renderImports);
+
+$("importsBody").addEventListener("click", async (event) => {
+  const button = event.target.closest("button[data-import-action='delete']");
+  if (!button) return;
+  const row = button.closest("tr[data-id]");
+  if (!row) return;
+  const importId = row.dataset.id;
+  await api(`/api/imports/${importId}`, { method: "DELETE" });
+  await loadImports();
+});
 $("transactionsSearch").addEventListener("input", renderDashboard);
+["transactionsTypeFilter", "transactionsCategoryFilter", "transactionsAccountFilter", "transactionsOriginFilter"].forEach((id) =>
+  $(id).addEventListener("change", renderDashboard),
+);
+$("transactionsClearFilters").addEventListener("click", () => {
+  ["transactionsTypeFilter", "transactionsCategoryFilter", "transactionsAccountFilter", "transactionsOriginFilter"].forEach((id) => {
+    $(id).value = "";
+  });
+  renderDashboard();
+});
 $("ahorroSearch").addEventListener("input", renderAhorros);
 $("savingSaleSearch").addEventListener("input", renderSavingSales);
 $("weddingSearch").addEventListener("input", renderWedding);
@@ -1810,7 +2789,7 @@ $("exportReportPdfBtn").addEventListener("click", () => exportReport("pdf"));
 $("exportWeddingCsvBtn").addEventListener("click", () => {
   const link = document.createElement("a");
   link.href = "/api/wedding/export";
-  link.download = `gastos-boda-${new Date().toISOString().slice(0, 10)}.xlsx`;
+  link.download = `gastos-boda-${todayLocalIso()}.xlsx`;
   link.hidden = true;
   document.body.appendChild(link);
   link.click();
@@ -1878,7 +2857,7 @@ $("weddingBudgetForm").addEventListener("submit", async (event) => {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ budget }),
     });
-    $("weddingBudgetStatus").textContent = "Presupuesto actualizado.";
+    done("weddingBudgetStatus", "Presupuesto actualizado.");
     renderWedding();
     await loadReports();
   } catch (error) {
@@ -1896,6 +2875,7 @@ function resetWeddingExpenseForm() {
   $("weddingCancelBtn").hidden = true;
   $("weddingInitialPaymentField").hidden = false;
   $("weddingPaymentDateField").hidden = false;
+  $("weddingInitialPaymentAccountField").hidden = false;
   $("weddingInitialPaymentAttachmentField").hidden = false;
 }
 
@@ -1918,17 +2898,19 @@ $("weddingExpenseForm").addEventListener("submit", async (event) => {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(data),
       });
-      $("weddingStatus").textContent = "Cambios guardados correctamente.";
+      done("weddingStatus", "Cambios del gasto guardados.");
     } else {
       state.wedding = await api("/api/wedding/expenses", {
         method: "POST",
         body: new FormData(form),
       });
-      $("weddingStatus").textContent = "Gasto guardado correctamente.";
+      done("weddingStatus", "Gasto de boda guardado.");
     }
     resetWeddingExpenseForm();
     renderWedding();
     await loadReports();
+    await refreshMonthlyData();
+    await loadDueSoon();
   } catch (error) {
     $("weddingStatus").textContent = readableError(error);
   }
@@ -1951,11 +2933,31 @@ $("housePaymentForm").addEventListener("submit", async (event) => {
     $("monthInput").value = form.elements.paymentDate.value.slice(0, 7);
     form.reset();
     setHouseDefaultDate();
-    $("houseStatus").textContent = "Pago guardado correctamente.";
+    done("houseStatus", "Pago de la casa guardado.");
     renderHouse();
     await loadReports();
+    await refreshMonthlyData();
+    await loadDueSoon();
   } catch (error) {
     $("houseStatus").textContent = readableError(error);
+  }
+});
+
+$("houseSettingsForm").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const dueDay = $("houseDueDayInput").value;
+  $("houseSettingsStatus").textContent = "Guardando...";
+  try {
+    state.house = await api("/api/house/settings", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ dueDay, month: $("monthInput").value }),
+    });
+    done("houseSettingsStatus", "Día de vencimiento de la casa guardado.");
+    renderHouse();
+    await loadDueSoon();
+  } catch (error) {
+    $("houseSettingsStatus").textContent = readableError(error);
   }
 });
 
@@ -1988,11 +2990,24 @@ function openWeddingReceipts(expenseId) {
   openModal("weddingReceiptsModal");
 }
 
-function openWeddingPaymentForm(expenseId) {
+// Sin "payment" abre el formulario para registrar un abono nuevo; con "payment" lo edita.
+function openWeddingPaymentForm(expenseId, payment = null) {
+  const editing = Boolean(payment);
   const form = $("weddingPaymentForm");
   form.reset();
   form.elements.expenseId.value = expenseId;
-  form.elements.date.value = new Date().toISOString().slice(0, 10);
+  form.elements.paymentId.value = editing ? payment.id : "";
+  form.elements.date.value = editing ? payment.date : todayLocalIso();
+  if (editing) {
+    form.elements.amount.value = payment.amount;
+    form.elements.note.value = payment.note || "";
+    if (payment.originAccount) form.elements.originAccount.value = payment.originAccount;
+  }
+  $("weddingPaymentTitle").textContent = editing ? "Editar abono" : "Registrar abono";
+  $("weddingPaymentSaveBtn").textContent = editing ? "Guardar cambios" : "Guardar abono";
+  // La boleta de un abono ya guardado se cambia con el boton Cambiar del historial.
+  $("weddingPaymentFileField").hidden = editing;
+  $("weddingPaymentStatus").textContent = "";
   state.weddingPaymentExpenseId = expenseId;
   openModal("weddingPaymentModal");
 }
@@ -2017,6 +3032,7 @@ function openWeddingEditForm(expense) {
   form.elements.vendor.value = expense.vendor || "";
   $("weddingInitialPaymentField").hidden = true;
   $("weddingPaymentDateField").hidden = true;
+  $("weddingInitialPaymentAccountField").hidden = true;
   $("weddingInitialPaymentAttachmentField").hidden = true;
   $("weddingFormTitle").textContent = "Editar gasto de boda";
   $("weddingSaveBtn").textContent = "Guardar cambios";
@@ -2027,8 +3043,10 @@ function openWeddingEditForm(expense) {
 
 async function deleteWeddingExpense(expenseId) {
   await api(`/api/wedding/expenses/${expenseId}`, { method: "DELETE" });
+  toast("Gasto de boda eliminado.", { type: "info" });
   await loadWedding();
   await loadReports();
+  await refreshMonthlyData();
 }
 
 function showWeddingExpenseDetail(expenseId) {
@@ -2075,6 +3093,7 @@ $("weddingDetailDeleteBtn").addEventListener("click", async () => {
 });
 
 $("debtType").addEventListener("change", updateDebtFormFields);
+$("debtPaymentCurrency").addEventListener("change", updateDebtPaymentAmountLabel);
 $("ahorroType").addEventListener("change", updateAhorroFormFields);
 
 $("debtGrid").addEventListener("click", (event) => {
@@ -2136,8 +3155,11 @@ function renderDebtCardTransactions() {
   }
   const body = $("debtImportTxBody");
   if (!body) return;
+  const pagedRows = paginate(
+    "debtImportTx", rows, body, renderDebtCardTransactions, pagerSignature(state.importDebtId || ""),
+  );
   body.innerHTML = rows.length
-    ? rows
+    ? pagedRows
         .map(
           (row) => `
           <tr data-transaction-id="${row.id}">
@@ -2151,7 +3173,7 @@ function renderDebtCardTransactions() {
           </tr>`,
         )
         .join("")
-    : `<tr><td class="empty" colspan="5">Aun no hay gastos registrados para esta tarjeta.</td></tr>`;
+    : emptyRow(5, { icon: "card", title: "Aún no hay gastos en esta tarjeta", text: "Importa su estado de cuenta para cargar los movimientos." });
 }
 
 $("debtImportTxBody").addEventListener("click", async (event) => {
@@ -2165,11 +3187,21 @@ function openDebtPaymentForm(debtId) {
   const form = $("debtPaymentForm");
   form.reset();
   form.elements.debtId.value = debtId;
-  form.elements.date.value = new Date().toISOString().slice(0, 10);
+  form.elements.month.value = $("monthInput").value;
+  form.elements.date.value = todayLocalIso();
   $("debtPaymentAccount").innerHTML = optionList(state.debts.accounts || [], (state.debts.accounts || [])[0]);
+  const debt = (state.debts.debts || []).find((entry) => String(entry.id) === String(debtId));
+  $("debtPaymentCurrencyField").hidden = debt?.type !== "Tarjeta de credito";
+  form.elements.currency.value = "GTQ";
+  updateDebtPaymentAmountLabel();
   $("debtPaymentStatus").textContent = "";
   state.debtPaymentDebtId = debtId;
   openModal("debtPaymentModal");
+}
+
+function updateDebtPaymentAmountLabel() {
+  const currency = $("debtPaymentForm").elements.currency?.value || "GTQ";
+  $("debtPaymentAmountLabel").textContent = currency === "USD" ? "Monto ($)" : "Monto (Q)";
 }
 
 function openDebtReceipts(debtId) {
@@ -2181,6 +3213,7 @@ function openDebtReceipts(debtId) {
 function openDebtAttachmentForm(paymentId) {
   const form = $("debtAttachmentForm");
   form.reset();
+  form.elements.month.value = $("monthInput").value;
   $("debtAttachmentStatus").textContent = "";
   state.debtAttachmentPaymentId = paymentId;
   openModal("debtAttachmentModal");
@@ -2195,6 +3228,7 @@ function openDebtEditForm(debt) {
   form.elements.creditLimit.value = debt.credit_limit ?? "";
   form.elements.creditLimitUsd.value = debt.credit_limit_usd ?? "";
   form.elements.originalAmount.value = debt.original_amount ?? "";
+  form.elements.originalAmountUsd.value = debt.original_amount_usd ?? "";
   form.elements.interestRate.value = debt.interest_rate ?? "";
   form.elements.statementDay.value = debt.statement_day ?? "";
   form.elements.dueDay.value = debt.due_day ?? "";
@@ -2222,6 +3256,7 @@ function resetDebtForm() {
 async function deleteDebt(debtId) {
   await api(`/api/debts/${debtId}`, { method: "DELETE" });
   await loadDebts();
+  await loadDueSoon();
 }
 
 function showDebtDetail(debtId) {
@@ -2318,11 +3353,98 @@ $("debtDetailEditBtn").addEventListener("click", () => {
   openDebtEditForm(debt);
 });
 
-$("debtDetailDeleteBtn").addEventListener("click", async () => {
+$("debtDetailDeleteBtn").addEventListener("click", () => {
   const debtId = state.debtDetailDebtId;
-  if (!debtId) return;
+  const debt = (state.debts.debts || []).find((entry) => String(entry.id) === String(debtId));
+  if (!debtId || !debt) return;
+  state.pendingDeleteEntity = { kind: "debt", id: debtId };
+  $("deleteEntityText").textContent =
+    `Vas a eliminar "${debt.name}" y todos sus movimientos y pagos. Podras restaurarlo despues desde la Papelera.`;
   closeModals();
-  await deleteDebt(debtId);
+  openModal("deleteEntityModal");
+});
+
+$("confirmDeleteEntityBtn").addEventListener("click", async () => {
+  const pending = state.pendingDeleteEntity;
+  if (!pending) return;
+  closeModals();
+  if (pending.kind === "debt") {
+    await deleteDebt(pending.id);
+    toast("Deuda eliminada.", {
+      type: "info",
+      actionLabel: "Ver Papelera",
+      onAction: async () => {
+        await loadPapelera();
+        openModal("papeleraModal");
+      },
+    });
+  } else if (pending.kind === "ahorro") {
+    const removed = await api(`/api/ahorros/${pending.id}`, { method: "DELETE" });
+    toastDeleted("Ahorro eliminado.", removed?.undo);
+    await loadAhorros();
+  } else if (pending.kind === "job") {
+    state.jobs = await api(`/api/jobs/${pending.id}?month=${encodeURIComponent($("monthInput").value)}`, { method: "DELETE" });
+    toast("Empresa eliminada.", { type: "info" });
+    await refreshAfterJobChange();
+  } else if (pending.kind === "wedding-payment") {
+    state.wedding = await api(`/api/wedding/payments/${pending.id}`, { method: "DELETE" });
+    toast("Abono eliminado.", { type: "info" });
+    renderWedding();
+    await loadReports();
+    await refreshMonthlyData();
+    await loadDueSoon();
+    openWeddingReceipts(pending.expenseId);
+  } else if (pending.kind === "job-payment") {
+    state.jobs = await api(`/api/jobs/payments/${pending.id}?month=${encodeURIComponent($("monthInput").value)}`, { method: "DELETE" });
+    toast("Pago eliminado.", { type: "info" });
+    await refreshAfterJobChange();
+  } else if (pending.kind === "empty-papelera") {
+    await api("/api/papelera", { method: "DELETE" });
+    toast("Papelera vaciada.", { type: "info" });
+  }
+  state.pendingDeleteEntity = null;
+  await loadPapelera();
+  if (pending.kind === "empty-papelera") {
+    openModal("papeleraModal");
+  }
+});
+
+$("openPapeleraBtn").addEventListener("click", async () => {
+  $("papeleraStatus").textContent = "";
+  await loadPapelera();
+  openModal("papeleraModal");
+});
+
+$("papeleraList").addEventListener("click", async (event) => {
+  const button = event.target.closest("button[data-papelera-action]");
+  if (!button) return;
+  const row = button.closest("[data-trash-id]");
+  const kind = row.dataset.papeleraKind;
+  const trashId = row.dataset.trashId;
+  const action = button.dataset.papeleraAction;
+  const basePath =
+    kind === "transaction" ? "transactions" : kind === "debt" ? "debts" : "ahorros";
+  $("papeleraStatus").textContent = "";
+  try {
+    if (action === "restore") {
+      await api(`/api/papelera/${basePath}/${trashId}/restore`, { method: "POST" });
+    } else {
+      await api(`/api/papelera/${basePath}/${trashId}`, { method: "DELETE" });
+    }
+  } catch (error) {
+    $("papeleraStatus").textContent = readableError(error);
+    return;
+  }
+  toast(action === "restore" ? "Elemento restaurado." : "Eliminado definitivamente.", { type: action === "restore" ? "success" : "info" });
+  await refreshAfterPapeleraAction();
+});
+
+$("papeleraEmptyBtn").addEventListener("click", () => {
+  state.pendingDeleteEntity = { kind: "empty-papelera" };
+  $("deleteEntityText").textContent =
+    "Vas a eliminar definitivamente todo lo que esta en la papelera. Esta accion no se puede deshacer.";
+  closeModals();
+  openModal("deleteEntityModal");
 });
 
 $("debtForm").addEventListener("submit", async (event) => {
@@ -2336,12 +3458,14 @@ $("debtForm").addEventListener("submit", async (event) => {
     creditLimit: form.elements.creditLimit.value,
     creditLimitUsd: form.elements.creditLimitUsd.value,
     originalAmount: form.elements.originalAmount.value,
+    originalAmountUsd: form.elements.originalAmountUsd.value,
     interestRate: form.elements.interestRate.value,
     statementDay: form.elements.statementDay.value,
     dueDay: form.elements.dueDay.value,
     monthlyPayment: form.elements.monthlyPayment.value,
     startDate: form.elements.startDate.value,
     endDate: form.elements.endDate.value,
+    month: $("monthInput").value,
   };
   $("debtStatus").textContent = debtId ? "Actualizando..." : "Guardando...";
   try {
@@ -2351,17 +3475,18 @@ $("debtForm").addEventListener("submit", async (event) => {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(data),
       });
-      $("debtStatus").textContent = "Cambios guardados correctamente.";
+      done("debtStatus", "Cambios de la deuda guardados.");
     } else {
       state.debts = await api("/api/debts", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(data),
       });
-      $("debtStatus").textContent = "Deuda guardada correctamente.";
+      done("debtStatus", "Deuda guardada.");
     }
     resetDebtForm();
     renderDebts();
+    await loadDueSoon();
   } catch (error) {
     $("debtStatus").textContent = readableError(error);
   }
@@ -2383,6 +3508,7 @@ $("debtPaymentForm").addEventListener("submit", async (event) => {
       body: new FormData(form),
     });
     closeModals();
+    toast("Pago registrado.");
     renderDebts();
     await refreshMonthlyData();
   } catch (error) {
@@ -2402,7 +3528,7 @@ $("debtAttachmentForm").addEventListener("submit", async (event) => {
       method: "POST",
       body: new FormData(form),
     });
-    $("debtAttachmentStatus").textContent = "";
+    done("debtAttachmentStatus", "Comprobante adjuntado.");
     closeModals();
     renderDebts();
   } catch (error) {
@@ -2414,8 +3540,8 @@ $("debtSearch").addEventListener("input", renderDebts);
 
 $("exportDebtsBtn").addEventListener("click", () => {
   const link = document.createElement("a");
-  link.href = "/api/debts/export";
-  link.download = `deudas-${new Date().toISOString().slice(0, 10)}.xlsx`;
+  link.href = `/api/debts/export?month=${encodeURIComponent($("monthInput").value)}`;
+  link.download = `deudas-${todayLocalIso()}.xlsx`;
   link.hidden = true;
   document.body.appendChild(link);
   link.click();
@@ -2435,7 +3561,7 @@ $("weddingAttachmentForm").addEventListener("submit", async (event) => {
         method: "POST",
         body: new FormData(form),
       });
-      $("weddingAttachmentStatus").textContent = "";
+      done("weddingAttachmentStatus", "Comprobante adjuntado.");
       $("weddingAttachmentModal").hidden = true;
       state.weddingAttachmentPaymentId = null;
       renderWeddingPaymentHistory(state.weddingPaymentExpenseId);
@@ -2446,7 +3572,7 @@ $("weddingAttachmentForm").addEventListener("submit", async (event) => {
         method: "POST",
         body: new FormData(form),
       });
-      $("weddingAttachmentStatus").textContent = "";
+      done("weddingAttachmentStatus", "Documento adjuntado.");
       closeModals();
       renderWedding();
     }
@@ -2461,7 +3587,24 @@ $("weddingPaymentHistory").addEventListener("click", (event) => {
   const row = button.closest("div[data-wedding-payment-id]");
   if (!row) return;
   const paymentId = row.dataset.weddingPaymentId;
-  if (button.dataset.paymentAction === "view-attachment") {
+  if (button.dataset.paymentAction === "edit") {
+    const expenseId = state.weddingPaymentExpenseId;
+    const expense = (state.wedding.expenses || []).find((entry) => String(entry.id) === String(expenseId));
+    const payment = (expense?.payments || []).find((entry) => String(entry.id) === String(paymentId));
+    if (!payment) return;
+    closeModals();
+    openWeddingPaymentForm(expenseId, payment);
+  } else if (button.dataset.paymentAction === "delete") {
+    const expenseId = state.weddingPaymentExpenseId;
+    const expense = (state.wedding.expenses || []).find((entry) => String(entry.id) === String(expenseId));
+    const payment = (expense?.payments || []).find((entry) => String(entry.id) === String(paymentId));
+    if (!payment) return;
+    state.pendingDeleteEntity = { kind: "wedding-payment", id: paymentId, expenseId };
+    $("deleteEntityText").textContent =
+      `Vas a eliminar el abono de ${fmtMoney.format(payment.amount)} del ${formatDisplayDate(payment.date)}. El gasto que genero en Movimientos se va a la Papelera y el saldo de la cuenta de origen se recupera.`;
+    closeModals();
+    openModal("deleteEntityModal");
+  } else if (button.dataset.paymentAction === "view-attachment") {
     showWeddingPaymentAttachment(
       paymentId,
       button.dataset.attachmentName || "Boleta",
@@ -2498,8 +3641,10 @@ $("housePaymentsBody").addEventListener("click", async (event) => {
     openModal("houseAttachmentModal");
   } else if (button.dataset.houseAction === "delete") {
     await api(`/api/house/payments/${paymentId}`, { method: "DELETE" });
+    toast("Pago de la casa eliminado.", { type: "info" });
     await loadHouse();
     await loadReports();
+    await refreshMonthlyData();
   }
 });
 
@@ -2515,7 +3660,7 @@ $("houseAttachmentForm").addEventListener("submit", async (event) => {
       method: "POST",
       body: new FormData(form),
     });
-    $("houseAttachmentStatus").textContent = "";
+    done("houseAttachmentStatus", "Documento adjuntado.");
     closeModals();
     renderHouse();
   } catch (error) {
@@ -2527,13 +3672,38 @@ $("weddingPaymentForm").addEventListener("submit", async (event) => {
   event.preventDefault();
   const form = event.currentTarget;
   const expenseId = form.elements.expenseId.value;
-  state.wedding = await api(`/api/wedding/expenses/${expenseId}/payments`, {
-    method: "POST",
-    body: new FormData(form),
-  });
+  const paymentId = form.elements.paymentId.value;
+  $("weddingPaymentStatus").textContent = "Guardando...";
+  try {
+    if (paymentId) {
+      state.wedding = await api(`/api/wedding/payments/${paymentId}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          date: form.elements.date.value,
+          amount: form.elements.amount.value,
+          originAccount: form.elements.originAccount.value,
+          note: form.elements.note.value,
+        }),
+      });
+    } else {
+      state.wedding = await api(`/api/wedding/expenses/${expenseId}/payments`, {
+        method: "POST",
+        body: new FormData(form),
+      });
+    }
+  } catch (error) {
+    $("weddingPaymentStatus").textContent = readableError(error);
+    return;
+  }
   closeModals();
+  toast(paymentId ? "Abono actualizado." : "Abono registrado.");
   renderWedding();
   await loadReports();
+  await refreshMonthlyData();
+  await loadDueSoon();
+  // Al editar, se vuelve al historial para seguir revisando los demas abonos.
+  if (paymentId) openWeddingReceipts(expenseId);
 });
 
 $("editTransactionForm").addEventListener("submit", async (event) => {
@@ -2548,24 +3718,30 @@ $("editTransactionForm").addEventListener("submit", async (event) => {
     body: JSON.stringify(data),
   });
   closeModals();
+  toast("Movimiento actualizado.");
   await refreshMonthlyData();
 });
 
 $("confirmDeleteBtn").addEventListener("click", async () => {
   const debtImportId = state.importDebtId;
+  const ahorroDetailId = state.ahorroDetailAhorroId;
+  let deleted;
+  let deletedCount = 1;
   if (state.deleteTransactionIds.length > 1) {
-    await api("/api/transactions/delete", {
+    deletedCount = state.deleteTransactionIds.length;
+    deleted = await api("/api/transactions/delete", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ ids: state.deleteTransactionIds }),
     });
   } else if (state.deleteTransactionIds.length === 1) {
-    await api(`/api/transactions/${state.deleteTransactionIds[0]}`, { method: "DELETE" });
+    deleted = await api(`/api/transactions/${state.deleteTransactionIds[0]}`, { method: "DELETE" });
   } else if (state.deleteTransactionId) {
-    await api(`/api/transactions/${state.deleteTransactionId}`, { method: "DELETE" });
+    deleted = await api(`/api/transactions/${state.deleteTransactionId}`, { method: "DELETE" });
   } else {
     return;
   }
+  toastDeleted(deletedCount > 1 ? `${deletedCount} movimientos eliminados.` : "Movimiento eliminado.", deleted?.undo);
   if (debtImportId) {
     // Borrar un gasto desde "Importar estado de cuenta" no debe cerrar ese modal.
     $("deleteTransactionModal").hidden = true;
@@ -2573,6 +3749,14 @@ $("confirmDeleteBtn").addEventListener("click", async () => {
     state.deleteTransactionIds = [];
     await loadDebtCardTransactions(debtImportId);
     await loadDebts();
+    await loadPapelera();
+  } else if (ahorroDetailId) {
+    // Borrar un movimiento desde el detalle de un Ahorro/Fondo no debe cerrar ese modal.
+    $("deleteTransactionModal").hidden = true;
+    state.deleteTransactionId = null;
+    state.deleteTransactionIds = [];
+    await refreshMonthlyData();
+    showAhorroDetail(ahorroDetailId);
   } else {
     closeModals();
     await refreshMonthlyData();
@@ -2618,6 +3802,998 @@ $("monthInput").addEventListener("change", () => {
   loadHouse();
   loadReports();
 });
+
+// ---- Trabajos: pagos recibidos por empresa ----
+function fmtJobMoney(amount, currency) {
+  return (currency === "USD" ? fmtUsd : fmtMoney).format(amount || 0);
+}
+
+function findJob(jobId) {
+  return (state.jobs?.jobs || []).find((entry) => String(entry.id) === String(jobId));
+}
+
+function jobMatrixHtml(jobs, keys, labels, mapKey) {
+  const head = `<tr><th>Empresa</th>${labels.map((label) => `<th class="money">${escapeHtml(label)}</th>`).join("")}<th class="money">Total</th></tr>`;
+  if (jobs.length === 0) {
+    return { head, body: emptyRow(keys.length + 2, { icon: "briefcase", title: "Aún no hay empresas", text: "Cuando agregues una empresa verás aquí lo que te paga cada mes." }) };
+  }
+  const cell = (amount) => `<td class="money">${amount ? fmtMoney.format(amount) : "-"}</td>`;
+  const totals = keys.map(() => 0);
+  const rows = jobs.map((job) => {
+    const values = keys.map((key) => job[mapKey]?.[key] || 0);
+    values.forEach((value, idx) => {
+      totals[idx] += value;
+    });
+    const total = values.reduce((sum, value) => sum + value, 0);
+    return `<tr><td>${escapeHtml(job.name)}</td>${values.map(cell).join("")}<td class="money"><strong>${fmtMoney.format(total)}</strong></td></tr>`;
+  });
+  const grand = totals.reduce((sum, value) => sum + value, 0);
+  rows.push(
+    `<tr><td><strong>Totales</strong></td>${totals.map((value) => `<td class="money"><strong>${fmtMoney.format(value)}</strong></td>`).join("")}<td class="money"><strong>${fmtMoney.format(grand)}</strong></td></tr>`,
+  );
+  return { head, body: rows.join("") };
+}
+
+function renderJobs() {
+  const data = state.jobs;
+  if (!data) return;
+  const jobs = data.jobs || [];
+  const payments = data.payments || [];
+  $("jobsMonthKpi").textContent = fmtMoney.format(data.monthCollected || 0);
+  $("jobsYearKpi").textContent = fmtMoney.format(data.yearCollected || 0);
+  $("jobsBonusKpi").textContent = fmtMoney.format(data.bonusYear || 0);
+  $("jobsYearLabel").textContent = `Recibido en ${data.year}`;
+  $("jobsBonusLabel").textContent = `Aguinaldo + Bono 14 de ${data.year}`;
+  $("jobsYearColumn").textContent = `Total de ${data.year} (Q)`;
+  $("jobsMonthlyTitle").textContent = `Pagos por empresa por mes - ${data.year}`;
+  $("jobsConceptTitle").textContent = `Pagos por empresa por concepto - ${data.year}`;
+  $("jobsCount").textContent =
+    jobs.length === 0 ? "Sin empresas registradas." : `${jobs.length} empresa${jobs.length === 1 ? "" : "s"} registrada${jobs.length === 1 ? "" : "s"}.`;
+
+  $("jobsBody").innerHTML =
+    jobs.length === 0
+      ? emptyRow(6, { icon: "briefcase", title: "Agrega tu primera empresa o trabajo", text: "Después podrás registrar cada pago recibido: sueldo, aguinaldo, bono 14 y más.", actions: [{ label: "Agregar empresa", type: "focus", target: "jobForm:name", primary: true }] })
+      : jobs
+          .map((job) => {
+            const last = job.lastPayment;
+            return `
+            <tr data-job-id="${job.id}">
+              <td>${escapeHtml(job.name)}${job.note ? `<br><small class="muted-text">${escapeHtml(job.note)}</small>` : ""}</td>
+              <td>${escapeHtml(job.currency)}</td>
+              <td>${
+                job.receivedThisMonth
+                  ? `<span class="pill paid">Recibido</span><br><small class="muted-text">${fmtJobMoney(job.monthAmount, job.currency)}</small>`
+                  : `<span class="pill pending">Sin pago</span>`
+              }</td>
+              <td>${
+                last
+                  ? `${fmtJobMoney(last.amount, job.currency)} · ${escapeHtml(last.concept)}<br><small class="muted-text">${escapeHtml(formatDisplayDate(last.date))}</small>`
+                  : "-"
+              }</td>
+              <td class="money">${fmtMoney.format(job.yearTotal)}</td>
+              <td class="actions-cell">
+                <button class="table-action success-text" type="button" data-job-action="pay">Registrar pago</button>
+                <button class="table-action" type="button" data-job-action="edit">Editar</button>
+                <button class="table-action danger-text" type="button" data-job-action="delete">Eliminar</button>
+              </td>
+            </tr>`;
+          })
+          .join("");
+
+  const query = normalizeSearch($("jobSearch").value);
+  const jobFilter = fillFilterSelect("jobPaymentsJobFilter", payments.map((payment) => payment.jobName), "Todas");
+  const matchedPayments = payments.filter(
+    (payment) =>
+      (!jobFilter || payment.jobName === jobFilter) &&
+      matchesSearch(
+        [
+          payment.date,
+          payment.jobName,
+          payment.concept,
+          payment.account || "",
+          payment.ahorroName || "",
+          payment.note || "",
+          fmtJobMoney(payment.amount, payment.currency),
+          payment.has_attachment ? "con comprobante" : "sin comprobante",
+        ],
+        query,
+      ),
+  );
+  const paymentInGtq = (payment) => (payment.currency === "USD" ? Number(payment.gtqAmount || 0) : Number(payment.amount || 0));
+  const filtered = sortRows("jobPayments", matchedPayments, {
+    date: (payment) => payment.date,
+    job: (payment) => payment.jobName,
+    concept: (payment) => payment.concept,
+    amount: paymentInGtq,
+    account: (payment) => payment.account || "",
+  });
+  setClearFiltersButton("jobPaymentsClearFilters", Boolean(jobFilter));
+  renderTableSummary("jobPaymentsSummary", matchedPayments.length, payments.length, "pagos", [
+    { label: "Total", value: fmtMoney.format(matchedPayments.reduce((sum, payment) => sum + paymentInGtq(payment), 0)), className: "amount-income" },
+  ]);
+  $("jobPaymentsCount").textContent =
+    payments.length === 0 ? "Sin pagos registrados." : `${payments.length} pago${payments.length === 1 ? "" : "s"} registrado${payments.length === 1 ? "" : "s"}.`;
+  const paged = paginate("jobPayments", filtered, $("jobPaymentsBody"), renderJobs, pagerSignature(query, jobFilter));
+  $("jobPaymentsBody").innerHTML =
+    payments.length === 0
+      ? emptyRow(7, { icon: "money", title: "Aún no hay pagos registrados", text: "Usa «Registrar pago» en una empresa de la tabla de arriba para anotar lo que recibiste.", actions: [{ label: "Ir a Empresas", type: "focus", target: "jobForm:name" }] })
+      : filtered.length === 0
+        ? emptyRow(7, { icon: "search", title: "No encontramos pagos", text: "Prueba con otra palabra o quita el filtro de empresa.", actions: [{ label: "Limpiar búsqueda y filtros", type: "clear", target: "jobSearch,jobPaymentsJobFilter" }] })
+        : paged
+            .map((payment) => {
+              const usd = payment.currency === "USD";
+              return `
+              <tr data-job-payment-id="${payment.id}">
+                <td>${escapeHtml(formatDisplayDate(payment.date))}</td>
+                <td>${escapeHtml(payment.jobName)}</td>
+                <td>${escapeHtml(payment.concept)}</td>
+                <td class="money">${fmtJobMoney(payment.amount, payment.currency)}${
+                  usd && payment.exchangeRate
+                    ? `<br><small class="muted-text">${fmtMoney.format(payment.gtqAmount)} (TC ${payment.exchangeRate.toFixed(4)})</small>`
+                    : ""
+                }</td>
+                <td>${escapeHtml(payment.account || "-")}${
+                  payment.ahorroName
+                    ? `<br><small class="muted-text">Depositado en ${escapeHtml(payment.ahorroName)}</small>`
+                    : ""
+                }</td>
+                <td>${
+                  payment.has_attachment
+                    ? `<button class="table-action success-text" type="button" data-job-payment-action="view-attachment" data-attachment-name="${escapeHtml(payment.attachment_name || "Comprobante")}" data-attachment-mime="${escapeHtml(payment.attachment_mime || "")}">Abrir</button>
+                       <button class="table-action" type="button" data-job-payment-action="attachment">Cambiar</button>`
+                    : `<button class="table-action" type="button" data-job-payment-action="attachment">Adjuntar</button>`
+                }</td>
+                <td class="actions-cell">
+                  <button class="table-action info-text" type="button" data-job-payment-action="view">Ver</button>
+                  ${
+                    payment.ahorroId || !jobAhorroOptions().length
+                      ? ""
+                      : `<button class="table-action success-text" type="button" data-job-payment-action="deposit">Depositar</button>`
+                  }
+                  <button class="table-action" type="button" data-job-payment-action="edit">Editar</button>
+                  <button class="table-action danger-text" type="button" data-job-payment-action="delete">Eliminar</button>
+                </td>
+              </tr>`;
+            })
+            .join("");
+
+  const byMonth = jobMatrixHtml(jobs, data.months || [], (data.months || []).map((value) => MONTHS_ES[Number(value.slice(5)) - 1]), "byMonth");
+  $("jobsMonthlyHead").innerHTML = byMonth.head;
+  $("jobsMonthlyBody").innerHTML = byMonth.body;
+  const byConcept = jobMatrixHtml(jobs, data.concepts || [], data.concepts || [], "byConcept");
+  $("jobsConceptHead").innerHTML = byConcept.head;
+  $("jobsConceptBody").innerHTML = byConcept.body;
+}
+
+function resetJobForm() {
+  const form = $("jobForm");
+  form.reset();
+  form.elements.id.value = "";
+  form.elements.currency.disabled = false;
+  $("jobFormTitle").textContent = "Agregar empresa o trabajo";
+  $("jobSaveBtn").textContent = "Guardar empresa";
+  $("jobCancelBtn").hidden = true;
+}
+
+function openJobEditForm(job) {
+  const form = $("jobForm");
+  form.elements.id.value = job.id;
+  form.elements.name.value = job.name;
+  form.elements.currency.value = job.currency;
+  // La moneda no se puede cambiar cuando ya hay pagos: sus montos estan en esa moneda.
+  form.elements.currency.disabled = job.paymentsCount > 0;
+  form.elements.note.value = job.note || "";
+  $("jobFormTitle").textContent = "Editar empresa o trabajo";
+  $("jobSaveBtn").textContent = "Guardar cambios";
+  $("jobCancelBtn").hidden = false;
+  $("jobStatus").textContent = "";
+  form.scrollIntoView({ behavior: "smooth", block: "start" });
+}
+
+// Cuentas de ahorro a las que se puede depositar un pago (los fondos no cuentan).
+function jobAhorroOptions() {
+  return (state.ahorros?.ahorros || state.jobs?.ahorros || []).filter(
+    (ahorro) => (ahorro.type || "Ahorro") === "Ahorro",
+  );
+}
+
+function findJobPayment(paymentId) {
+  return (state.jobs?.payments || []).find((entry) => String(entry.id) === String(paymentId));
+}
+
+// Sin "payment" abre el formulario para registrar un pago nuevo; con "payment" lo edita.
+function openJobPaymentForm(jobId, payment = null) {
+  const job = findJob(jobId);
+  if (!job) return;
+  const usd = job.currency === "USD";
+  const editing = Boolean(payment);
+  const form = $("jobPaymentForm");
+  form.reset();
+  form.elements.jobId.value = jobId;
+  form.elements.paymentId.value = editing ? payment.id : "";
+  form.elements.month.value = $("monthInput").value;
+  form.elements.date.value = editing ? payment.date : todayLocalIso();
+  $("jobPaymentTitle").textContent = editing ? `Editar pago de ${job.name}` : `Registrar pago de ${job.name}`;
+  $("jobPaymentSaveBtn").textContent = editing ? "Guardar cambios" : "Guardar pago";
+  $("jobPaymentConcept").innerHTML = optionList(
+    state.jobs.concepts || [],
+    editing ? payment.concept : "Sueldo mensual",
+  );
+  // El sueldo suele repetirse: se precarga el ultimo monto de sueldo registrado.
+  form.elements.amount.value = editing ? payment.amount : job.lastSalary || "";
+  $("jobPaymentAmountLabel").textContent = usd ? "Monto ($)" : "Monto (Q)";
+  $("jobPaymentRateField").hidden = !usd;
+  if (usd && editing && payment.exchangeRate) form.elements.exchangeRate.value = payment.exchangeRate;
+  $("jobPaymentAccount").innerHTML = optionList(
+    state.jobs.accounts || [],
+    editing && payment.account ? payment.account : usd ? "BAC - Cuenta ahorro USD" : (state.jobs.accounts || [])[0],
+  );
+  form.elements.note.value = editing ? payment.note || "" : "";
+  // "Depositar en un ahorro": suma el pago al saldo del ahorro elegido (ademas del ingreso).
+  // Al registrar uno nuevo se ofrece el ahorro de Banrural; al editar, el que ya tenia.
+  // La lista sale del modulo de Ahorros (siempre al dia), solo cuentas de ahorro, no fondos.
+  const ahorroOptions = jobAhorroOptions();
+  const defaultAhorro = ahorroOptions.find((ahorro) => ahorro.account === SAVINGS_ACCOUNT);
+  const ahorroChoice = editing ? payment.ahorroId : defaultAhorro?.id;
+  $("jobPaymentAhorro").innerHTML =
+    `<option value="">No depositar en ahorro</option>` +
+    ahorroOptions.map((ahorro) => `<option value="${ahorro.id}">${escapeHtml(ahorro.name)}</option>`).join("");
+  $("jobPaymentAhorro").value = ahorroChoice ? String(ahorroChoice) : "";
+  // El comprobante de un pago ya guardado se cambia desde la columna Comprobante.
+  $("jobPaymentFileField").hidden = editing;
+  $("jobPaymentStatus").textContent = "";
+  state.jobPaymentJobId = jobId;
+  openModal("jobPaymentModal");
+}
+
+function openJobDepositForm(paymentId) {
+  const payment = findJobPayment(paymentId);
+  if (!payment) return;
+  const options = jobAhorroOptions();
+  const preferred = options.find((ahorro) => ahorro.account === SAVINGS_ACCOUNT) || options[0];
+  $("jobDepositInfo").textContent =
+    `${payment.concept} de ${payment.jobName} por ${fmtJobMoney(payment.amount, payment.currency)}` +
+    (payment.currency === "USD" ? ` (se deposita el equivalente: ${fmtMoney.format(payment.gtqAmount)})` : "") +
+    `. El deposito quedara con la fecha de hoy (${formatDisplayDate(todayLocalIso())}).`;
+  $("jobDepositAhorro").innerHTML = options
+    .map((ahorro) => `<option value="${ahorro.id}">${escapeHtml(ahorro.name)}</option>`)
+    .join("");
+  if (preferred) $("jobDepositAhorro").value = String(preferred.id);
+  $("jobDepositStatus").textContent = "";
+  state.jobDepositPaymentId = paymentId;
+  openModal("jobDepositModal");
+}
+
+function openJobPaymentDetail(paymentId) {
+  const payment = findJobPayment(paymentId);
+  if (!payment) return;
+  const usd = payment.currency === "USD";
+  const rows = [
+    detailItem("Empresa", escapeHtml(payment.jobName)),
+    detailItem("Concepto", escapeHtml(payment.concept)),
+    detailItem("Fecha de pago", escapeHtml(formatDisplayDate(payment.date))),
+    detailItem("Cuenta", escapeHtml(payment.account || "-")),
+    detailItem("Depositado en ahorro", payment.ahorroName ? escapeHtml(payment.ahorroName) : "No"),
+  ];
+  if (usd) {
+    rows.push(detailItem("Tipo de cambio", payment.exchangeRate ? payment.exchangeRate.toFixed(4) : "-"));
+    rows.push(detailItem("Equivalente en quetzales", escapeHtml(fmtMoney.format(payment.gtqAmount))));
+  }
+  if (payment.note) rows.push(detailItem("Nota", escapeHtml(payment.note)));
+  rows.push(detailItem("Comprobante", payment.has_attachment ? escapeHtml(payment.attachment_name || "Adjunto") : "Sin comprobante"));
+  $("jobPaymentDetail").innerHTML = `
+    <div class="detail-hero">
+      <span class="pill paid">${escapeHtml(payment.concept)}</span>
+      <div class="detail-hero-amount">${escapeHtml(fmtJobMoney(payment.amount, payment.currency))}</div>
+      <p class="detail-hero-desc">${escapeHtml(payment.jobName)}</p>
+    </div>
+    <div class="detail-list">${rows.join("")}</div>`;
+  $("jobPaymentViewAttachmentBtn").hidden = !payment.has_attachment;
+  state.jobPaymentViewId = payment.id;
+  openModal("jobPaymentViewModal");
+}
+
+function showJobPaymentAttachment(paymentId, name, mime) {
+  const url = `/api/jobs/payments/${paymentId}/attachment`;
+  $("weddingAttachmentViewTitle").textContent = name || "Comprobante";
+  $("weddingAttachmentOpenLink").href = url;
+  $("weddingAttachmentViewer").innerHTML = mime.startsWith("image/")
+    ? `<img src="${url}" alt="${escapeHtml(name || "Comprobante")}" />`
+    : `<iframe src="${url}" title="${escapeHtml(name || "Comprobante")}"></iframe>`;
+  state.weddingAttachmentViewerExpenseId = null;
+  $("weddingAttachmentViewChangeBtn").hidden = true;
+  openModal("weddingAttachmentViewModal");
+}
+
+async function refreshAfterJobChange() {
+  renderJobs();
+  await loadAhorros();
+  await loadReports();
+  await refreshMonthlyData();
+  await loadDueSoon();
+}
+
+$("jobCancelBtn").addEventListener("click", () => {
+  resetJobForm();
+  $("jobStatus").textContent = "";
+});
+$("jobSearch").addEventListener("input", renderJobs);
+$("jobPaymentsJobFilter").addEventListener("change", renderJobs);
+$("jobPaymentsClearFilters").addEventListener("click", () => {
+  $("jobPaymentsJobFilter").value = "";
+  renderJobs();
+});
+$("exportJobsBtn").addEventListener("click", () => downloadExport("/api/jobs/export", "trabajos"));
+
+$("jobForm").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const jobId = form.elements.id.value;
+  const data = {
+    name: form.elements.name.value,
+    currency: form.elements.currency.value,
+    note: form.elements.note.value,
+    month: $("monthInput").value,
+  };
+  $("jobStatus").textContent = jobId ? "Actualizando..." : "Guardando...";
+  try {
+    state.jobs = await api(jobId ? `/api/jobs/${jobId}` : "/api/jobs", {
+      method: jobId ? "PUT" : "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(data),
+    });
+    resetJobForm();
+    done("jobStatus", jobId ? "Cambios de la empresa guardados." : "Empresa guardada.");
+    renderJobs();
+  } catch (error) {
+    $("jobStatus").textContent = readableError(error);
+  }
+});
+
+$("jobsBody").addEventListener("click", (event) => {
+  const button = event.target.closest("button[data-job-action]");
+  if (!button) return;
+  const row = button.closest("tr[data-job-id]");
+  const job = row && findJob(row.dataset.jobId);
+  if (!job) return;
+  const action = button.dataset.jobAction;
+  if (action === "pay") {
+    openJobPaymentForm(job.id);
+  } else if (action === "edit") {
+    openJobEditForm(job);
+  } else if (action === "delete") {
+    state.pendingDeleteEntity = { kind: "job", id: job.id };
+    $("deleteEntityText").textContent =
+      `Vas a eliminar "${job.name}" y todos sus pagos. Los ingresos que generaron se van a la Papelera y podras restaurarlos desde ahi.`;
+    openModal("deleteEntityModal");
+  }
+});
+
+$("jobPaymentForm").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  $("jobPaymentStatus").textContent = "Guardando...";
+  const paymentId = form.elements.paymentId.value;
+  try {
+    if (paymentId) {
+      state.jobs = await api(`/api/jobs/payments/${paymentId}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          concept: form.elements.concept.value,
+          date: form.elements.date.value,
+          amount: form.elements.amount.value,
+          exchangeRate: form.elements.exchangeRate.value,
+          account: form.elements.account.value,
+          ahorroId: form.elements.ahorroId.value,
+          note: form.elements.note.value,
+          month: form.elements.month.value,
+        }),
+      });
+    } else {
+      state.jobs = await api(`/api/jobs/${form.elements.jobId.value}/payments`, {
+        method: "POST",
+        body: new FormData(form),
+      });
+    }
+    closeModals();
+    toast(paymentId ? "Pago actualizado." : "Pago registrado.");
+    await refreshAfterJobChange();
+  } catch (error) {
+    $("jobPaymentStatus").textContent = readableError(error);
+  }
+});
+
+$("jobPaymentsBody").addEventListener("click", (event) => {
+  const button = event.target.closest("button[data-job-payment-action]");
+  if (!button) return;
+  const row = button.closest("tr[data-job-payment-id]");
+  if (!row) return;
+  const paymentId = row.dataset.jobPaymentId;
+  const action = button.dataset.jobPaymentAction;
+  if (action === "view") {
+    openJobPaymentDetail(paymentId);
+  } else if (action === "deposit") {
+    openJobDepositForm(paymentId);
+  } else if (action === "edit") {
+    const payment = findJobPayment(paymentId);
+    if (payment) openJobPaymentForm(payment.jobId, payment);
+  } else if (action === "view-attachment") {
+    showJobPaymentAttachment(paymentId, button.dataset.attachmentName || "Comprobante", button.dataset.attachmentMime || "");
+  } else if (action === "attachment") {
+    const form = $("jobAttachmentForm");
+    form.reset();
+    form.elements.month.value = $("monthInput").value;
+    $("jobAttachmentStatus").textContent = "";
+    state.jobAttachmentPaymentId = paymentId;
+    openModal("jobAttachmentModal");
+  } else if (action === "delete") {
+    state.pendingDeleteEntity = { kind: "job-payment", id: paymentId };
+    const deleted = findJobPayment(paymentId);
+    $("deleteEntityText").textContent = deleted?.ahorroName
+      ? `Vas a eliminar este pago. El ingreso y el deposito en ${deleted.ahorroName} se van a la Papelera, y el saldo de ese ahorro baja de nuevo.`
+      : "Vas a eliminar este pago. El ingreso que genero se va a la Papelera y podras restaurarlo desde ahi.";
+    openModal("deleteEntityModal");
+  }
+});
+
+$("jobDepositForm").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const paymentId = state.jobDepositPaymentId;
+  if (!paymentId) return;
+  $("jobDepositStatus").textContent = "Depositando...";
+  try {
+    state.jobs = await api(`/api/jobs/payments/${paymentId}/deposit`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ahorroId: $("jobDepositAhorro").value, month: $("monthInput").value }),
+    });
+  } catch (error) {
+    $("jobDepositStatus").textContent = readableError(error);
+    return;
+  }
+  closeModals();
+  toast("Pago depositado en el ahorro.");
+  await refreshAfterJobChange();
+});
+
+$("jobPaymentViewEditBtn").addEventListener("click", () => {
+  const payment = findJobPayment(state.jobPaymentViewId);
+  if (!payment) return;
+  closeModals();
+  openJobPaymentForm(payment.jobId, payment);
+});
+
+$("jobPaymentViewAttachmentBtn").addEventListener("click", () => {
+  const payment = findJobPayment(state.jobPaymentViewId);
+  if (!payment) return;
+  closeModals();
+  showJobPaymentAttachment(payment.id, payment.attachment_name || "Comprobante", payment.attachment_mime || "");
+});
+
+$("jobAttachmentForm").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const paymentId = state.jobAttachmentPaymentId;
+  if (!paymentId || !form.elements.attachment.files[0]) return;
+  $("jobAttachmentStatus").textContent = "Guardando archivo...";
+  try {
+    state.jobs = await api(`/api/jobs/payments/${paymentId}/attachment`, {
+      method: "POST",
+      body: new FormData(form),
+    });
+    closeModals();
+    toast("Comprobante adjuntado.");
+    renderJobs();
+  } catch (error) {
+    $("jobAttachmentStatus").textContent = readableError(error);
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Perfil del usuario: foto, datos personales, logo y color, acceso y contraseña
+// ---------------------------------------------------------------------------
+state.profile = null;
+const profileDraft = { photoFile: null, photoUrl: null, logoFile: null, logoUrl: null, color: null };
+
+// Las acciones del perfil devuelven los errores por campo en JSON; api() no los conserva.
+async function profileRequest(path, options = {}) {
+  const res = await fetch(path, options);
+  if (res.status === 401 && !AUTH_DISABLED) {
+    showLogin();
+    throw new Error("La sesion vencio. Inicia sesion de nuevo.");
+  }
+  let data = {};
+  try {
+    data = await res.json();
+  } catch (error) {
+    // Respuesta sin cuerpo JSON.
+  }
+  if (!res.ok) {
+    const failure = new Error(data.message || "No se pudo completar la accion");
+    failure.errors = data.errors || {};
+    throw failure;
+  }
+  return data;
+}
+
+const jsonRequest = (method, body) => ({
+  method,
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify(body),
+});
+
+function renderAvatar(element, profile, previewUrl = null) {
+  const url = previewUrl || (profile.hasPhoto ? `/api/profile/photo?v=${encodeURIComponent(profile.photoVersion)}` : "");
+  element.textContent = "";
+  if (url) {
+    const image = document.createElement("img");
+    image.src = url;
+    image.alt = "";
+    element.append(image);
+  } else {
+    element.textContent = profile.initials || "?";
+  }
+}
+
+function applyBrand(brand) {
+  let style = $("brandStyle");
+  if (!style) {
+    style = document.createElement("style");
+    style.id = "brandStyle";
+    document.head.append(style);
+  }
+  style.textContent = brand.css || "";
+}
+
+// Texto que se lee mejor encima de un color (misma regla que usa el servidor).
+function textOnColor(hex) {
+  const channel = (offset) => {
+    const value = parseInt(hex.slice(offset, offset + 2), 16) / 255;
+    return value <= 0.03928 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+  };
+  const luminance = 0.2126 * channel(1) + 0.7152 * channel(3) + 0.0722 * channel(5);
+  const contrastWhite = 1.05 / (luminance + 0.05);
+  const contrastDark = (luminance + 0.05) / (0.0066 + 0.05);
+  return contrastWhite >= contrastDark ? "#ffffff" : "#111318";
+}
+
+function formatDpi(value) {
+  const digits = String(value).replace(/\D/g, "").slice(0, 13);
+  return [digits.slice(0, 4), digits.slice(4, 9), digits.slice(9, 13)].filter(Boolean).join(" ");
+}
+
+function setProfileStatus(element, text, kind = "") {
+  element.textContent = text || "";
+  element.classList.toggle("ok", kind === "ok");
+  element.classList.toggle("error", kind === "error");
+}
+
+function showFieldErrors(form, errors = {}) {
+  form.querySelectorAll("[data-error-for]").forEach((small) => {
+    const message = errors[small.dataset.errorFor] || "";
+    small.textContent = message;
+    const input = form.elements[small.dataset.errorFor];
+    if (input) input.setAttribute("aria-invalid", message ? "true" : "false");
+  });
+}
+
+function fillProfileForms() {
+  const profile = state.profile;
+  if (!profile) return;
+  const data = $("profileDataForm").elements;
+  data.firstName.value = profile.firstName;
+  data.lastName.value = profile.lastName;
+  data.phone.value = profile.phone;
+  data.dpi.value = formatDpi(profile.dpi);
+  const login = $("profileLoginForm").elements;
+  login.email.value = profile.email;
+  login.username.value = profile.username;
+  login.password.value = "";
+}
+
+function renderBrandSection() {
+  const brand = state.profile.brand;
+  const chosen = profileDraft.color || brand.color;
+  const text = textOnColor(chosen);
+  const changed = chosen !== brand.color || profileDraft.logoFile !== null;
+
+  const logoBox = $("brandLogoPreview");
+  const logoUrl = profileDraft.logoUrl || (brand.hasLogo ? `/api/brand/logo?v=${encodeURIComponent(brand.logoVersion)}` : "");
+  logoBox.textContent = "";
+  logoBox.style.background = "";
+  if (logoUrl) {
+    const image = document.createElement("img");
+    image.src = logoUrl;
+    image.alt = "Logo";
+    logoBox.append(image);
+  } else {
+    logoBox.textContent = "F";
+    logoBox.style.background = chosen;
+    logoBox.style.color = text;
+  }
+  $("brandLogoPickText").textContent = brand.hasLogo || profileDraft.logoFile ? "Cambiar logo" : "Subir logo";
+  $("brandLogoRemove").hidden = !brand.hasLogo || profileDraft.logoFile !== null;
+
+  $("brandSwatches")
+    .querySelectorAll(".swatch")
+    .forEach((swatch) => swatch.setAttribute("aria-pressed", String(swatch.dataset.color === chosen)));
+  $("brandCustomDot").style.background = chosen;
+  $("brandCustomColor").value = chosen;
+
+  for (const id of ["brandPreviewButton", "brandPreviewTab"]) {
+    $(id).style.background = chosen;
+    $(id).style.color = text;
+  }
+  $("brandPreviewPill").style.background = `${chosen}1f`;
+  $("brandPreviewPill").style.color = chosen;
+
+  $("brandSave").disabled = !changed;
+  $("brandUndo").hidden = !changed;
+  $("brandReset").hidden = changed || brand.color === brand.defaultColor;
+}
+
+function buildBrandSwatches() {
+  const holder = $("brandSwatches");
+  holder.textContent = "";
+  for (const option of state.profile.brand.colors) {
+    const swatch = document.createElement("button");
+    swatch.type = "button";
+    swatch.className = "swatch";
+    swatch.dataset.color = option.hex;
+    swatch.title = option.name;
+    swatch.setAttribute("aria-label", option.name);
+    swatch.style.background = option.hex;
+    holder.append(swatch);
+  }
+}
+
+function renderProfile() {
+  const profile = state.profile;
+  if (!profile) return;
+  renderAvatar($("profileAvatar"), profile);
+  $("profileChipName").textContent = profile.displayName;
+  $("profileChipEmail").textContent = profile.email;
+  renderAvatar($("profilePhotoPreview"), profile, profileDraft.photoUrl);
+  $("profilePhotoSave").hidden = profileDraft.photoFile === null;
+  $("profilePhotoRemove").hidden = !profile.hasPhoto || profileDraft.photoFile !== null;
+  renderBrandSection();
+}
+
+async function loadProfile() {
+  try {
+    state.profile = await profileRequest("/api/profile");
+    applyBrand(state.profile.brand);
+    if (!$("brandSwatches").children.length) buildBrandSwatches();
+    fillProfileForms();
+    renderProfile();
+  } catch (error) {
+    console.error(error);
+  }
+}
+
+// Revisa el archivo al elegirlo para no mostrar una vista previa rota; el servidor vuelve a validarlo.
+function imageProblem(file, maxMegabytes, label) {
+  if (!/\.(jpe?g|png|webp)$/i.test(file.name)) return `${label} debe ser JPG, PNG o WebP`;
+  if (file.size > maxMegabytes * 1024 * 1024) return `${label} pesa más de ${maxMegabytes} MB`;
+  return "";
+}
+
+function clearPhotoDraft() {
+  if (profileDraft.photoUrl) URL.revokeObjectURL(profileDraft.photoUrl);
+  profileDraft.photoFile = null;
+  profileDraft.photoUrl = null;
+  $("profilePhotoInput").value = "";
+}
+
+function clearLogoDraft() {
+  if (profileDraft.logoUrl) URL.revokeObjectURL(profileDraft.logoUrl);
+  profileDraft.logoFile = null;
+  profileDraft.logoUrl = null;
+  profileDraft.color = null;
+  $("brandLogoInput").value = "";
+}
+
+// --- Foto ---
+$("profilePhotoInput").addEventListener("change", (event) => {
+  const file = event.target.files?.[0];
+  const problem = file ? imageProblem(file, 3, "La foto") : "";
+  if (problem) {
+    clearPhotoDraft();
+    setProfileStatus($("profilePhotoStatus"), problem, "error");
+    renderProfile();
+    return;
+  }
+  if (profileDraft.photoUrl) URL.revokeObjectURL(profileDraft.photoUrl);
+  profileDraft.photoFile = file || null;
+  profileDraft.photoUrl = file ? URL.createObjectURL(file) : null;
+  setProfileStatus($("profilePhotoStatus"), "");
+  renderProfile();
+});
+
+$("profilePhotoSave").addEventListener("click", async () => {
+  const status = $("profilePhotoStatus");
+  const form = new FormData();
+  form.append("photo", profileDraft.photoFile);
+  setProfileStatus(status, "Subiendo...");
+  try {
+    const result = await profileRequest("/api/profile/photo", { method: "POST", body: form });
+    state.profile = result.profile;
+    clearPhotoDraft();
+    renderProfile();
+    setProfileStatus(status, result.message, "ok");
+  } catch (error) {
+    setProfileStatus(status, readableError(error), "error");
+  }
+});
+
+$("profilePhotoRemove").addEventListener("click", async () => {
+  if (!window.confirm("¿Quitar tu foto de perfil? Se mostrarán tus iniciales.")) return;
+  const status = $("profilePhotoStatus");
+  try {
+    const result = await profileRequest("/api/profile/photo", { method: "DELETE" });
+    state.profile = result.profile;
+    renderProfile();
+    setProfileStatus(status, result.message, "ok");
+  } catch (error) {
+    setProfileStatus(status, readableError(error), "error");
+  }
+});
+
+// --- Datos personales ---
+$("profileDataForm").elements.dpi.addEventListener("input", (event) => {
+  event.target.value = formatDpi(event.target.value);
+});
+
+$("profileDataForm").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const status = form.querySelector("[data-status]");
+  const values = Object.fromEntries(new FormData(form).entries());
+  setProfileStatus(status, "Guardando...");
+  try {
+    const result = await profileRequest("/api/profile", jsonRequest("PUT", values));
+    state.profile = result.profile;
+    showFieldErrors(form);
+    fillProfileForms();
+    renderProfile();
+    setProfileStatus(status, result.message, "ok");
+  } catch (error) {
+    showFieldErrors(form, error.errors);
+    setProfileStatus(status, Object.keys(error.errors || {}).length ? "" : readableError(error), "error");
+  }
+});
+
+// --- Logo y color ---
+$("brandSwatches").addEventListener("click", (event) => {
+  const swatch = event.target.closest(".swatch");
+  if (!swatch) return;
+  profileDraft.color = swatch.dataset.color;
+  setProfileStatus($("brandStatus"), "");
+  renderBrandSection();
+});
+
+$("brandCustomColor").addEventListener("input", (event) => {
+  profileDraft.color = event.target.value.toLowerCase();
+  setProfileStatus($("brandStatus"), "");
+  renderBrandSection();
+});
+
+$("brandLogoInput").addEventListener("change", (event) => {
+  const file = event.target.files?.[0];
+  const problem = file ? imageProblem(file, 2, "El logo") : "";
+  if (problem) {
+    event.target.value = "";
+    setProfileStatus($("brandStatus"), problem, "error");
+    return;
+  }
+  if (profileDraft.logoUrl) URL.revokeObjectURL(profileDraft.logoUrl);
+  profileDraft.logoFile = file || null;
+  profileDraft.logoUrl = file ? URL.createObjectURL(file) : null;
+  setProfileStatus($("brandStatus"), "");
+  renderBrandSection();
+});
+
+$("brandUndo").addEventListener("click", () => {
+  clearLogoDraft();
+  setProfileStatus($("brandStatus"), "");
+  renderBrandSection();
+});
+
+async function saveBrand(color) {
+  const status = $("brandStatus");
+  setProfileStatus(status, "Guardando...");
+  try {
+    let brand = state.profile.brand;
+    if (profileDraft.logoFile) {
+      const form = new FormData();
+      form.append("logo", profileDraft.logoFile);
+      brand = (await profileRequest("/api/brand/logo", { method: "POST", body: form })).brand;
+    }
+    if (color && color !== brand.color) {
+      brand = (await profileRequest("/api/brand", jsonRequest("PUT", { color }))).brand;
+    }
+    state.profile.brand = brand;
+    clearLogoDraft();
+    applyBrand(brand);
+    renderProfile();
+    setProfileStatus(status, "Guardado. Ya se ve en todo el sistema.", "ok");
+  } catch (error) {
+    setProfileStatus(status, readableError(error), "error");
+  }
+}
+
+$("brandSave").addEventListener("click", () => saveBrand(profileDraft.color));
+$("brandReset").addEventListener("click", () => saveBrand(state.profile.brand.defaultColor));
+
+$("brandLogoRemove").addEventListener("click", async () => {
+  if (!window.confirm("¿Quitar el logo? Volverá a mostrarse la letra F.")) return;
+  try {
+    const result = await profileRequest("/api/brand/logo", { method: "DELETE" });
+    state.profile.brand = result.brand;
+    applyBrand(result.brand);
+    renderProfile();
+    setProfileStatus($("brandStatus"), result.message, "ok");
+  } catch (error) {
+    setProfileStatus($("brandStatus"), readableError(error), "error");
+  }
+});
+
+// --- Correo y usuario de acceso ---
+$("profileLoginForm").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const status = form.querySelector("[data-status]");
+  const values = Object.fromEntries(new FormData(form).entries());
+  setProfileStatus(status, "Guardando...");
+  try {
+    const result = await profileRequest("/api/profile/login", jsonRequest("PUT", values));
+    showFieldErrors(form);
+    await loadProfile();
+    setProfileStatus(status, result.message, "ok");
+  } catch (error) {
+    showFieldErrors(form, error.errors);
+    const message = error.errors?.form || (Object.keys(error.errors || {}).length ? "" : readableError(error));
+    setProfileStatus(status, message, "error");
+    form.elements.password.value = "";
+  }
+});
+
+// --- Contraseña ---
+$("profilePasswordForm").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const status = form.querySelector("[data-status]");
+  const values = Object.fromEntries(new FormData(form).entries());
+  setProfileStatus(status, "Guardando...");
+  try {
+    const result = await profileRequest("/api/profile/password", jsonRequest("PUT", values));
+    showFieldErrors(form);
+    form.reset();
+    setProfileStatus(status, result.message, "ok");
+  } catch (error) {
+    showFieldErrors(form, error.errors);
+    setProfileStatus(status, Object.keys(error.errors || {}).length ? "" : readableError(error), "error");
+  }
+});
+
+$("profileChip").addEventListener("click", () => setActiveView("profileView"));
+
+// Orden del menu lateral: el usuario arrastra las opciones (o usa Alt + flechas) y se recuerda en este navegador.
+const NAV_ORDER_KEY = "finanzas-nav-order";
+const navMenuEl = document.querySelector(".nav-menu");
+const navButtons = () => [...navMenuEl.querySelectorAll(".nav-item")];
+const DEFAULT_NAV_ORDER = navButtons().map((button) => button.dataset.view);
+let draggedNavItem = null;
+
+function currentNavOrder() {
+  return navButtons().map((button) => button.dataset.view);
+}
+
+function applyNavOrder(order) {
+  const byView = new Map(navButtons().map((button) => [button.dataset.view, button]));
+  // Lo que no este en el orden guardado (por ejemplo una opcion nueva) queda al final en su orden normal.
+  const finalOrder = [
+    ...order.filter((view) => byView.has(view)),
+    ...DEFAULT_NAV_ORDER.filter((view) => !order.includes(view)),
+  ];
+  finalOrder.forEach((view) => navMenuEl.appendChild(byView.get(view)));
+}
+
+function syncNavOrderReset() {
+  $("navOrderReset").hidden = currentNavOrder().join() === DEFAULT_NAV_ORDER.join();
+}
+
+function saveNavOrder() {
+  syncNavOrderReset();
+  try {
+    if (currentNavOrder().join() === DEFAULT_NAV_ORDER.join()) localStorage.removeItem(NAV_ORDER_KEY);
+    else localStorage.setItem(NAV_ORDER_KEY, JSON.stringify(currentNavOrder()));
+  } catch (error) {
+    // Sin almacenamiento local el orden vale solo mientras la pagina siga abierta.
+  }
+}
+
+function visibleNavButtons() {
+  return navButtons().filter((button) => !button.hidden);
+}
+
+function moveNavItem(button, direction) {
+  const visible = visibleNavButtons();
+  const target = visible[visible.indexOf(button) + direction];
+  if (!target) return;
+  if (direction < 0) navMenuEl.insertBefore(button, target);
+  else navMenuEl.insertBefore(button, target.nextElementSibling);
+  button.focus();
+  saveNavOrder();
+}
+
+navButtons().forEach((button) => {
+  button.draggable = true;
+  button.addEventListener("dragstart", (event) => {
+    draggedNavItem = button;
+    button.classList.add("dragging");
+    event.dataTransfer.effectAllowed = "move";
+    event.dataTransfer.setData("text/plain", button.dataset.view);
+  });
+  button.addEventListener("dragend", () => {
+    button.classList.remove("dragging");
+    draggedNavItem = null;
+    saveNavOrder();
+  });
+  button.addEventListener("keydown", (event) => {
+    if (!event.altKey || (event.key !== "ArrowUp" && event.key !== "ArrowDown")) return;
+    event.preventDefault();
+    moveNavItem(button, event.key === "ArrowUp" ? -1 : 1);
+  });
+});
+
+navMenuEl.addEventListener("dragover", (event) => {
+  if (!draggedNavItem) return;
+  event.preventDefault();
+  event.dataTransfer.dropEffect = "move";
+  const target = event.target.closest(".nav-item");
+  if (!target || target === draggedNavItem || target.hidden) return;
+  const box = target.getBoundingClientRect();
+  const after = event.clientY > box.top + box.height / 2;
+  const reference = after ? target.nextElementSibling : target;
+  if (reference !== draggedNavItem) navMenuEl.insertBefore(draggedNavItem, reference);
+});
+
+navMenuEl.addEventListener("drop", (event) => {
+  if (draggedNavItem) event.preventDefault();
+});
+
+$("navOrderReset").addEventListener("click", () => {
+  applyNavOrder(DEFAULT_NAV_ORDER);
+  saveNavOrder();
+});
+
+try {
+  const savedNavOrder = JSON.parse(localStorage.getItem(NAV_ORDER_KEY) || "null");
+  if (Array.isArray(savedNavOrder)) applyNavOrder(savedNavOrder);
+} catch (error) {
+  // Un orden guardado danado se ignora y se usa el normal.
+}
+syncNavOrderReset();
+
+// Boton de hamburguesa: oculta o muestra el menu lateral y recuerda la eleccion.
+const SIDEBAR_COLLAPSED_KEY = "finanzas-sidebar-collapsed";
+
+function setSidebarCollapsed(collapsed) {
+  document.body.classList.toggle("sidebar-collapsed", collapsed);
+  $("menuToggle").setAttribute("aria-expanded", String(!collapsed));
+  try {
+    localStorage.setItem(SIDEBAR_COLLAPSED_KEY, collapsed ? "1" : "0");
+  } catch (error) {
+    // Sin almacenamiento local simplemente no se recuerda la eleccion.
+  }
+}
+
+$("menuToggle").addEventListener("click", () => {
+  setSidebarCollapsed(!document.body.classList.contains("sidebar-collapsed"));
+});
+setSidebarCollapsed(localStorage.getItem(SIDEBAR_COLLAPSED_KEY) === "1");
 
 boot().catch((error) => {
   console.error(error);

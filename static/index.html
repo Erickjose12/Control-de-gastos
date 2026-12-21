@@ -5,6 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Finanzas Local</title>
     <link rel="stylesheet" href="/styles.css" />
+    <!--BRAND_CSS-->
   </head>
   <body>
     <section id="loginScreen" class="login-screen" aria-label="Acceso al sistema" hidden>
@@ -21,7 +22,7 @@
           <p>Ingresa tus credenciales para ver tus datos financieros.</p>
         </div>
         <label>
-          Usuario
+          Usuario o correo
           <input name="username" type="text" autocomplete="username" required />
         </label>
         <label>
@@ -33,36 +34,76 @@
       </form>
     </section>
     <div class="shell">
-      <aside class="sidebar">
+      <aside id="mainMenu" class="sidebar">
         <div class="brand">
           <strong>Finanzas Local</strong>
           <span>Control personal</span>
-          <div class="brand-actions" aria-label="Acciones de sesion y tema">
-            <button id="logoutBtn" class="logout-button" type="button" hidden>Salir</button>
-            <span class="brand-actions-separator" aria-hidden="true" hidden>/</span>
-            <button id="themeToggle" class="theme-toggle" type="button" aria-label="Cambiar a modo claro">
-              <span class="theme-toggle-icon" aria-hidden="true">☾</span>
-              <span id="themeToggleText">Dark</span>
-            </button>
-          </div>
         </div>
         <nav class="nav-menu" aria-label="Menu principal">
-          <button class="nav-item active" type="button" data-view="summaryView">Dashboard</button>
-          <button class="nav-item" type="button" data-view="movementsView">Gastos y deudas</button>
-          <button class="nav-item" type="button" data-view="savingsAccountView">Ahorros</button>
-          <button class="nav-item" type="button" data-view="savingsView">Venta dolares</button>
-          <button class="nav-item" type="button" data-view="weddingView">Gastos de boda</button>
-          <button class="nav-item" type="button" data-view="houseView">Gastos de la casa</button>
-          <button class="nav-item" type="button" data-view="reportsView">Reportes</button>
+          <button class="nav-item active" type="button" data-view="summaryView" title="Dashboard"><svg class="nav-icon" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect width="7" height="9" x="3" y="3" rx="1.5"/><rect width="7" height="5" x="14" y="3" rx="1.5"/><rect width="7" height="9" x="14" y="12" rx="1.5"/><rect width="7" height="5" x="3" y="16" rx="1.5"/></svg><span class="nav-label">Dashboard</span></button>
+          <button class="nav-item" type="button" data-view="movementsView" title="Gastos y deudas"><svg class="nav-icon" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect width="20" height="14" x="2" y="5" rx="2.5"/><path d="M2 10h20M6 15h4"/></svg><span class="nav-label">Gastos y deudas</span></button>
+          <button class="nav-item" type="button" data-view="savingsAccountView" title="Ahorros"><svg class="nav-icon" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M19 5c-1.5 0-2.8 1.4-3 2-3.5-1.5-11-.3-11 5 0 1.8 0 3 2 4.5V20h4v-2h3v2h4v-4c1-.5 1.7-1 2-2h2v-4h-2c0-1-.5-1.5-1-2V5z"/><path d="M2 9v1c0 1.1.9 2 2 2h1"/><path d="M16 11h.01"/></svg><span class="nav-label">Ahorros</span></button>
+          <button class="nav-item" type="button" data-view="savingsView" title="Venta dolares"><svg class="nav-icon" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M16 8h-6a2 2 0 1 0 0 4h4a2 2 0 1 1 0 4H8"/><path d="M12 18V6"/></svg><span class="nav-label">Venta dolares</span></button>
+          <button class="nav-item" type="button" data-view="jobsView" title="Trabajos"><svg class="nav-icon" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect width="20" height="14" x="2" y="7" rx="2.5"/><path d="M16 21V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v16"/></svg><span class="nav-label">Trabajos</span></button>
+          <!-- "Gastos de boda" esta oculta del menu, pero su pantalla, su codigo y sus datos siguen intactos.
+               Para volver a mostrarla, solo quita el atributo hidden de este boton. -->
+          <button class="nav-item" type="button" data-view="weddingView" title="Gastos de boda" hidden><svg class="nav-icon" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.05 3 5.5l7 7Z"/></svg><span class="nav-label">Gastos de boda</span></button>
+          <button class="nav-item" type="button" data-view="houseView" title="Gastos de la casa"><svg class="nav-icon" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8"/><path d="M3 10a2 2 0 0 1 .709-1.528l7-5.999a2 2 0 0 1 2.582 0l7 5.999A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg><span class="nav-label">Gastos de la casa</span></button>
+          <button class="nav-item" type="button" data-view="reportsView" title="Reportes"><svg class="nav-icon" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v16a2 2 0 0 0 2 2h16"/><path d="M18 17V9M13 17V5M8 17v-3"/></svg><span class="nav-label">Reportes</span></button>
         </nav>
+        <div class="nav-order-tools">
+          <span>Arrastra las opciones para ordenar el menu.</span>
+          <button id="navOrderReset" class="nav-order-reset" type="button" hidden>Restablecer orden</button>
+        </div>
         <div class="sidebar-note">
           <span>Proximamente</span>
           <p>Cuentas, reportes y reglas automaticas.</p>
+        </div>
+        <div class="sidebar-footer" aria-label="Acciones de sesion y tema">
+          <button id="themeToggle" class="theme-switch" type="button" role="switch" aria-checked="true" data-mode="dark" aria-label="Cambiar a modo claro" title="Cambiar de tema">
+            <span id="themeToggleText" class="theme-switch-label">Modo claro</span>
+            <span class="theme-switch-track" aria-hidden="true">
+              <span class="theme-switch-icon theme-switch-sun"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg></span>
+              <span class="theme-switch-icon theme-switch-moon"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg></span>
+            </span>
+          </button>
         </div>
       </aside>
 
       <main class="app">
         <header class="topbar">
+            <button
+              id="menuToggle"
+              class="menu-toggle"
+              type="button"
+              aria-label="Mostrar u ocultar el menu"
+              aria-controls="mainMenu"
+              aria-expanded="true"
+              title="Mostrar u ocultar el menu"
+            >
+              <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+                <path d="M4 7h16M4 12h16M4 17h16" />
+              </svg>
+            </button>
+            <div class="topbar-user">
+              <button id="profileChip" class="profile-chip" type="button" aria-label="Mi perfil" title="Mi perfil">
+                <span id="profileAvatar" class="avatar" aria-hidden="true">?</span>
+                <span class="profile-chip-text">
+                  <strong id="profileChipName">Mi perfil</strong>
+                  <small id="profileChipEmail"></small>
+                </span>
+              </button>
+              <button id="privacyBtn" class="topbar-icon" type="button" aria-pressed="false" aria-label="Ocultar montos" title="Ocultar montos (Alt+P)">
+                <svg id="privacyIconOn" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
+                <svg id="privacyIconOff" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" hidden><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"/><path d="M1 1l22 22"/></svg>
+              </button>
+              <button id="logoutBtn" class="topbar-logout" type="button" aria-label="Salir" title="Salir" hidden>
+                <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="m16 17 5-5-5-5M21 12H9"/></svg>
+              </button>
+            </div>
+        </header>
+
+        <div class="page-heading">
           <div>
             <h1 id="viewTitle">Dashboard</h1>
             <p id="viewSubtitle">Resumen mensual de ingresos, gastos y ahorro.</p>
@@ -71,10 +112,10 @@
             <span>Mes</span>
             <input id="monthInput" type="month" value="2026-06" />
           </label>
-        </header>
+        </div>
 
         <section id="summaryView" class="view-section active">
-          <section class="kpis" aria-label="Resumen mensual">
+          <section class="kpis dashboard-kpis" aria-label="Resumen mensual">
             <article class="kpi income">
               <span>Ingresos</span>
               <strong id="incomeKpi">Q0.00</strong>
@@ -84,7 +125,7 @@
               <strong id="expenseKpi">Q0.00</strong>
             </article>
             <article class="kpi rate">
-              <span>Ahorro real</span>
+              <span>Ahorro mensual</span>
               <strong id="rateKpi">Q0.00</strong>
             </article>
             <article class="kpi balance">
@@ -92,6 +133,32 @@
               <strong id="balanceKpi">Q0.00</strong>
               <div class="kpi-initial">Saldo inicial mensual: <em id="initialBalanceKpi">Q0.00</em></div>
             </article>
+            <article class="kpi accent-blue">
+              <span>Balance neto del mes</span>
+              <strong id="dashboardNetKpi">Q0.00</strong>
+            </article>
+            <article class="kpi accent-teal">
+              <span>Ahorro acumulado</span>
+              <strong id="dashboardSavingsTotalKpi">Q0.00</strong>
+            </article>
+          </section>
+
+          <section class="summary-grid">
+            <section class="panel due-panel" aria-labelledby="dueSoonTitle">
+              <div class="panel-head">
+                <div>
+                  <h2 id="dueSoonTitle">Próximos pagos y vencimientos</h2>
+                  <p id="dueSoonSubtitle">Lo vencido y lo que vence pronto, de todos los módulos.</p>
+                </div>
+                <div class="segmented" role="group" aria-label="Ventana de días">
+                  <button type="button" data-due-days="7">7 días</button>
+                  <button type="button" data-due-days="15">15 días</button>
+                  <button type="button" data-due-days="30">30 días</button>
+                </div>
+              </div>
+              <div id="dueSoonSummary" class="due-summary"></div>
+              <div id="dashboardDueSoon" class="due-list"></div>
+            </section>
           </section>
 
           <section class="summary-grid">
@@ -106,21 +173,64 @@
             </section>
           </section>
 
+          <section class="layout">
+            <section class="panel">
+              <div class="panel-head">
+                <div>
+                  <h2>Gastos por categoria</h2>
+                  <p>Distribucion del mes seleccionado.</p>
+                </div>
+              </div>
+              <div class="chart-panel-body">
+                <canvas id="dashboardCategoryChart" role="img" aria-label="Gastos por categoria del mes"></canvas>
+                <p id="dashboardCategoryEmpty" class="empty" hidden>Sin gastos registrados este mes.</p>
+              </div>
+            </section>
+            <section class="panel">
+              <div class="panel-head">
+                <div>
+                  <h2>Ingresos vs gastos</h2>
+                  <p>Ultimos 6 meses.</p>
+                </div>
+              </div>
+              <div class="chart-panel-body">
+                <canvas id="dashboardTrendChart" role="img" aria-label="Ingresos y gastos de los ultimos 6 meses"></canvas>
+              </div>
+            </section>
+          </section>
+
+          <section class="layout">
+            <section id="dashboardGoalsPanel" class="panel" hidden>
+              <div class="panel-head">
+                <div>
+                  <h2>Metas y proyectos</h2>
+                  <p>Avance del presupuesto de boda y de los pagos de la casa.</p>
+                </div>
+              </div>
+              <div id="dashboardGoalsSummary" class="report-bank-summary"></div>
+            </section>
+            <section class="panel">
+              <div class="panel-head">
+                <div>
+                  <h2>Pagos recurrentes</h2>
+                  <p>Pendientes del mes seleccionado.</p>
+                </div>
+              </div>
+              <div id="dashboardRecurringSummary" class="report-bank-summary"></div>
+            </section>
+          </section>
+
         </section>
 
         <section id="movementsView" class="view-section">
           <section class="kpis compact-kpis monthly-control-kpis" aria-label="Control mensual de pagos">
-            <article class="kpi accent-blue">
+            <article id="monthlyBudgetCard" class="kpi accent-blue">
               <span>Disponible mensual</span>
               <strong id="monthlyBudgetKpi">Q 0.00</strong>
             </article>
             <article class="kpi expense">
               <span>Gastos realizados</span>
               <strong id="monthlyDebitKpi">Q 0.00</strong>
-            </article>
-            <article id="monthlyRemainingCard" class="kpi accent-teal">
-              <span>Restante para pagar</span>
-              <strong id="monthlyRemainingKpi">Q 0.00</strong>
             </article>
             <article class="kpi expense">
               <span>Deuda total</span>
@@ -218,9 +328,13 @@
                 Limite de credito $
                 <input name="creditLimitUsd" type="number" min="0" step="0.01" placeholder="0.00" />
               </label>
-              <label class="debt-loan-other-only">
+              <label>
                 <span id="debtAmountLabel">Monto del prestamo</span>
                 <input name="originalAmount" type="number" min="0" step="0.01" placeholder="0.00" />
+              </label>
+              <label class="debt-card-only">
+                Saldo actual $
+                <input name="originalAmountUsd" type="number" min="0" step="0.01" placeholder="0.00" />
               </label>
               <label class="debt-loan-only">
                 Tasa interes anual %
@@ -268,14 +382,23 @@
               <h2>Movimientos del mes</h2>
               <div class="report-actions">
                 <button id="deleteSelectedBtn" class="danger" type="button" disabled>Eliminar seleccionados</button>
+                <button id="openPapeleraBtn" class="ghost" type="button">Papelera</button>
                 <button id="exportTransactionsBtn" class="ghost" type="button">Exportar Excel</button>
               </div>
             </div>
-            <div class="table-tools">
+            <div class="table-tools table-tools-row">
               <label>
                 Buscar movimientos
                 <input id="transactionsSearch" type="search" placeholder="Fecha, cuenta, descripcion, tipo, categoria, origen..." />
               </label>
+              <div class="table-filters">
+                <label>Tipo<select id="transactionsTypeFilter"><option value="">Todos</option></select></label>
+                <label>Categoría<select id="transactionsCategoryFilter"><option value="">Todas</option></select></label>
+                <label>Cuenta<select id="transactionsAccountFilter"><option value="">Todas</option></select></label>
+                <label>Origen<select id="transactionsOriginFilter"><option value="">Todos</option><option value="Manual">Manual</option><option value="Importado">Importado</option></select></label>
+                <button id="transactionsClearFilters" class="ghost" type="button" hidden>Limpiar filtros</button>
+              </div>
+              <p id="transactionsSummary" class="table-summary" aria-live="polite"></p>
             </div>
             <div class="table-wrap compact">
               <table class="movements-table">
@@ -293,13 +416,13 @@
                 <thead>
                   <tr>
                     <th><input id="selectAllTransactions" type="checkbox" aria-label="Seleccionar todos" /></th>
-                    <th>Fecha</th>
-                    <th>Tipo</th>
-                    <th>Categoria</th>
-                    <th>Cuenta</th>
-                    <th>Descripcion</th>
-                    <th>Monto</th>
-                    <th>Origen</th>
+                    <th data-sort="date" data-sort-key="transactions" tabindex="0" aria-sort="none" title="Ordenar por fecha">Fecha</th>
+                    <th data-sort="type" data-sort-key="transactions" tabindex="0" aria-sort="none" title="Ordenar por tipo">Tipo</th>
+                    <th data-sort="category" data-sort-key="transactions" tabindex="0" aria-sort="none" title="Ordenar por categoria">Categoria</th>
+                    <th data-sort="account" data-sort-key="transactions" tabindex="0" aria-sort="none" title="Ordenar por cuenta">Cuenta</th>
+                    <th data-sort="description" data-sort-key="transactions" tabindex="0" aria-sort="none" title="Ordenar por descripcion">Descripcion</th>
+                    <th data-sort="amount" data-sort-key="transactions" tabindex="0" aria-sort="none" title="Ordenar por monto">Monto</th>
+                    <th data-sort="origin" data-sort-key="transactions" tabindex="0" aria-sort="none" title="Ordenar por origen">Origen</th>
                     <th>Acciones</th>
                   </tr>
                 </thead>
@@ -450,6 +573,7 @@
                 Buscar venta de dolares
                 <input id="savingSaleSearch" type="search" placeholder="Fecha, cuenta, descripcion, tipo, categoria..." />
               </label>
+              <p id="savingSaleSummary" class="table-summary" aria-live="polite"></p>
             </div>
             <div class="table-wrap">
               <table class="saving-sale-table">
@@ -464,12 +588,12 @@
                 </colgroup>
                 <thead>
                   <tr>
-                    <th>Fecha</th>
-                    <th>Tipo</th>
-                    <th>Categoria</th>
-                    <th>Cuenta</th>
-                    <th>Descripcion</th>
-                    <th>Monto</th>
+                    <th data-sort="date" data-sort-key="savingSales" tabindex="0" aria-sort="none" title="Ordenar por fecha">Fecha</th>
+                    <th data-sort="type" data-sort-key="savingSales" tabindex="0" aria-sort="none" title="Ordenar por tipo">Tipo</th>
+                    <th data-sort="category" data-sort-key="savingSales" tabindex="0" aria-sort="none" title="Ordenar por categoria">Categoria</th>
+                    <th data-sort="account" data-sort-key="savingSales" tabindex="0" aria-sort="none" title="Ordenar por cuenta">Cuenta</th>
+                    <th data-sort="description" data-sort-key="savingSales" tabindex="0" aria-sort="none" title="Ordenar por descripcion">Descripcion</th>
+                    <th data-sort="amount" data-sort-key="savingSales" tabindex="0" aria-sort="none" title="Ordenar por monto">Monto</th>
                     <th>Acciones</th>
                   </tr>
                 </thead>
@@ -482,122 +606,291 @@
         <section id="reportsView" class="view-section">
           <section class="report-toolbar">
             <div>
-              <h2>Lectura del mes seleccionado</h2>
-              <p>Comparativo, bancos, categorias y gastos principales del mes.</p>
+              <h2>Reporte financiero</h2>
+              <p>Genera el reporte completo del mes seleccionado (resumen, tendencias y detalle).</p>
             </div>
             <div class="report-actions">
-              <button id="exportReportPdfBtn" class="ghost" type="button">Exportar PDF</button>
+              <button id="exportReportPdfBtn" class="primary" type="button">Exportar PDF</button>
               <button id="exportReportExcelBtn" class="ghost" type="button">Exportar Excel</button>
             </div>
           </section>
 
-          <section class="kpis report-kpis" aria-label="Resumen del reporte">
-            <article class="kpi income">
-              <span>Ingresos</span>
-              <strong id="reportIncomeKpi">Q0.00</strong>
-            </article>
-            <article class="kpi expense">
-              <span>Gastos</span>
-              <strong id="reportExpenseKpi">Q0.00</strong>
-            </article>
-            <article class="kpi rate">
-              <span>Ahorro</span>
-              <strong id="reportSavingsKpi">Q0.00</strong>
-            </article>
-            <article class="kpi balance">
-              <span>Resultado del mes</span>
-              <strong id="reportBalanceKpi">Q0.00</strong>
-            </article>
-          </section>
+          <div class="report-tabs" role="tablist">
+            <button type="button" class="report-tab active" data-report-tab="summary">Resumen</button>
+            <button type="button" class="report-tab" data-report-tab="trends">Tendencias</button>
+            <button type="button" class="report-tab" data-report-tab="detail">Detalle</button>
+          </div>
 
-          <section class="panel">
-            <div class="panel-head">
-              <div>
-                <h2>Comparativo mes contra mes</h2>
-                <p>Diferencia contra el mes anterior para detectar subidas y bajadas.</p>
-              </div>
-              <span id="reportComparisonLabel" class="report-change">Sin comparacion</span>
-            </div>
-            <div id="reportComparison" class="report-comparison-grid"></div>
-          </section>
-
-          <section class="panel">
-            <div class="panel-head">
-              <div>
-                <h2>Resumen por banco</h2>
-                <p>Ingresos, gastos, neto y cantidad de movimientos por banco.</p>
-              </div>
-            </div>
-            <div id="reportBankSummary" class="report-bank-summary"></div>
-          </section>
-
-          <section class="report-grid report-grid-main">
-            <section class="panel report-trend-panel">
-              <div class="panel-head">
-                <div>
-                  <h2>Tendencia de 6 meses</h2>
-                  <p>Ingresos, gastos y ahorro registrados.</p>
-                </div>
-                <span id="reportExpenseChange" class="report-change">Sin comparacion</span>
-              </div>
-              <div id="reportTrendChart" class="report-trend-chart"></div>
-              <div class="report-legend">
-                <span><i class="legend-income"></i>Ingresos</span>
-                <span><i class="legend-expense"></i>Gastos</span>
-                <span><i class="legend-saving"></i>Ahorro</span>
-              </div>
+          <div class="report-tab-panel" data-report-tab-panel="summary">
+            <section class="kpis report-kpis" aria-label="Resumen del reporte">
+              <article class="kpi income">
+                <span>Ingresos</span>
+                <strong id="reportIncomeKpi">Q0.00</strong>
+              </article>
+              <article class="kpi expense">
+                <span>Gastos</span>
+                <strong id="reportExpenseKpi">Q0.00</strong>
+              </article>
+              <article class="kpi rate">
+                <span>Ahorro</span>
+                <strong id="reportSavingsKpi">Q0.00</strong>
+              </article>
+              <article class="kpi balance">
+                <span>Resultado del mes</span>
+                <strong id="reportBalanceKpi">Q0.00</strong>
+              </article>
             </section>
 
             <section class="panel">
               <div class="panel-head">
                 <div>
-                  <h2>Gastos por categoria</h2>
-                  <p>Distribucion del mes seleccionado.</p>
+                  <h2>Comparativo mes contra mes</h2>
+                  <p>Diferencia contra el mes anterior para detectar subidas y bajadas.</p>
+                </div>
+                <span id="reportComparisonLabel" class="report-change">Sin comparacion</span>
+              </div>
+              <div id="reportComparison" class="report-comparison-grid"></div>
+            </section>
+
+            <section class="panel">
+              <div class="panel-head">
+                <div>
+                  <h2>Resumen por banco</h2>
+                  <p>Ingresos, gastos, neto y cantidad de movimientos por banco.</p>
                 </div>
               </div>
-              <div id="reportCategoryBars" class="bars report-bars"></div>
+              <div id="reportBankSummary" class="report-bank-summary"></div>
             </section>
+          </div>
+
+          <div class="report-tab-panel" data-report-tab-panel="trends" hidden>
+            <section class="layout">
+              <section class="panel">
+                <div class="panel-head">
+                  <div>
+                    <h2>Ingresos vs gastos</h2>
+                    <p>Ultimos 6 meses.</p>
+                  </div>
+                  <span id="reportExpenseChange" class="report-change">Sin comparacion</span>
+                </div>
+                <div class="chart-panel-body">
+                  <canvas id="reportTrendCanvas" role="img" aria-label="Ingresos y gastos de los ultimos 6 meses"></canvas>
+                </div>
+              </section>
+
+              <section class="panel">
+                <div class="panel-head">
+                  <div>
+                    <h2>Gastos por categoria</h2>
+                    <p>Distribucion del mes seleccionado.</p>
+                  </div>
+                </div>
+                <div class="chart-panel-body">
+                  <canvas id="reportCategoryCanvas" role="img" aria-label="Gastos por categoria del mes"></canvas>
+                  <p id="reportCategoryEmpty" class="empty" hidden>Sin gastos por categoria en este mes.</p>
+                </div>
+              </section>
+            </section>
+          </div>
+
+          <div class="report-tab-panel" data-report-tab-panel="detail" hidden>
+            <section class="panel">
+              <div class="panel-head">
+                <div>
+                  <h2>Flujo por cuenta</h2>
+                  <p>Entradas y salidas netas del mes.</p>
+                </div>
+              </div>
+              <div id="reportAccountFlow" class="report-breakdown"></div>
+            </section>
+
+            <section id="reportGoalsPanel" class="panel" hidden>
+              <div class="panel-head">
+                <div>
+                  <h2>Metas y proyectos</h2>
+                  <p>Avance del presupuesto de boda y de los pagos de la casa.</p>
+                </div>
+              </div>
+              <div id="reportGoalsSummary" class="report-bank-summary"></div>
+            </section>
+
+            <section class="panel">
+              <div class="panel-head">
+                <div>
+                  <h2>Gastos principales</h2>
+                  <p>Los movimientos de gasto con mayor monto.</p>
+                </div>
+              </div>
+              <div class="table-wrap">
+                <table class="report-expenses-table">
+                  <thead>
+                    <tr>
+                      <th>Fecha</th>
+                      <th>Descripcion</th>
+                      <th>Categoria</th>
+                      <th>Cuenta</th>
+                      <th>Monto</th>
+                    </tr>
+                  </thead>
+                  <tbody id="reportTopExpenses"></tbody>
+                </table>
+              </div>
+            </section>
+          </div>
+        </section>
+
+        <section id="jobsView" class="view-section">
+          <section class="kpis compact-kpis" aria-label="Resumen de pagos recibidos">
+            <article class="kpi income">
+              <span>Recibido este mes</span>
+              <strong id="jobsMonthKpi">Q0.00</strong>
+            </article>
+            <article class="kpi balance">
+              <span id="jobsYearLabel">Recibido en el ano</span>
+              <strong id="jobsYearKpi">Q0.00</strong>
+            </article>
+            <article class="kpi accent-blue">
+              <span id="jobsBonusLabel">Aguinaldo + Bono 14</span>
+              <strong id="jobsBonusKpi">Q0.00</strong>
+            </article>
           </section>
 
           <section class="panel">
             <div class="panel-head">
               <div>
-                <h2>Flujo por cuenta</h2>
-                <p>Entradas y salidas netas del mes.</p>
+                <h2 id="jobFormTitle">Agregar empresa o trabajo</h2>
+                <p>Cada lugar donde trabajas (ej. Forza, Factor K, E-solution). Despues registras lo que te paga.</p>
               </div>
             </div>
-            <div id="reportAccountFlow" class="report-breakdown"></div>
-          </section>
-
-          <section id="reportGoalsPanel" class="panel" hidden>
-            <div class="panel-head">
-              <div>
-                <h2>Metas y proyectos</h2>
-                <p>Avance del presupuesto de boda y de los pagos de la casa.</p>
+            <form id="jobForm" class="wedding-form job-form">
+              <input name="id" type="hidden" />
+              <label>
+                Empresa o trabajo
+                <input name="name" type="text" maxlength="90" placeholder="Ej. Forza" required />
+              </label>
+              <label>
+                Moneda en que te pagan
+                <select name="currency">
+                  <option value="GTQ">Quetzales</option>
+                  <option value="USD">Dolares</option>
+                </select>
+              </label>
+              <label>
+                Nota
+                <input name="note" type="text" maxlength="200" placeholder="Opcional" />
+              </label>
+              <div class="wedding-form-actions">
+                <button id="jobSaveBtn" class="primary" type="submit">Guardar empresa</button>
+                <button id="jobCancelBtn" class="ghost" type="button" hidden>Cancelar edicion</button>
               </div>
-            </div>
-            <div id="reportGoalsSummary" class="report-bank-summary"></div>
+              <p id="jobStatus" class="status wide-field"></p>
+            </form>
           </section>
 
           <section class="panel">
             <div class="panel-head">
               <div>
-                <h2>Gastos principales</h2>
-                <p>Los movimientos de gasto con mayor monto.</p>
+                <h2>Empresas</h2>
+                <p id="jobsCount">Sin empresas registradas.</p>
               </div>
             </div>
             <div class="table-wrap">
-              <table class="report-expenses-table">
+              <table>
+                <colgroup>
+                  <col style="width: 200px" />
+                  <col style="width: 90px" />
+                  <col style="width: 150px" />
+                  <col style="width: 200px" />
+                  <col style="width: 130px" />
+                  <col style="width: 300px" />
+                </colgroup>
                 <thead>
                   <tr>
-                    <th>Fecha</th>
-                    <th>Descripcion</th>
-                    <th>Categoria</th>
-                    <th>Cuenta</th>
-                    <th>Monto</th>
+                    <th>Empresa</th>
+                    <th>Moneda</th>
+                    <th id="jobsMonthColumn">Este mes</th>
+                    <th>Ultimo pago</th>
+                    <th id="jobsYearColumn" class="money">Total del ano (Q)</th>
+                    <th>Acciones</th>
                   </tr>
                 </thead>
-                <tbody id="reportTopExpenses"></tbody>
+                <tbody id="jobsBody"></tbody>
+              </table>
+            </div>
+          </section>
+
+          <section class="panel">
+            <div class="panel-head">
+              <div>
+                <h2>Pagos recibidos</h2>
+                <p id="jobPaymentsCount">Sin pagos registrados.</p>
+              </div>
+              <button id="exportJobsBtn" class="ghost" type="button">Exportar Excel</button>
+            </div>
+            <div class="table-tools table-tools-row">
+              <label>
+                Buscar pago
+                <input id="jobSearch" type="search" placeholder="Empresa, concepto, cuenta, fecha, monto..." />
+              </label>
+              <div class="table-filters">
+                <label>Empresa<select id="jobPaymentsJobFilter"><option value="">Todas</option></select></label>
+                <button id="jobPaymentsClearFilters" class="ghost" type="button" hidden>Limpiar filtros</button>
+              </div>
+              <p id="jobPaymentsSummary" class="table-summary" aria-live="polite"></p>
+            </div>
+            <div class="table-wrap">
+              <table>
+                <colgroup>
+                  <col style="width: 105px" />
+                  <col style="width: 170px" />
+                  <col style="width: 130px" />
+                  <col style="width: 130px" />
+                  <col style="width: 200px" />
+                  <col style="width: 150px" />
+                  <col style="width: 300px" />
+                </colgroup>
+                <thead>
+                  <tr>
+                    <th data-sort="date" data-sort-key="jobPayments" tabindex="0" aria-sort="none" title="Ordenar por fecha">Fecha</th>
+                    <th data-sort="job" data-sort-key="jobPayments" tabindex="0" aria-sort="none" title="Ordenar por empresa">Empresa</th>
+                    <th data-sort="concept" data-sort-key="jobPayments" tabindex="0" aria-sort="none" title="Ordenar por concepto">Concepto</th>
+                    <th class="money" data-sort="amount" data-sort-key="jobPayments" tabindex="0" aria-sort="none" title="Ordenar por monto">Monto</th>
+                    <th data-sort="account" data-sort-key="jobPayments" tabindex="0" aria-sort="none" title="Ordenar por cuenta">Cuenta</th>
+                    <th>Comprobante</th>
+                    <th>Acciones</th>
+                  </tr>
+                </thead>
+                <tbody id="jobPaymentsBody"></tbody>
+              </table>
+            </div>
+          </section>
+
+          <section class="panel">
+            <div class="panel-head">
+              <div>
+                <h2 id="jobsMonthlyTitle">Pagos por empresa por mes</h2>
+                <p>Lo recibido cada mes, en quetzales.</p>
+              </div>
+            </div>
+            <div class="table-wrap">
+              <table class="matrix-table matrix-wide">
+                <thead id="jobsMonthlyHead"></thead>
+                <tbody id="jobsMonthlyBody"></tbody>
+              </table>
+            </div>
+          </section>
+
+          <section class="panel">
+            <div class="panel-head">
+              <div>
+                <h2 id="jobsConceptTitle">Pagos por empresa por concepto</h2>
+                <p>Sueldo mensual, aguinaldo, bono 14 y otros, en quetzales.</p>
+              </div>
+            </div>
+            <div class="table-wrap">
+              <table class="matrix-table">
+                <thead id="jobsConceptHead"></thead>
+                <tbody id="jobsConceptBody"></tbody>
               </table>
             </div>
           </section>
@@ -682,20 +975,22 @@
                 Fecha de abono
                 <input name="paymentDate" type="date" />
               </label>
-              <div class="wide-field field-trio">
-                <label id="weddingInitialPaymentAttachmentField">
-                  Boleta del abono inicial
-                  <input name="initialPaymentAttachment" type="file" accept=".pdf,.png,.jpg,.jpeg,.jfif,.webp,.gif,.bmp,.tif,.tiff,.heic,.heif,application/pdf,image/*" />
-                </label>
-                <label>
-                  Documento o evidencia
-                  <input name="attachment" type="file" accept=".pdf,.png,.jpg,.jpeg,.jfif,.webp,.gif,.bmp,.tif,.tiff,.heic,.heif,application/pdf,image/*" />
-                </label>
-                <label>
-                  Proveedor
-                  <input name="vendor" type="text" maxlength="90" placeholder="Nombre del proveedor" />
-                </label>
-              </div>
+              <label id="weddingInitialPaymentAccountField">
+                Cuenta de origen
+                <select id="weddingInitialPaymentAccount" name="originAccount"></select>
+              </label>
+              <label>
+                Proveedor
+                <input name="vendor" type="text" maxlength="90" placeholder="Nombre del proveedor" />
+              </label>
+              <label id="weddingInitialPaymentAttachmentField">
+                Boleta del abono inicial
+                <input name="initialPaymentAttachment" type="file" accept=".pdf,.png,.jpg,.jpeg,.jfif,.webp,.gif,.bmp,.tif,.tiff,.heic,.heif,application/pdf,image/*" />
+              </label>
+              <label>
+                Documento o evidencia
+                <input name="attachment" type="file" accept=".pdf,.png,.jpg,.jpeg,.jfif,.webp,.gif,.bmp,.tif,.tiff,.heic,.heif,application/pdf,image/*" />
+              </label>
               <div class="wedding-form-actions">
                 <button id="weddingSaveBtn" class="primary" type="submit">Guardar gasto</button>
                 <button id="weddingCancelBtn" class="ghost" type="button" hidden>Cancelar edicion</button>
@@ -761,6 +1056,21 @@
 
           <section class="panel">
             <div class="panel-head">
+              <h2>Dia de pago esperado</h2>
+              <p>Para que aparezca en "Vencimientos proximos" cuando falte pagar.</p>
+            </div>
+            <form id="houseSettingsForm" class="budget-form">
+              <label>
+                Dia del mes (1-31)
+                <input id="houseDueDayInput" name="dueDay" type="number" min="1" max="31" step="1" placeholder="Ej. 5" />
+              </label>
+              <button class="ghost" type="submit">Guardar</button>
+              <p id="houseSettingsStatus" class="status"></p>
+            </form>
+          </section>
+
+          <section class="panel">
+            <div class="panel-head">
               <h2>Registrar pago de la casa</h2>
             </div>
             <form id="housePaymentForm" class="house-form" enctype="multipart/form-data">
@@ -775,6 +1085,10 @@
               <label>
                 Monto
                 <input name="amount" type="number" min="0.01" step="0.01" placeholder="0.00" required />
+              </label>
+              <label>
+                Cuenta
+                <select id="housePaymentAccount" name="account"></select>
               </label>
               <label class="wide-field">
                 Documento o evidencia
@@ -798,14 +1112,16 @@
                 Buscar pago
                 <input id="houseSearch" type="search" placeholder="Fecha, concepto, monto..." />
               </label>
+              <p id="houseSummary" class="table-summary" aria-live="polite"></p>
             </div>
             <div class="table-wrap">
               <table class="house-table">
                 <thead>
                   <tr>
-                    <th>Fecha pago</th>
-                    <th>Concepto</th>
-                    <th>Monto</th>
+                    <th data-sort="date" data-sort-key="house" tabindex="0" aria-sort="none" title="Ordenar por fecha pago">Fecha pago</th>
+                    <th data-sort="description" data-sort-key="house" tabindex="0" aria-sort="none" title="Ordenar por concepto">Concepto</th>
+                    <th data-sort="amount" data-sort-key="house" tabindex="0" aria-sort="none" title="Ordenar por monto">Monto</th>
+                    <th data-sort="account" data-sort-key="house" tabindex="0" aria-sort="none" title="Ordenar por cuenta">Cuenta</th>
                     <th>Documento</th>
                     <th>Acciones</th>
                   </tr>
@@ -814,6 +1130,167 @@
               </table>
             </div>
           </section>
+        </section>
+
+        <section id="profileView" class="view-section">
+          <div class="profile-sections">
+            <article class="panel profile-section">
+              <div class="profile-section-info">
+                <h2>Foto de perfil</h2>
+                <p>JPG, PNG o WebP de hasta 3 MB. Se muestra arriba, junto a tu nombre.</p>
+              </div>
+              <div class="profile-section-body">
+                <div class="profile-row">
+                  <span id="profilePhotoPreview" class="avatar avatar-xl" aria-hidden="true"></span>
+                  <label class="ghost file-pick">
+                    <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z"/><circle cx="12" cy="13" r="3"/></svg>
+                    <span>Elegir foto</span>
+                    <input id="profilePhotoInput" type="file" accept=".jpg,.jpeg,.png,.webp" hidden />
+                  </label>
+                  <button id="profilePhotoSave" class="primary" type="button" hidden>Guardar foto</button>
+                  <button id="profilePhotoRemove" class="ghost" type="button" hidden>Quitar foto</button>
+                </div>
+                <p id="profilePhotoStatus" class="profile-status" role="status"></p>
+              </div>
+            </article>
+
+            <article class="panel profile-section">
+              <div class="profile-section-info">
+                <h2>Datos personales</h2>
+                <p>Tu nombre aparece arriba, junto a tu foto. El teléfono y el DPI son opcionales y solo se guardan en este sistema.</p>
+              </div>
+              <div class="profile-section-body">
+                <form id="profileDataForm" class="profile-form" novalidate>
+                  <label>
+                    Nombre(s) *
+                    <input name="firstName" autocomplete="given-name" maxlength="80" required />
+                    <small class="field-error" data-error-for="firstName"></small>
+                  </label>
+                  <label>
+                    Apellido(s) *
+                    <input name="lastName" autocomplete="family-name" maxlength="80" required />
+                    <small class="field-error" data-error-for="lastName"></small>
+                  </label>
+                  <label>
+                    Teléfono
+                    <input name="phone" type="tel" autocomplete="tel" placeholder="5555 1234" maxlength="20" />
+                    <small class="field-error" data-error-for="phone"></small>
+                  </label>
+                  <label>
+                    DPI (CUI)
+                    <input name="dpi" inputmode="numeric" placeholder="1234 56789 0101" maxlength="15" />
+                    <small class="field-error" data-error-for="dpi"></small>
+                  </label>
+                  <div class="profile-actions">
+                    <p class="profile-status" data-status role="status"></p>
+                    <button class="primary" type="submit">Guardar datos</button>
+                  </div>
+                </form>
+              </div>
+            </article>
+
+            <article class="panel profile-section">
+              <div class="profile-section-info">
+                <h2>Logo y color</h2>
+                <p>Se ven en el menú y en el inicio de sesión. El color se aplica a botones, menú y resaltados. Logo en PNG (mejor con fondo transparente), JPG o WebP, de hasta 2 MB.</p>
+              </div>
+              <div class="profile-section-body">
+                <div class="profile-row">
+                  <div id="brandLogoPreview" class="brand-logo-preview" aria-hidden="true"></div>
+                  <label class="ghost file-pick">
+                    <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h8"/><path d="M16 5h6M19 2v6"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.1-3.1a2 2 0 0 0-2.8 0L6 21"/></svg>
+                    <span id="brandLogoPickText">Subir logo</span>
+                    <input id="brandLogoInput" type="file" accept=".png,.jpg,.jpeg,.webp" hidden />
+                  </label>
+                  <button id="brandLogoRemove" class="ghost" type="button" hidden>Quitar logo</button>
+                </div>
+                <fieldset class="brand-colors">
+                  <legend>Color principal</legend>
+                  <div class="swatches">
+                    <span id="brandSwatches" class="swatches-list"></span>
+                    <label class="swatch-custom" title="Elegir cualquier color">
+                      <span id="brandCustomDot" class="swatch-dot"></span>
+                      Otro…
+                      <input id="brandCustomColor" type="color" aria-label="Elegir cualquier color" />
+                    </label>
+                  </div>
+                </fieldset>
+                <div class="brand-preview">
+                  <span>Vista previa:</span>
+                  <span id="brandPreviewButton" class="brand-preview-chip">+ Nuevo</span>
+                  <span id="brandPreviewTab" class="brand-preview-chip">Dashboard</span>
+                  <span id="brandPreviewPill" class="brand-preview-pill">Activo</span>
+                </div>
+                <div class="profile-actions">
+                  <p id="brandStatus" class="profile-status" role="status"></p>
+                  <button id="brandReset" class="ghost" type="button" hidden>Volver al violeta original</button>
+                  <button id="brandUndo" class="ghost" type="button" hidden>Deshacer</button>
+                  <button id="brandSave" class="primary" type="button" disabled>Guardar</button>
+                </div>
+              </div>
+            </article>
+
+            <article class="panel profile-section">
+              <div class="profile-section-info">
+                <h2>Correo de inicio de sesión y usuario</h2>
+                <p>Puedes entrar al sistema con tu usuario o con tu correo. Para cambiarlos confirma con tu contraseña actual.</p>
+              </div>
+              <div class="profile-section-body">
+                <form id="profileLoginForm" class="profile-form" novalidate>
+                  <label>
+                    Correo
+                    <input name="email" type="email" autocomplete="email" maxlength="120" placeholder="tu@correo.com" />
+                    <small class="field-error" data-error-for="email"></small>
+                  </label>
+                  <label>
+                    Usuario *
+                    <input name="username" autocomplete="username" maxlength="40" required />
+                    <small class="field-error" data-error-for="username"></small>
+                  </label>
+                  <label class="profile-half">
+                    Contraseña actual *
+                    <input name="password" type="password" autocomplete="current-password" required />
+                    <small class="field-error" data-error-for="password"></small>
+                  </label>
+                  <div class="profile-actions">
+                    <p class="profile-status" data-status role="status"></p>
+                    <button class="primary" type="submit">Guardar acceso</button>
+                  </div>
+                </form>
+              </div>
+            </article>
+
+            <article class="panel profile-section">
+              <div class="profile-section-info">
+                <h2>Contraseña</h2>
+                <p>Mínimo 8 caracteres, con al menos una letra y un número. Al cambiarla se cierran las sesiones abiertas en otros equipos.</p>
+              </div>
+              <div class="profile-section-body">
+                <form id="profilePasswordForm" class="profile-form" novalidate>
+                  <label class="profile-half">
+                    Contraseña actual *
+                    <input name="current" type="password" autocomplete="current-password" required />
+                    <small class="field-error" data-error-for="current"></small>
+                  </label>
+                  <span class="profile-spacer" aria-hidden="true"></span>
+                  <label>
+                    Nueva contraseña *
+                    <input name="new" type="password" autocomplete="new-password" minlength="8" required />
+                    <small class="field-error" data-error-for="new"></small>
+                  </label>
+                  <label>
+                    Confirmar nueva contraseña *
+                    <input name="confirm" type="password" autocomplete="new-password" required />
+                    <small class="field-error" data-error-for="confirm"></small>
+                  </label>
+                  <div class="profile-actions">
+                    <p class="profile-status" data-status role="status"></p>
+                    <button class="primary" type="submit">Cambiar contraseña</button>
+                  </div>
+                </form>
+              </div>
+            </article>
+          </div>
         </section>
 
       </main>
@@ -885,6 +1362,146 @@
       </section>
     </div>
 
+    <div id="deleteEntityModal" class="modal" hidden>
+      <div class="modal-backdrop" data-close-modal></div>
+      <section class="modal-card small" role="dialog" aria-modal="true" aria-labelledby="deleteEntityTitle">
+        <div class="modal-head">
+          <h2 id="deleteEntityTitle">Eliminar</h2>
+          <button class="icon-button" type="button" data-close-modal aria-label="Cerrar">X</button>
+        </div>
+        <p id="deleteEntityText" class="confirm-text"></p>
+        <div class="modal-actions">
+          <button class="ghost" type="button" data-close-modal>Cancelar</button>
+          <button id="confirmDeleteEntityBtn" class="danger" type="button">Eliminar</button>
+        </div>
+      </section>
+    </div>
+
+    <div id="papeleraModal" class="modal" hidden>
+      <div class="modal-backdrop" data-close-modal></div>
+      <section class="modal-card" role="dialog" aria-modal="true" aria-labelledby="papeleraTitle">
+        <div class="modal-head">
+          <h2 id="papeleraTitle">Papelera</h2>
+          <button class="icon-button" type="button" data-close-modal aria-label="Cerrar">X</button>
+        </div>
+        <div id="papeleraList" class="wedding-payment-history"></div>
+        <p id="papeleraStatus" class="status wide-field"></p>
+        <div class="modal-actions view-actions">
+          <button id="papeleraEmptyBtn" class="ghost danger-soft" type="button">Vaciar papelera</button>
+          <button class="ghost" type="button" data-close-modal>Cerrar</button>
+        </div>
+      </section>
+    </div>
+
+    <div id="jobPaymentModal" class="modal" hidden>
+      <div class="modal-backdrop" data-close-modal></div>
+      <section class="modal-card" role="dialog" aria-modal="true" aria-labelledby="jobPaymentTitle">
+        <div class="modal-head">
+          <h2 id="jobPaymentTitle">Registrar pago recibido</h2>
+          <button class="icon-button" type="button" data-close-modal aria-label="Cerrar">X</button>
+        </div>
+        <form id="jobPaymentForm" class="modal-form" enctype="multipart/form-data">
+          <input name="jobId" type="hidden" />
+          <input name="paymentId" type="hidden" />
+          <input name="month" type="hidden" />
+          <label>
+            Concepto
+            <select id="jobPaymentConcept" name="concept"></select>
+          </label>
+          <label>
+            Fecha de pago
+            <input name="date" type="date" required />
+          </label>
+          <label>
+            <span id="jobPaymentAmountLabel">Monto (Q)</span>
+            <input name="amount" type="number" min="0.01" step="0.01" required />
+          </label>
+          <label id="jobPaymentRateField" hidden>
+            Tipo de cambio
+            <input name="exchangeRate" type="number" min="0.0001" step="0.0001" placeholder="Vacio = el del dia" />
+          </label>
+          <label>
+            Cuenta donde te pagaron
+            <select id="jobPaymentAccount" name="account"></select>
+          </label>
+          <label>
+            Depositar en un ahorro
+            <select id="jobPaymentAhorro" name="ahorroId"></select>
+          </label>
+          <label class="wide-field">
+            Nota
+            <input name="note" type="text" maxlength="90" placeholder="Opcional" />
+          </label>
+          <label id="jobPaymentFileField" class="wide-field">
+            Comprobante
+            <input name="attachment" type="file" accept=".pdf,.png,.jpg,.jpeg,.jfif,.webp,.gif,.bmp,.tif,.tiff,.heic,.heif,application/pdf,image/*" />
+          </label>
+          <p id="jobPaymentStatus" class="status wide-field"></p>
+          <div class="modal-actions form-actions">
+            <button class="ghost" type="button" data-close-modal>Cancelar</button>
+            <button id="jobPaymentSaveBtn" class="primary" type="submit">Guardar pago</button>
+          </div>
+        </form>
+      </section>
+    </div>
+    <div id="jobPaymentViewModal" class="modal" hidden>
+      <div class="modal-backdrop" data-close-modal></div>
+      <section class="modal-card" role="dialog" aria-modal="true" aria-labelledby="jobPaymentViewTitle">
+        <div class="modal-head">
+          <h2 id="jobPaymentViewTitle">Detalle del pago</h2>
+          <button class="icon-button" type="button" data-close-modal aria-label="Cerrar">X</button>
+        </div>
+        <div id="jobPaymentDetail" class="detail-view"></div>
+        <div class="modal-actions view-actions">
+          <button id="jobPaymentViewAttachmentBtn" class="ghost info-soft" type="button" hidden>Ver comprobante</button>
+          <button id="jobPaymentViewEditBtn" class="ghost warning-soft" type="button">Editar</button>
+        </div>
+      </section>
+    </div>
+
+    <div id="jobDepositModal" class="modal" hidden>
+      <div class="modal-backdrop" data-close-modal></div>
+      <section class="modal-card small" role="dialog" aria-modal="true" aria-labelledby="jobDepositTitle">
+        <div class="modal-head">
+          <h2 id="jobDepositTitle">Depositar en un ahorro</h2>
+          <button class="icon-button" type="button" data-close-modal aria-label="Cerrar">X</button>
+        </div>
+        <form id="jobDepositForm" class="modal-form">
+          <p id="jobDepositInfo" class="wide-field"></p>
+          <label class="wide-field">
+            Ahorro
+            <select id="jobDepositAhorro" name="ahorroId" required></select>
+          </label>
+          <p id="jobDepositStatus" class="status wide-field"></p>
+          <div class="modal-actions form-actions">
+            <button class="ghost" type="button" data-close-modal>Cancelar</button>
+            <button class="primary" type="submit">Depositar</button>
+          </div>
+        </form>
+      </section>
+    </div>
+
+    <div id="jobAttachmentModal" class="modal" hidden>
+      <div class="modal-backdrop" data-close-modal></div>
+      <section class="modal-card small" role="dialog" aria-modal="true" aria-labelledby="jobAttachmentTitle">
+        <div class="modal-head">
+          <h2 id="jobAttachmentTitle">Adjuntar comprobante</h2>
+          <button class="icon-button" type="button" data-close-modal aria-label="Cerrar">X</button>
+        </div>
+        <form id="jobAttachmentForm" class="modal-form" enctype="multipart/form-data">
+          <input name="month" type="hidden" />
+          <label class="wide-field">
+            PDF o imagen
+            <input name="attachment" type="file" accept=".pdf,.png,.jpg,.jpeg,.jfif,.webp,.gif,.bmp,.tif,.tiff,.heic,.heif,application/pdf,image/*" required />
+          </label>
+          <p id="jobAttachmentStatus" class="status wide-field"></p>
+          <div class="modal-actions form-actions">
+            <button class="ghost" type="button" data-close-modal>Cancelar</button>
+            <button class="primary" type="submit">Guardar archivo</button>
+          </div>
+        </form>
+      </section>
+    </div>
     <div id="weddingPaymentModal" class="modal" hidden>
       <div class="modal-backdrop" data-close-modal></div>
       <section class="modal-card" role="dialog" aria-modal="true" aria-labelledby="weddingPaymentTitle">
@@ -894,6 +1511,7 @@
         </div>
         <form id="weddingPaymentForm" class="modal-form" enctype="multipart/form-data">
           <input name="expenseId" type="hidden" />
+          <input name="paymentId" type="hidden" />
           <label>
             Fecha
             <input name="date" type="date" required />
@@ -902,17 +1520,22 @@
             Monto
             <input name="amount" type="number" min="0.01" step="0.01" required />
           </label>
+          <label>
+            Cuenta
+            <select id="weddingPaymentAccount" name="originAccount"></select>
+          </label>
           <label class="wide-field">
             Nota
             <input name="note" type="text" maxlength="90" placeholder="Ej. Segundo abono" />
           </label>
-          <label class="wide-field">
+          <label id="weddingPaymentFileField" class="wide-field">
             Boleta o evidencia
             <input name="attachment" type="file" accept=".pdf,.png,.jpg,.jpeg,.jfif,.webp,.gif,.bmp,.tif,.tiff,.heic,.heif,application/pdf,image/*" />
           </label>
+          <p id="weddingPaymentStatus" class="status wide-field"></p>
           <div class="modal-actions form-actions">
             <button class="ghost" type="button" data-close-modal>Cancelar</button>
-            <button class="primary" type="submit">Guardar abono</button>
+            <button id="weddingPaymentSaveBtn" class="primary" type="submit">Guardar abono</button>
           </div>
         </form>
       </section>
@@ -975,23 +1598,31 @@
         </div>
         <form id="debtPaymentForm" class="modal-form" enctype="multipart/form-data">
           <input name="debtId" type="hidden" />
+          <input name="month" type="hidden" />
           <label>
             Fecha
             <input name="date" type="date" required />
           </label>
           <label>
-            Monto
+            <span id="debtPaymentAmountLabel">Monto</span>
             <input name="amount" type="number" min="0.01" step="0.01" required />
           </label>
-          <label class="wide-field">
+          <label id="debtPaymentCurrencyField" hidden>
+            Moneda
+            <select id="debtPaymentCurrency" name="currency">
+              <option value="GTQ">Quetzales</option>
+              <option value="USD">Dolares</option>
+            </select>
+          </label>
+          <label>
             Cuenta de origen
             <select id="debtPaymentAccount" name="originAccount"></select>
           </label>
-          <label class="wide-field">
+          <label>
             Nota
             <input name="note" type="text" maxlength="90" placeholder="Ej. Pago del mes" />
           </label>
-          <label class="wide-field">
+          <label>
             Boleta o evidencia
             <input name="attachment" type="file" accept=".pdf,.png,.jpg,.jpeg,.jfif,.webp,.gif,.bmp,.tif,.tiff,.heic,.heif,application/pdf,image/*" />
           </label>
@@ -1041,6 +1672,7 @@
           <button class="icon-button" type="button" data-close-modal aria-label="Cerrar">X</button>
         </div>
         <form id="debtAttachmentForm" class="modal-form" enctype="multipart/form-data">
+          <input name="month" type="hidden" />
           <label class="wide-field">
             PDF o imagen
             <input name="attachment" type="file" accept=".pdf,.png,.jpg,.jpeg,.jfif,.webp,.gif,.bmp,.tif,.tiff,.heic,.heif,application/pdf,image/*" required />
@@ -1108,30 +1740,11 @@
               <p id="ahorroDetailMovementsCount">Sin movimientos registrados.</p>
             </div>
           </div>
-          <div class="table-wrap">
-            <table class="savings-table">
-              <colgroup>
-                <col class="col-date" />
-                <col class="col-type" />
-                <col class="col-description" />
-                <col class="col-money" />
-                <col class="col-actions" />
-              </colgroup>
-              <thead>
-                <tr>
-                  <th>Fecha</th>
-                  <th>Tipo</th>
-                  <th>Descripcion</th>
-                  <th>Monto</th>
-                  <th>Acciones</th>
-                </tr>
-              </thead>
-              <tbody id="ahorroDetailMovementsBody"></tbody>
-            </table>
-          </div>
+          <div id="ahorroDetailMovementsBody" class="wedding-payment-history movement-history"></div>
         </section>
         <div class="modal-actions view-actions">
           <button id="ahorroDetailMovementBtn" class="ghost success-soft" type="button">Registrar movimiento</button>
+          <button id="ahorroDetailExportBtn" class="ghost info-soft" type="button">Exportar movimientos</button>
           <button id="ahorroDetailEditBtn" class="ghost warning-soft" type="button">Editar</button>
           <button id="ahorroDetailDeleteBtn" class="ghost danger-soft" type="button">Eliminar</button>
         </div>
@@ -1243,15 +1856,17 @@
                     <col class="col-type" />
                     <col class="col-category" />
                     <col class="col-money" />
+                    <col class="col-actions" />
                   </colgroup>
                   <thead>
                     <tr>
-                      <th>Fecha</th>
-                      <th>Cuenta</th>
-                      <th>Descripcion</th>
-                      <th>Tipo</th>
-                      <th>Categoria</th>
-                      <th>Monto</th>
+                      <th data-sort="date" data-sort-key="imports" tabindex="0" aria-sort="none" title="Ordenar por fecha">Fecha</th>
+                      <th data-sort="account" data-sort-key="imports" tabindex="0" aria-sort="none" title="Ordenar por cuenta">Cuenta</th>
+                      <th data-sort="description" data-sort-key="imports" tabindex="0" aria-sort="none" title="Ordenar por descripcion">Descripcion</th>
+                      <th data-sort="type" data-sort-key="imports" tabindex="0" aria-sort="none" title="Ordenar por tipo">Tipo</th>
+                      <th data-sort="category" data-sort-key="imports" tabindex="0" aria-sort="none" title="Ordenar por categoria">Categoria</th>
+                      <th data-sort="amount" data-sort-key="imports" tabindex="0" aria-sort="none" title="Ordenar por monto">Monto</th>
+                      <th>Acciones</th>
                     </tr>
                   </thead>
                   <tbody id="importsBody"></tbody>
@@ -1328,6 +1943,8 @@
         </form>
       </section>
     </div>
+    <div id="toastRegion" class="toast-region" role="region" aria-label="Avisos"></div>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js"></script>
     <script src="/app.js"></script>
   </body>
 </html>

@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import csv
 import base64
+import calendar
+import socket
 import hashlib
 import hmac
 import io
@@ -37,6 +39,8 @@ WEDDING_FILES = DATA / "wedding_files"
 HOUSE_FILES = DATA / "house_files"
 TRANSACTION_FILES = DATA / "transaction_files"
 DEBT_FILES = DATA / "debt_files"
+JOB_FILES = DATA / "job_files"
+PROFILE_FILES = DATA / "profile_files"
 DEMO_MODE = os.environ.get("FINANZAS_DEMO", "").lower() in {"1", "true", "yes", "demo"}
 EXCHANGE_RATE_URL = "https://open.er-api.com/v6/latest/USD"
 DEFAULT_USD_GTQ_RATE = 7.8
@@ -64,27 +68,28 @@ def password_matches(password: str) -> bool:
     return hmac.compare_digest(password, AUTH_PASSWORD)
 
 
-def make_session_token(username: str) -> str:
+def make_session_token(username: str, version: int = 1) -> str:
     expires_at = int(time.time()) + SESSION_TTL_SECONDS
-    payload = f"{username}|{expires_at}|{secrets.token_hex(8)}"
+    payload = f"{username}|{version}|{expires_at}|{secrets.token_hex(8)}"
     signature = hmac.new(SESSION_SECRET.encode("utf-8"), payload.encode("utf-8"), hashlib.sha256).hexdigest()
     token = f"{payload}|{signature}".encode("utf-8")
     return base64.urlsafe_b64encode(token).decode("ascii")
 
 
-def read_session_token(token: str | None) -> str | None:
+def read_session_token(token: str | None) -> tuple[str, int] | None:
+    """Devuelve (usuario, version de sesion) si el token es valido y no vencio."""
     if not token:
         return None
     try:
         decoded = base64.urlsafe_b64decode(token.encode("ascii")).decode("utf-8")
-        username, expires_at_text, nonce, signature = decoded.rsplit("|", 3)
-        payload = f"{username}|{expires_at_text}|{nonce}"
+        username, version_text, expires_at_text, nonce, signature = decoded.rsplit("|", 4)
+        payload = f"{username}|{version_text}|{expires_at_text}|{nonce}"
         expected = hmac.new(SESSION_SECRET.encode("utf-8"), payload.encode("utf-8"), hashlib.sha256).hexdigest()
         if not hmac.compare_digest(signature, expected):
             return None
         if int(expires_at_text) < int(time.time()):
             return None
-        return username
+        return username, int(version_text)
     except Exception:
         return None
 
@@ -142,6 +147,10 @@ WEDDING_CATEGORIES = [
 DEBT_TYPES = ["Tarjeta de credito", "Prestamo", "Otro pago"]
 DEBT_BANKS = ["Banrural", "GYT", "BAC", "Banco Industrial", "Banco Promerica"]
 DEBT_PAYMENT_CATEGORY = "Pago tarjeta"
+HOUSE_PAYMENT_CATEGORY = "Pago casa"
+WEDDING_PAYMENT_CATEGORY = "Pago boda"
+JOB_CONCEPTS = ["Sueldo mensual", "Aguinaldo", "Bono 14", "Otro"]
+JOB_CURRENCIES = ["GTQ", "USD"]
 WEDDING_SAMPLE_EXPENSES = [
     {
         "date": "2026-08-15",
@@ -212,13 +221,51 @@ def db_connection():
         conn.close()
 
 
+def migrate_jobs_schema_begin(conn: sqlite3.Connection) -> None:
+    # La primera version de "Trabajos" era de montos acordados/por cobrar (columna kind). Se
+    # reemplazo por un registro de pagos recibidos por empresa: si quedan tablas con el
+    # esquema viejo se apartan aqui y finish_jobs_migration copia lo que tengan.
+    columns = {row["name"] for row in conn.execute("PRAGMA table_info(jobs)").fetchall()}
+    if "kind" in columns:
+        conn.execute("DROP TABLE IF EXISTS jobs_old")
+        conn.execute("DROP TABLE IF EXISTS job_payments_old")
+        conn.execute("ALTER TABLE job_payments RENAME TO job_payments_old")
+        conn.execute("ALTER TABLE jobs RENAME TO jobs_old")
+
+
+def finish_jobs_migration(conn: sqlite3.Connection) -> None:
+    tables = {row["name"] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+    if "jobs_old" not in tables:
+        return
+    conn.execute(
+        "INSERT INTO jobs (id, name, currency, note, created_at) "
+        "SELECT id, name, currency, note, created_at FROM jobs_old"
+    )
+    if "job_payments_old" in tables:
+        conn.execute(
+            """
+            INSERT INTO job_payments
+            (id, job_id, date, concept, amount, exchange_rate, gtq_amount, account, note, transaction_id,
+             attachment_name, attachment_path, attachment_mime, created_at)
+            SELECT id, job_id, date, 'Otro', amount, exchange_rate, gtq_amount, account, note, transaction_id,
+                   attachment_name, attachment_path, attachment_mime, created_at
+            FROM job_payments_old
+            """
+        )
+        conn.execute("DROP TABLE job_payments_old")
+    conn.execute("DROP TABLE jobs_old")
+
+
 def init_db() -> None:
     DATA.mkdir(parents=True, exist_ok=True)
     WEDDING_FILES.mkdir(parents=True, exist_ok=True)
     HOUSE_FILES.mkdir(parents=True, exist_ok=True)
     TRANSACTION_FILES.mkdir(parents=True, exist_ok=True)
     DEBT_FILES.mkdir(parents=True, exist_ok=True)
+    JOB_FILES.mkdir(parents=True, exist_ok=True)
+    PROFILE_FILES.mkdir(parents=True, exist_ok=True)
     with db_connection() as conn:
+        migrate_jobs_schema_begin(conn)
         conn.executescript(
             """
             CREATE TABLE IF NOT EXISTS imports (
@@ -307,6 +354,16 @@ def init_db() -> None:
               FOREIGN KEY (debt_id) REFERENCES debts(id) ON DELETE CASCADE
             );
 
+            CREATE TABLE IF NOT EXISTS debt_card_months (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              debt_id INTEGER NOT NULL,
+              month TEXT NOT NULL,
+              original_amount REAL,
+              original_amount_usd REAL,
+              created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+              UNIQUE(debt_id, month)
+            );
+
             CREATE TABLE IF NOT EXISTS ahorros (
               id INTEGER PRIMARY KEY AUTOINCREMENT,
               type TEXT NOT NULL DEFAULT 'Ahorro',
@@ -326,6 +383,118 @@ def init_db() -> None:
               initial_balance REAL NOT NULL DEFAULT 0,
               monthly_target REAL NOT NULL DEFAULT 0,
               created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            );
+
+            CREATE TABLE IF NOT EXISTS transactions_trash (
+              trash_id INTEGER PRIMARY KEY AUTOINCREMENT,
+              original_id INTEGER NOT NULL,
+              date TEXT NOT NULL,
+              type TEXT NOT NULL,
+              category TEXT NOT NULL,
+              description TEXT NOT NULL,
+              account TEXT NOT NULL,
+              amount REAL NOT NULL,
+              source_import_id INTEGER,
+              created_at TEXT NOT NULL,
+              attachment_name TEXT,
+              attachment_path TEXT,
+              attachment_mime TEXT,
+              usd_amount REAL,
+              debt_id INTEGER,
+              ahorro_id INTEGER,
+              fund_id INTEGER,
+              deleted_at TEXT NOT NULL,
+              delete_reason TEXT NOT NULL DEFAULT 'manual',
+              source_debt_trash_id INTEGER,
+              source_ahorro_trash_id INTEGER
+            );
+
+            CREATE TABLE IF NOT EXISTS debt_payments_trash (
+              trash_id INTEGER PRIMARY KEY AUTOINCREMENT,
+              original_id INTEGER NOT NULL,
+              debt_id INTEGER NOT NULL,
+              date TEXT NOT NULL,
+              amount REAL NOT NULL,
+              note TEXT NOT NULL DEFAULT '',
+              origin_account TEXT,
+              original_transaction_id INTEGER,
+              source_transaction_trash_id INTEGER,
+              created_at TEXT NOT NULL,
+              attachment_name TEXT,
+              attachment_path TEXT,
+              attachment_mime TEXT,
+              currency TEXT NOT NULL DEFAULT 'GTQ',
+              exchange_rate REAL,
+              deleted_at TEXT NOT NULL,
+              delete_reason TEXT NOT NULL DEFAULT 'manual',
+              source_debt_trash_id INTEGER
+            );
+
+            CREATE TABLE IF NOT EXISTS debts_trash (
+              trash_id INTEGER PRIMARY KEY AUTOINCREMENT,
+              original_id INTEGER NOT NULL,
+              type TEXT NOT NULL,
+              name TEXT NOT NULL,
+              bank TEXT NOT NULL,
+              current_balance REAL NOT NULL,
+              credit_limit REAL,
+              credit_limit_usd REAL,
+              original_amount REAL,
+              interest_rate REAL,
+              statement_day INTEGER,
+              due_day INTEGER,
+              min_payment REAL,
+              monthly_payment REAL,
+              balance_usd REAL,
+              start_date TEXT,
+              end_date TEXT,
+              original_amount_usd REAL,
+              created_at TEXT NOT NULL,
+              deleted_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS ahorros_trash (
+              trash_id INTEGER PRIMARY KEY AUTOINCREMENT,
+              original_id INTEGER NOT NULL,
+              type TEXT NOT NULL,
+              name TEXT NOT NULL,
+              bank TEXT NOT NULL,
+              account TEXT NOT NULL,
+              initial_balance REAL NOT NULL,
+              monthly_target REAL NOT NULL,
+              created_at TEXT NOT NULL,
+              deleted_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS jobs (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              name TEXT NOT NULL,
+              currency TEXT NOT NULL DEFAULT 'GTQ',
+              note TEXT NOT NULL DEFAULT '',
+              created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            );
+
+            CREATE TABLE IF NOT EXISTS job_payments (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              job_id INTEGER NOT NULL,
+              date TEXT NOT NULL,
+              concept TEXT NOT NULL DEFAULT 'Sueldo mensual',
+              amount REAL NOT NULL CHECK (amount > 0),
+              exchange_rate REAL,
+              gtq_amount REAL NOT NULL,
+              account TEXT,
+              note TEXT NOT NULL DEFAULT '',
+              transaction_id INTEGER,
+              attachment_name TEXT,
+              attachment_path TEXT,
+              attachment_mime TEXT,
+              created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+              FOREIGN KEY (job_id) REFERENCES jobs(id) ON DELETE CASCADE
+            );
+
+            CREATE TABLE IF NOT EXISTS house_settings (
+              key TEXT PRIMARY KEY,
+              value TEXT NOT NULL
             );
 
             CREATE TABLE IF NOT EXISTS house_payments (
@@ -373,6 +542,30 @@ def init_db() -> None:
         conn.execute(
             "INSERT OR IGNORE INTO wedding_settings (key, value) VALUES ('budget', '60000')"
         )
+        finish_jobs_migration(conn)
+        ensure_column(conn, "job_payments", "ahorro_transaction_id", "INTEGER")
+        # Perfil del usuario (una sola fila) y ajustes generales (logo y color de la marca).
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS profile (
+              id INTEGER PRIMARY KEY CHECK (id = 1),
+              first_name TEXT NOT NULL DEFAULT '',
+              last_name TEXT NOT NULL DEFAULT '',
+              phone TEXT,
+              dpi TEXT,
+              email TEXT,
+              username TEXT,
+              password_hash TEXT,
+              session_version INTEGER NOT NULL DEFAULT 1,
+              photo TEXT,
+              updated_at TEXT
+            )
+            """
+        )
+        conn.execute("INSERT OR IGNORE INTO profile (id) VALUES (1)")
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS app_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)"
+        )
         ensure_column(conn, "wedding_expenses", "attachment_name", "TEXT")
         ensure_column(conn, "wedding_expenses", "attachment_path", "TEXT")
         ensure_column(conn, "wedding_expenses", "attachment_mime", "TEXT")
@@ -386,16 +579,26 @@ def init_db() -> None:
         ensure_column(conn, "debt_payments", "attachment_name", "TEXT")
         ensure_column(conn, "debt_payments", "attachment_path", "TEXT")
         ensure_column(conn, "debt_payments", "attachment_mime", "TEXT")
+        ensure_column(conn, "debt_payments", "currency", "TEXT NOT NULL DEFAULT 'GTQ'")
+        ensure_column(conn, "debt_payments", "exchange_rate", "REAL")
+        ensure_column(conn, "debt_payments_trash", "currency", "TEXT NOT NULL DEFAULT 'GTQ'")
+        ensure_column(conn, "debt_payments_trash", "exchange_rate", "REAL")
         ensure_column(conn, "imports", "debt_id", "INTEGER")
         ensure_column(conn, "transactions", "debt_id", "INTEGER")
         ensure_column(conn, "debts", "balance_usd", "REAL")
         ensure_column(conn, "debts", "credit_limit_usd", "REAL")
         ensure_column(conn, "debts", "start_date", "TEXT")
         ensure_column(conn, "debts", "end_date", "TEXT")
+        ensure_column(conn, "debts", "original_amount_usd", "REAL")
+        ensure_column(conn, "debts_trash", "original_amount_usd", "REAL")
         ensure_column(conn, "transactions", "ahorro_id", "INTEGER")
         ensure_column(conn, "transactions", "fund_id", "INTEGER")
         ensure_column(conn, "ahorros", "type", "TEXT NOT NULL DEFAULT 'Ahorro'")
         ensure_column(conn, "ahorros", "monthly_target", "REAL NOT NULL DEFAULT 0")
+        ensure_column(conn, "house_payments", "account", "TEXT")
+        ensure_column(conn, "house_payments", "transaction_id", "INTEGER")
+        ensure_column(conn, "wedding_payments", "origin_account", "TEXT")
+        ensure_column(conn, "wedding_payments", "transaction_id", "INTEGER")
         migrate_existing_data(conn)
         migrate_usd_amount_backfill(conn)
         if not DEMO_MODE:
@@ -793,6 +996,33 @@ def normalize_date(value: str) -> str:
         except ValueError:
             pass
     return text
+
+
+def _display_date(date_str: str) -> str:
+    year, month, day = date_str[:10].split("-")
+    return f"{day}/{month}/{year}"
+
+
+def due_dates_for_day(due_day: int, today: datetime) -> list[datetime]:
+    # Fecha de vencimiento de una recurrencia mensual: la de este mes (puede ser pasada) y la del siguiente.
+    dates = []
+    for offset in (0, 1):
+        index = today.month - 1 + offset
+        year = today.year + index // 12
+        month = index % 12 + 1
+        last_day = calendar.monthrange(year, month)[1]
+        dates.append(datetime(year, month, min(int(due_day), last_day)))
+    return dates
+
+
+def due_label(days: int, due_date: str) -> str:
+    shown = _display_date(due_date)
+    if days < 0:
+        ago = -days
+        return f"Venció el {shown} · hace {ago} día{'' if ago == 1 else 's'}"
+    if days == 0:
+        return "Vence hoy"
+    return f"Vence en {days} día{'' if days == 1 else 's'} · {shown}"
 
 
 def parse_id_segment(text: str) -> int | None:
@@ -1328,25 +1558,35 @@ def save_imports(rows: list[dict]) -> int:
                 # Con numero de documento disponible, dos filas del mismo dia/monto/descripcion
                 # solo son duplicado si ademas comparten el mismo documento (ej. dos "DEBITO ACH"
                 # identicos el mismo dia son movimientos distintos si su documento difiere).
-                exists = conn.execute(
+                existing = conn.execute(
                     """
-                    SELECT 1 FROM imports
+                    SELECT id, action FROM imports
                     WHERE source_name=? AND date=? AND account=? AND description=? AND amount=? AND document=?
                     LIMIT 1
                     """,
                     (row["source_name"], row["date"], row["account"], row["description"], row["amount"], row["document"]),
                 ).fetchone()
             else:
-                exists = conn.execute(
+                existing = conn.execute(
                     """
-                    SELECT 1 FROM imports
+                    SELECT id, action FROM imports
                     WHERE source_name=? AND date=? AND account=? AND description=? AND amount=?
                     LIMIT 1
                     """,
                     (row["source_name"], row["date"], row["account"], row["description"], row["amount"]),
                 ).fetchone()
-            if exists:
-                continue
+            if existing:
+                if existing["action"] == "Registrado":
+                    # "Registrado" en la bandeja no se revierte solo aunque la transaccion que
+                    # genero se borre despues; si ya no queda ninguna transaccion viva ligada a
+                    # este registro, ya no cuenta como duplicado y se debe poder volver a importar.
+                    still_live = conn.execute(
+                        "SELECT 1 FROM transactions WHERE source_import_id=? LIMIT 1", (existing["id"],)
+                    ).fetchone()
+                    if still_live:
+                        continue
+                else:
+                    continue
             conn.execute(
                 """
                 INSERT INTO imports
@@ -1366,12 +1606,8 @@ def rowdict(row: sqlite3.Row) -> dict:
     return dict(row)
 
 
-def latest_transaction_month() -> str | None:
-    with db_connection() as conn:
-        row = conn.execute(
-            "SELECT MAX(substr(date,1,7)) AS month FROM transactions"
-        ).fetchone()
-    return row["month"] if row and row["month"] else None
+def current_month() -> str:
+    return datetime.now().strftime("%Y-%m")
 
 
 def fetch_usd_gtq_rate() -> dict:
@@ -1398,9 +1634,10 @@ def fetch_usd_gtq_rate() -> dict:
 
 
 def serialize_wedding_expense(row: sqlite3.Row) -> dict:
-    amount = float(row["amount"])
-    paid_amount = min(float(row["paid_amount"]), amount)
-    pending_amount = max(amount - paid_amount, 0)
+    amount = round(float(row["amount"]), 2)
+    # Redondeo a centavos para que sumas como 5965.95 + 1480.24 no dejen 0.0000001 pendiente.
+    paid_amount = round(min(float(row["paid_amount"]), amount), 2)
+    pending_amount = round(max(amount - paid_amount, 0), 2)
     if paid_amount >= amount and amount > 0:
         status = "Pagado"
     elif paid_amount > 0:
@@ -1429,6 +1666,7 @@ def serialize_wedding_payment(row: sqlite3.Row) -> dict:
         "date": row["date"],
         "amount": float(row["amount"]),
         "note": row["note"],
+        "originAccount": row["origin_account"],
         "attachment_name": row["attachment_name"],
         "attachment_mime": row["attachment_mime"],
         "has_attachment": bool(row["attachment_path"]),
@@ -1441,6 +1679,7 @@ def serialize_house_payment(row: sqlite3.Row) -> dict:
         "paymentDate": row["payment_date"],
         "description": row["description"],
         "amount": float(row["amount"]),
+        "account": row["account"],
         "attachment_name": row["attachment_name"],
         "attachment_mime": row["attachment_mime"],
         "has_attachment": bool(row["attachment_path"]),
@@ -1460,6 +1699,9 @@ def build_house_state(month: str) -> dict:
             """,
             (month,),
         ).fetchall()
+        due_day_row = conn.execute(
+            "SELECT value FROM house_settings WHERE key='due_day'"
+        ).fetchone()
     payments = [serialize_house_payment(row) for row in rows]
     total = sum(payment["amount"] for payment in payments)
     return {
@@ -1467,6 +1709,7 @@ def build_house_state(month: str) -> dict:
         "total": round(total, 2),
         "count": len(payments),
         "payments": payments,
+        "dueDay": int(due_day_row["value"]) if due_day_row else None,
     }
 
 
@@ -1514,21 +1757,165 @@ def build_wedding_state() -> dict:
         "spent": spent,
         "paid": paid,
         "pending": pending,
-        "available": budget - spent,
+        # Disponible real = presupuesto menos lo ya pagado; lo que aun se debe ("pending")
+        # no se descuenta aqui, se ve aparte.
+        "available": round(budget - paid, 2),
         "progress": spent / budget if budget else 0,
         "categories": WEDDING_CATEGORIES,
         "expenses": expenses,
     }
 
 
-def serialize_debt(row: sqlite3.Row) -> dict:
+def serialize_job_payment(row: sqlite3.Row, job_name: str = "", currency: str = "GTQ") -> dict:
+    return {
+        "id": row["id"],
+        "jobId": row["job_id"],
+        "jobName": job_name,
+        "currency": currency,
+        "date": row["date"],
+        "concept": row["concept"],
+        "amount": round(float(row["amount"]), 2),
+        "exchangeRate": float(row["exchange_rate"]) if row["exchange_rate"] is not None else None,
+        "gtqAmount": round(float(row["gtq_amount"]), 2),
+        "account": row["account"],
+        "note": row["note"],
+        # Ahorro donde se deposito este pago (None si no se deposito en ninguno).
+        "ahorroId": row["deposit_ahorro_id"],
+        "ahorroName": row["deposit_ahorro_name"],
+        "attachment_name": row["attachment_name"],
+        "attachment_mime": row["attachment_mime"],
+        "has_attachment": bool(row["attachment_path"]),
+    }
+
+
+def job_income_category(concept: str, account: str) -> str:
+    # El sueldo usa la misma categoria que ya se asigna a un ingreso segun la cuenta
+    # (Sueldo GYT / Sueldo BAC USD); aguinaldo y bono 14 llevan su propio nombre.
+    if concept == "Sueldo mensual":
+        return default_category_for_type("Ingreso", account)
+    if concept in ("Aguinaldo", "Bono 14"):
+        return concept
+    return "Otros ingresos"
+
+
+def build_jobs_state(month: str) -> dict:
+    if not re.match(r"^\d{4}-\d{2}$", month or ""):
+        month = datetime.now().strftime("%Y-%m")
+    year = month[:4]
+    months = [f"{year}-{number:02d}" for number in range(1, 13)]
+    with db_connection() as conn:
+        job_rows = conn.execute("SELECT * FROM jobs ORDER BY name COLLATE NOCASE, id").fetchall()
+        # El deposito se lee del movimiento de ahorro real: si alguien lo borra desde Ahorros,
+        # el pago deja de mostrarse como depositado en vez de quedar con un dato viejo.
+        payment_rows = conn.execute(
+            """
+            SELECT p.*, t.ahorro_id AS deposit_ahorro_id, a.name AS deposit_ahorro_name
+            FROM job_payments p
+            LEFT JOIN transactions t ON t.id = p.ahorro_transaction_id AND t.ahorro_id IS NOT NULL
+            LEFT JOIN ahorros a ON a.id = t.ahorro_id
+            ORDER BY p.date DESC, p.id DESC
+            """
+        ).fetchall()
+        ahorro_rows = conn.execute(
+            "SELECT id, name, account FROM ahorros WHERE type='Ahorro' ORDER BY name COLLATE NOCASE, id"
+        ).fetchall()
+    payments_by_job: dict[int, list[sqlite3.Row]] = {}
+    for payment in payment_rows:
+        payments_by_job.setdefault(payment["job_id"], []).append(payment)
+
+    jobs = []
+    ledger = []
+    month_totals = {item: 0.0 for item in months}
+    concept_totals = {concept: 0.0 for concept in JOB_CONCEPTS}
+    for row in job_rows:
+        payments = payments_by_job.get(row["id"], [])
+        by_month = {
+            item: round(sum(float(p["gtq_amount"]) for p in payments if p["date"][:7] == item), 2)
+            for item in months
+        }
+        by_concept = {
+            concept: round(
+                sum(
+                    float(p["gtq_amount"])
+                    for p in payments
+                    if p["date"][:4] == year and p["concept"] == concept
+                ),
+                2,
+            )
+            for concept in JOB_CONCEPTS
+        }
+        for item in months:
+            month_totals[item] += by_month[item]
+        for concept in JOB_CONCEPTS:
+            concept_totals[concept] += by_concept[concept]
+        month_amount = round(sum(float(p["amount"]) for p in payments if p["date"][:7] == month), 2)
+        last = payments[0] if payments else None
+        jobs.append(
+            {
+                "id": row["id"],
+                "name": row["name"],
+                "currency": row["currency"],
+                "note": row["note"],
+                "monthAmount": month_amount,
+                "monthGtq": by_month[month],
+                "receivedThisMonth": month_amount > 0,
+                "yearTotal": round(sum(by_month.values()), 2),
+                "byMonth": by_month,
+                "byConcept": by_concept,
+                "paymentsCount": len(payments),
+                "lastPayment": (
+                    {"date": last["date"], "amount": round(float(last["amount"]), 2), "concept": last["concept"]}
+                    if last
+                    else None
+                ),
+                "lastSalary": next(
+                    (round(float(p["amount"]), 2) for p in payments if p["concept"] == "Sueldo mensual"), None
+                ),
+            }
+        )
+        ledger.extend(serialize_job_payment(p, row["name"], row["currency"]) for p in payments)
+    ledger.sort(key=lambda item: (item["date"], item["id"]), reverse=True)
+    return {
+        "month": month,
+        "year": year,
+        "months": months,
+        "concepts": JOB_CONCEPTS,
+        "currencies": JOB_CURRENCIES,
+        "accounts": ACCOUNTS,
+        "ahorros": [{"id": r["id"], "name": r["name"], "account": r["account"]} for r in ahorro_rows],
+        # El ahorro de la cuenta de Banrural es el destino habitual: se ofrece preseleccionado.
+        "defaultAhorroId": next((r["id"] for r in ahorro_rows if r["account"] == SAVINGS_ACCOUNT), None),
+        "jobs": jobs,
+        "payments": ledger,
+        "count": len(jobs),
+        "monthCollected": round(month_totals[month], 2),
+        "yearCollected": round(sum(month_totals.values()), 2),
+        "bonusYear": round(concept_totals["Aguinaldo"] + concept_totals["Bono 14"], 2),
+        "monthTotals": [round(month_totals[item], 2) for item in months],
+        "conceptTotals": {concept: round(total, 2) for concept, total in concept_totals.items()},
+    }
+
+
+def serialize_debt(
+    row: sqlite3.Row,
+    payments_gtq: float = 0.0,
+    payments_usd: float = 0.0,
+    card_snapshot: sqlite3.Row | None = None,
+) -> dict:
     is_card = row["type"] == "Tarjeta de credito"
     is_other = row["type"] == "Otro pago"
-    balance = float(row["current_balance"] or 0)
+    if is_card:
+        # Las tarjetas son ciclo mensual: el punto de partida sale del snapshot del mes
+        # pedido (debt_card_months), no de la deuda en si; sin snapshot para ese mes, arranca en 0.
+        original = float(card_snapshot["original_amount"]) if card_snapshot and card_snapshot["original_amount"] is not None else None
+        original_usd = float(card_snapshot["original_amount_usd"]) if card_snapshot and card_snapshot["original_amount_usd"] is not None else None
+    else:
+        original = float(row["original_amount"]) if row["original_amount"] is not None else None
+        original_usd = None
+    balance = max(float(original or 0) - float(payments_gtq or 0), 0)
     limit = float(row["credit_limit"]) if row["credit_limit"] is not None else None
     limit_usd = float(row["credit_limit_usd"]) if row["credit_limit_usd"] is not None else None
-    balance_usd = float(row["balance_usd"]) if row["balance_usd"] is not None else None
-    original = float(row["original_amount"]) if row["original_amount"] is not None else None
+    balance_usd = max(float(original_usd or 0) - float(payments_usd or 0), 0) if is_card else None
     available = max(limit - balance, 0) if is_card and limit else None
     utilization = min(balance / limit, 1) if is_card and limit else None
     available_usd = max(limit_usd - (balance_usd or 0), 0) if is_card and limit_usd else None
@@ -1544,6 +1931,7 @@ def serialize_debt(row: sqlite3.Row) -> dict:
         "credit_limit": limit,
         "credit_limit_usd": limit_usd,
         "original_amount": original,
+        "original_amount_usd": original_usd,
         "interest_rate": float(row["interest_rate"]) if row["interest_rate"] is not None else None,
         "statement_day": row["statement_day"],
         "due_day": row["due_day"],
@@ -1570,24 +1958,72 @@ def serialize_debt_payment(row: sqlite3.Row) -> dict:
         "amount": float(row["amount"]),
         "note": row["note"],
         "origin_account": row["origin_account"],
+        "currency": row["currency"],
+        "exchangeRate": float(row["exchange_rate"]) if row["exchange_rate"] is not None else None,
         "attachment_name": row["attachment_name"],
         "attachment_mime": row["attachment_mime"],
         "has_attachment": bool(row["attachment_path"]),
     }
 
 
-def build_debts_state() -> dict:
+def build_debts_state(month: str) -> dict:
     with db_connection() as conn:
         rows = conn.execute("SELECT * FROM debts ORDER BY created_at DESC, id DESC").fetchall()
         payment_rows = conn.execute(
             "SELECT * FROM debt_payments ORDER BY date DESC, id DESC"
+        ).fetchall()
+        # Prestamos/otros pagos: deuda continua, pagos de siempre (sin filtrar por mes).
+        payments_gtq_global_rows = conn.execute(
+            """
+            SELECT debt_id, SUM(amount) AS total
+            FROM debt_payments
+            WHERE currency != 'USD'
+            GROUP BY debt_id
+            """
+        ).fetchall()
+        # Tarjetas: ciclo mensual, solo cuentan los pagos hechos ese mes especifico.
+        payments_gtq_month_rows = conn.execute(
+            """
+            SELECT debt_id, SUM(amount) AS total
+            FROM debt_payments
+            WHERE currency != 'USD' AND substr(date,1,7)=?
+            GROUP BY debt_id
+            """,
+            (month,),
+        ).fetchall()
+        payments_usd_month_rows = conn.execute(
+            """
+            SELECT debt_id, SUM(amount) AS total
+            FROM debt_payments
+            WHERE currency = 'USD' AND substr(date,1,7)=?
+            GROUP BY debt_id
+            """,
+            (month,),
+        ).fetchall()
+        card_month_rows = conn.execute(
+            "SELECT * FROM debt_card_months WHERE month=?", (month,)
         ).fetchall()
     payments_by_debt: dict[int, list[dict]] = {}
     for payment_row in payment_rows:
         payments_by_debt.setdefault(payment_row["debt_id"], []).append(
             serialize_debt_payment(payment_row)
         )
-    debts = [serialize_debt(row) for row in rows]
+    payments_gtq_global_by_debt = {row["debt_id"]: float(row["total"] or 0) for row in payments_gtq_global_rows}
+    payments_gtq_month_by_debt = {row["debt_id"]: float(row["total"] or 0) for row in payments_gtq_month_rows}
+    payments_usd_month_by_debt = {row["debt_id"]: float(row["total"] or 0) for row in payments_usd_month_rows}
+    card_snapshot_by_debt = {row["debt_id"]: row for row in card_month_rows}
+    debts = []
+    for row in rows:
+        is_card = row["type"] == "Tarjeta de credito"
+        if is_card:
+            payments_gtq = payments_gtq_month_by_debt.get(row["id"], 0)
+            payments_usd = payments_usd_month_by_debt.get(row["id"], 0)
+            card_snapshot = card_snapshot_by_debt.get(row["id"])
+        else:
+            payments_gtq = payments_gtq_global_by_debt.get(row["id"], 0)
+            payments_usd = 0
+            card_snapshot = None
+        debts.append(serialize_debt(row, payments_gtq, payments_usd, card_snapshot))
     for debt in debts:
         debt["payments"] = payments_by_debt.get(debt["id"], [])
     total_debt = sum(debt["current_balance"] for debt in debts)
@@ -1627,6 +2063,7 @@ def build_ahorros_state() -> dict:
               CASE
                 WHEN a.type='Fondo' AND t.type='Transferencia' THEN t.amount
                 WHEN a.type='Ahorro' AND t.type='Ahorro' THEN t.amount
+                WHEN a.type='Ahorro' AND t.type='Venta USD' THEN t.amount
                 WHEN a.type='Ahorro' AND t.type='Gasto' THEN -t.amount
                 ELSE 0
               END
@@ -1654,6 +2091,224 @@ def build_ahorros_state() -> dict:
         "totalBalance": sum(ahorro["current_balance"] for ahorro in ahorros),
         "count": len(ahorros),
     }
+
+
+def build_papelera_state() -> dict:
+    with db_connection() as conn:
+        tx_rows = conn.execute(
+            "SELECT * FROM transactions_trash ORDER BY deleted_at DESC, trash_id DESC"
+        ).fetchall()
+        debt_rows = conn.execute(
+            "SELECT * FROM debts_trash ORDER BY deleted_at DESC, trash_id DESC"
+        ).fetchall()
+        ahorro_rows = conn.execute(
+            "SELECT * FROM ahorros_trash ORDER BY deleted_at DESC, trash_id DESC"
+        ).fetchall()
+
+    debt_name_by_trash_id = {row["trash_id"]: row["name"] for row in debt_rows}
+    ahorro_name_by_trash_id = {row["trash_id"]: row["name"] for row in ahorro_rows}
+
+    transactions = []
+    for row in tx_rows:
+        item = rowdict(row)
+        item["cascadeLabel"] = None
+        if row["source_debt_trash_id"] in debt_name_by_trash_id:
+            item["cascadeLabel"] = f'Eliminado junto con la deuda "{debt_name_by_trash_id[row["source_debt_trash_id"]]}"'
+        elif row["source_ahorro_trash_id"] in ahorro_name_by_trash_id:
+            item["cascadeLabel"] = f'Eliminado junto con el ahorro "{ahorro_name_by_trash_id[row["source_ahorro_trash_id"]]}"'
+        transactions.append(item)
+
+    debts = [rowdict(row) for row in debt_rows]
+    ahorros = [rowdict(row) for row in ahorro_rows]
+
+    return {
+        "transactions": transactions,
+        "debts": debts,
+        "ahorros": ahorros,
+        "counts": {
+            "transactions": len(transactions),
+            "debts": len(debts),
+            "ahorros": len(ahorros),
+            "total": len(transactions) + len(debts) + len(ahorros),
+        },
+    }
+
+
+def build_due_soon_state(days: int = 15, today: datetime | None = None) -> dict:
+    """Próximos pagos de todos los módulos.
+
+    Incluye lo vencido (siempre) y lo que vence dentro de `days` días. Lo que ya está pagado
+    en su mes (tarjeta saldada, cuota abonada, casa pagada, gasto recurrente marcado) no aparece.
+    """
+    days = max(1, min(int(days), 90))
+    today = (today or datetime.now()).replace(hour=0, minute=0, second=0, microsecond=0)
+    items: list[dict] = []
+
+    def add(source, source_label, item_id, title, subtitle, amount, amount_note, due, view, usd_balance=None):
+        days_left = (due - today).days
+        if days_left > days:
+            return
+        due_date = due.strftime("%Y-%m-%d")
+        items.append(
+            {
+                "source": source,
+                "sourceLabel": source_label,
+                "id": item_id,
+                "title": title,
+                "subtitle": subtitle,
+                "amount": round(float(amount), 2) if amount is not None else None,
+                "amountNote": amount_note,
+                "usdBalance": round(usd_balance, 2) if usd_balance else None,
+                "view": view,
+                "due_date": due_date,
+                "days": days_left,
+                "overdue": days_left < 0,
+                "label": due_label(days_left, due_date),
+            }
+        )
+
+    def parse_day(value):
+        try:
+            return datetime.strptime(str(value)[:10], "%Y-%m-%d")
+        except (TypeError, ValueError):
+            return None
+
+    with db_connection() as conn:
+        debt_rows = conn.execute("SELECT * FROM debts").fetchall()
+        payment_rows = conn.execute(
+            """
+            SELECT debt_id, substr(date,1,7) AS ym, currency, SUM(amount) AS total
+            FROM debt_payments
+            GROUP BY debt_id, ym, currency
+            """
+        ).fetchall()
+        snapshot_rows = conn.execute(
+            "SELECT debt_id, month, original_amount, original_amount_usd FROM debt_card_months"
+        ).fetchall()
+        house_due_row = conn.execute("SELECT value FROM house_settings WHERE key='due_day'").fetchone()
+        house_paid_months = {
+            row["ym"]
+            for row in conn.execute(
+                "SELECT DISTINCT substr(payment_date,1,7) AS ym FROM house_payments"
+            ).fetchall()
+        }
+        recurring_rows = conn.execute(
+            """
+            SELECT r.*,
+                   (SELECT group_concat(p.month) FROM recurring_payments p
+                     WHERE p.recurring_expense_id = r.id) AS paid_months
+            FROM recurring_expenses r
+            WHERE r.active = 1 AND r.next_due_date IS NOT NULL
+            """
+        ).fetchall()
+
+    paid_gtq: dict[tuple, float] = {}
+    paid_usd: dict[tuple, float] = {}
+    paid_total_gtq: dict[int, float] = {}
+    for row in payment_rows:
+        key = (row["debt_id"], row["ym"])
+        if row["currency"] == "USD":
+            paid_usd[key] = paid_usd.get(key, 0) + float(row["total"] or 0)
+        else:
+            paid_gtq[key] = paid_gtq.get(key, 0) + float(row["total"] or 0)
+            paid_total_gtq[row["debt_id"]] = paid_total_gtq.get(row["debt_id"], 0) + float(row["total"] or 0)
+    snapshots = {(row["debt_id"], row["month"]): row for row in snapshot_rows}
+
+    for row in debt_rows:
+        debt_id = row["id"]
+        is_card = row["type"] == "Tarjeta de credito"
+        title = row["name"]
+        subtitle = f'{row["type"]} · {row["bank"]}' if row["bank"] else row["type"]
+        end_day = parse_day(row["end_date"])
+        start_day = parse_day(row["start_date"])
+
+        if is_card:
+            if not row["due_day"]:
+                continue
+            for due in due_dates_for_day(row["due_day"], today):
+                ym = due.strftime("%Y-%m")
+                snapshot = snapshots.get((debt_id, ym))
+                paid = paid_gtq.get((debt_id, ym), 0)
+                known = bool(snapshot and snapshot["original_amount"] is not None)
+                if known:
+                    balance = max(float(snapshot["original_amount"]) - paid, 0)
+                    if balance <= 0.005:
+                        continue  # tarjeta saldada ese mes
+                    amount, note = balance, "saldo del mes"
+                else:
+                    minimum = float(row["min_payment"]) if row["min_payment"] else None
+                    if minimum and paid >= minimum:
+                        continue
+                    amount, note = minimum, ("pago mínimo" if minimum else None)
+                if due < today and not known:
+                    continue  # sin saldo registrado no se puede afirmar que esté vencida
+                usd_left = 0.0
+                if snapshot and snapshot["original_amount_usd"] is not None:
+                    usd_left = max(float(snapshot["original_amount_usd"]) - paid_usd.get((debt_id, ym), 0), 0)
+                add(
+                    "debt", "Tarjeta", debt_id, title, subtitle, amount, note, due, "movementsView",
+                    usd_balance=usd_left if usd_left > 0.005 else None,
+                )
+            continue
+
+        original = float(row["original_amount"]) if row["original_amount"] is not None else None
+        balance = max(original - paid_total_gtq.get(debt_id, 0), 0) if original is not None else None
+        if original and balance is not None and balance <= 0.005:
+            continue  # préstamo ya liquidado
+        label = "Préstamo" if row["type"] == "Prestamo" else "Otro pago"
+        monthly = float(row["monthly_payment"]) if row["monthly_payment"] else None
+        if row["due_day"]:
+            for due in due_dates_for_day(row["due_day"], today):
+                if (start_day and due < start_day) or (end_day and due > end_day):
+                    continue
+                paid = paid_gtq.get((debt_id, due.strftime("%Y-%m")), 0)
+                if monthly:
+                    if paid >= monthly - 0.005:
+                        continue
+                    amount = min(monthly, balance) if balance is not None else monthly
+                    note = "cuota mensual"
+                else:
+                    if paid > 0:
+                        continue
+                    amount = balance
+                    note = "saldo" if balance is not None else None
+                add("debt", label, debt_id, title, subtitle, amount, note, due, "movementsView")
+        elif end_day:
+            add("debt", label, debt_id, title, subtitle, balance, "saldo" if balance is not None else None, end_day, "movementsView")
+
+    if house_due_row:
+        for due in due_dates_for_day(int(house_due_row["value"]), today):
+            if due.strftime("%Y-%m") in house_paid_months:
+                continue
+            add("house", "Casa", None, "Pago de la casa", "Gastos de la casa", None, None, due, "houseView")
+
+    for row in recurring_rows:
+        first = parse_day(row["next_due_date"])
+        if not first:
+            continue
+        paid_months = set((row["paid_months"] or "").split(","))
+        candidates = due_dates_for_day(first.day, today) if row["frequency"] == "Mensual" else [first]
+        for due in candidates:
+            if due.strftime("%Y-%m") in paid_months:
+                continue
+            add(
+                "recurring", "Recurrente", row["id"], row["name"],
+                f'{row["frequency"]} · {row["category"]}', row["amount"], None, due, None,
+            )
+
+    for expense in build_wedding_state()["expenses"]:
+        if expense["status"] == "Pagado":
+            continue
+        due = parse_day(expense["date"])
+        if not due:
+            continue
+        add(
+            "wedding", "Boda", expense["id"], expense["description"], expense["category"],
+            expense["pending_amount"], "pendiente", due, "weddingView",
+        )
+
+    items.sort(key=lambda item: (item["days"], item["title"].lower()))
+    return {"today": today.strftime("%Y-%m-%d"), "windowDays": days, "items": items}
 
 
 def build_recurring_state(month: str) -> dict:
@@ -1778,6 +2433,14 @@ def save_debt_payment_attachment(payment_id: int, file: dict) -> tuple[str, Path
     return save_attachment(DEBT_FILES, f"payment_{payment_id}_", file)
 
 
+def save_job_payment_attachment(payment_id: int, file: dict) -> tuple[str, Path, str]:
+    return save_attachment(JOB_FILES, f"payment_{payment_id}_", file)
+
+
+def delete_job_attachment(relative_path: str | None) -> None:
+    delete_attachment(JOB_FILES, relative_path)
+
+
 def delete_wedding_attachment(relative_path: str | None) -> None:
     delete_attachment(WEDDING_FILES, relative_path)
 
@@ -1794,17 +2457,299 @@ def delete_debt_attachment(relative_path: str | None) -> None:
     delete_attachment(DEBT_FILES, relative_path)
 
 
+# ---------------------------------------------------------------------------
+# Perfil del usuario, marca (logo y color) y credenciales de acceso
+# ---------------------------------------------------------------------------
+PASSWORD_ITERATIONS = 240_000
+DEFAULT_BRAND_COLOR = "#4f46e5"
+BRAND_COLORS = [
+    {"name": "Violeta", "hex": "#4f46e5"},
+    {"name": "Azul", "hex": "#2563eb"},
+    {"name": "Verde", "hex": "#15803d"},
+    {"name": "Petróleo", "hex": "#0f766e"},
+    {"name": "Vino", "hex": "#9f1239"},
+    {"name": "Naranja", "hex": "#c2410c"},
+    {"name": "Rosa", "hex": "#be185d"},
+    {"name": "Grafito", "hex": "#374151"},
+]
+BRAND_COLOR_KEY = "brand_color"
+BRAND_LOGO_KEY = "brand_logo"
+IMAGE_TYPES = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".webp": "image/webp"}
+MAX_PHOTO_BYTES = 3 * 1024 * 1024
+MAX_LOGO_BYTES = 2 * 1024 * 1024
+USERNAME_RE = re.compile(r"^[A-Za-z0-9._-]{3,40}$")
+EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+PHONE_RE = re.compile(r"^\+?[\d\s()-]{8,20}$")
+HEX_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
+NAME_PARTICLES = {"de", "del", "la", "las", "los", "y", "san", "santa"}
+
+
+def hash_password(password: str) -> str:
+    """Hash con sal para la contraseña que se cambia desde la app (PBKDF2-SHA256)."""
+    salt = secrets.token_hex(16)
+    digest = hashlib.pbkdf2_hmac(
+        "sha256", password.encode("utf-8"), bytes.fromhex(salt), PASSWORD_ITERATIONS
+    ).hex()
+    return f"pbkdf2_sha256${PASSWORD_ITERATIONS}${salt}${digest}"
+
+
+def verify_password_hash(password: str, stored: str) -> bool:
+    try:
+        scheme, iterations, salt, expected = stored.split("$")
+        if scheme != "pbkdf2_sha256":
+            return False
+        digest = hashlib.pbkdf2_hmac(
+            "sha256", password.encode("utf-8"), bytes.fromhex(salt), int(iterations)
+        ).hex()
+        return hmac.compare_digest(digest, expected)
+    except Exception:
+        return False
+
+
+def load_profile() -> dict:
+    """Fila unica del perfil; si aun no existe devuelve valores vacios."""
+    empty = {
+        "first_name": "", "last_name": "", "phone": None, "dpi": None, "email": None,
+        "username": None, "password_hash": None, "session_version": 1, "photo": None,
+    }
+    try:
+        with db_connection() as conn:
+            row = conn.execute("SELECT * FROM profile WHERE id=1").fetchone()
+    except sqlite3.Error:
+        return empty
+    return {**empty, **dict(row)} if row else empty
+
+
+def profile_username(profile: dict) -> str:
+    """Usuario de acceso: el que se guardo en el perfil o, mientras no se cambie, el de la configuracion."""
+    return (profile.get("username") or AUTH_USER).strip()
+
+
+def check_password(password: str, profile: dict) -> bool:
+    """Con contraseña guardada en el perfil manda esa; si no, la de la configuracion (variables de entorno)."""
+    stored = profile.get("password_hash")
+    if stored:
+        return verify_password_hash(password, stored)
+    return password_matches(password)
+
+
+def short_name(first: str, last: str) -> str:
+    """Primer nombre + primer apellido ('de León' cuenta como uno): 'Mildred Alejandra' + 'de León Ochoa' -> 'Mildred de León'."""
+    first_word = (first or "").split()[:1]
+    surname: list[str] = []
+    for part in (last or "").split():
+        surname.append(part)
+        if part.lower() not in NAME_PARTICLES:
+            break
+    return " ".join(first_word + surname)
+
+
+def profile_initials(profile: dict) -> str:
+    letters = "".join(part.strip()[:1] for part in (profile.get("first_name"), profile.get("last_name")) if part)
+    return (letters or profile_username(profile)[:2]).upper()[:2]
+
+
+def digits_only(value: str) -> str:
+    return re.sub(r"\D", "", value or "")
+
+
+def validate_profile_data(body: dict) -> tuple[dict, dict]:
+    errors: dict[str, str] = {}
+    first = str(body.get("firstName", "")).strip()
+    last = str(body.get("lastName", "")).strip()
+    phone = str(body.get("phone", "")).strip()
+    dpi = str(body.get("dpi", "")).strip()
+    if not 2 <= len(first) <= 80:
+        errors["firstName"] = "Escribe tu nombre"
+    if not 2 <= len(last) <= 80:
+        errors["lastName"] = "Escribe tu apellido"
+    if phone and not PHONE_RE.match(phone):
+        errors["phone"] = "Teléfono no válido (ej. 5555 1234 o +502 5555 1234)"
+    if dpi and len(digits_only(dpi)) != 13:
+        errors["dpi"] = "El DPI debe tener 13 dígitos (ej. 1234 56789 0101)"
+    clean = {"first_name": first, "last_name": last, "phone": phone or None, "dpi": digits_only(dpi) or None}
+    return clean, errors
+
+
+def image_matches_type(data: bytes, suffix: str) -> bool:
+    """Comprueba la firma real del archivo: la extension sola se puede falsificar."""
+    if suffix == ".png":
+        return data.startswith(b"\x89PNG\r\n\x1a\n")
+    if suffix in {".jpg", ".jpeg"}:
+        return data.startswith(b"\xff\xd8\xff")
+    if suffix == ".webp":
+        return data[:4] == b"RIFF" and data[8:12] == b"WEBP"
+    return False
+
+
+def save_profile_image(prefix: str, file: dict | None, max_bytes: int, label: str) -> str:
+    """Guarda una imagen de perfil/logo y devuelve su ruta relativa a DATA. Lanza ValueError si no sirve."""
+    if not file or not file.get("data"):
+        raise ValueError("Elige una imagen")
+    suffix = Path(safe_filename(file.get("filename", ""))).suffix.lower()
+    if suffix not in IMAGE_TYPES:
+        raise ValueError(f"{label} debe ser JPG, PNG o WebP")
+    data = file["data"]
+    if len(data) > max_bytes:
+        raise ValueError(f"{label} pesa más de {max_bytes // (1024 * 1024)} MB")
+    if not image_matches_type(data, suffix):
+        raise ValueError("El archivo no es una imagen válida")
+    PROFILE_FILES.mkdir(parents=True, exist_ok=True)
+    name = f"{prefix}_{secrets.token_hex(8)}{suffix}"
+    (PROFILE_FILES / name).write_bytes(data)
+    return f"{PROFILE_FILES.name}/{name}"
+
+
+# --- Color de la marca -------------------------------------------------------
+def _rgb(hex_color: str) -> list[int]:
+    return [int(hex_color[i:i + 2], 16) for i in (1, 3, 5)]
+
+
+def _hex(rgb: list[float]) -> str:
+    return "#" + "".join(f"{max(0, min(255, round(v))):02x}" for v in rgb)
+
+
+def _luminance(hex_color: str) -> float:
+    channels = []
+    for value in _rgb(hex_color):
+        c = value / 255
+        channels.append(c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4)
+    return 0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2]
+
+
+def _contrast(a: str, b: str) -> float:
+    high, low = sorted((_luminance(a), _luminance(b)), reverse=True)
+    return (high + 0.05) / (low + 0.05)
+
+
+def _mix(hex_color: str, target: int, amount: float) -> str:
+    return _hex([v + (target - v) * amount for v in _rgb(hex_color)])
+
+
+def text_on(hex_color: str) -> str:
+    """Texto que se lee mejor encima del color: blanco o casi negro."""
+    return "#ffffff" if _contrast(hex_color, "#ffffff") >= _contrast(hex_color, "#111318") else "#111318"
+
+
+def accent_for_dark(hex_color: str) -> str:
+    """Se aclara hasta destacar sobre los paneles del modo oscuro."""
+    for step in range(21):
+        candidate = _mix(hex_color, 255, step * 0.05)
+        if _contrast(candidate, "#10192d") >= 4:
+            return candidate
+    return "#ffffff"
+
+
+def accent_for_light(hex_color: str) -> str:
+    """Se oscurece lo justo para que se vea sobre fondo blanco."""
+    for step in range(21):
+        candidate = _mix(hex_color, 0, step * 0.05)
+        if _contrast(candidate, "#ffffff") >= 3:
+            return candidate
+    return "#000000"
+
+
+def _accent_vars(color: str, soft_alpha: float, active_text: str) -> str:
+    r, g, b = _rgb(color)
+    return (
+        f"--violet:{color};--violet-soft:rgba({r},{g},{b},{soft_alpha});"
+        f"--accent-1:{_mix(color, 255, 0.18)};--accent-2:{color};--accent-3:{_mix(color, 0, 0.15)};"
+        f"--accent-4:{_mix(color, 0, 0.45)};--accent-ring:{_mix(color, 255, 0.35)};"
+        f"--accent-hover:{_mix(color, 255, 0.1)};--accent-active-text:{active_text};"
+        f"--accent-contrast:{text_on(color)};"
+    )
+
+
+def brand_css(color: str, logo: str | None) -> str:
+    """Hoja de estilo que aplica el color y el logo elegidos. Con el color original no cambia nada."""
+    parts: list[str] = []
+    if HEX_COLOR_RE.match(color or "") and color.lower() != DEFAULT_BRAND_COLOR:
+        dark = accent_for_dark(color.lower())
+        light = accent_for_light(color.lower())
+        # html:root pesa mas que el :root de styles.css, asi gana sin importar el orden de carga.
+        parts.append("html:root{" + _accent_vars(dark, 0.2, _mix(dark, 255, 0.4)) + "}")
+        parts.append('html[data-theme="light"]{' + _accent_vars(light, 0.12, light) + "}")
+    if logo:
+        version = Path(logo).name
+        parts.append(
+            "html .brand::before,html .login-brand span{"
+            f'content:"";background:#fff url("/api/brand/logo?v={version}") center/contain no-repeat;'
+            "background-origin:content-box;padding:3px;color:transparent;font-size:0}"
+        )
+    return "".join(parts)
+
+
+def get_setting(conn: sqlite3.Connection, key: str) -> str | None:
+    row = conn.execute("SELECT value FROM app_settings WHERE key=?", (key,)).fetchone()
+    return row["value"] if row else None
+
+
+def set_setting(conn: sqlite3.Connection, key: str, value: str | None) -> None:
+    if value is None:
+        conn.execute("DELETE FROM app_settings WHERE key=?", (key,))
+    else:
+        conn.execute(
+            "INSERT INTO app_settings (key, value) VALUES (?, ?) "
+            "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            (key, value),
+        )
+
+
+def build_brand_state() -> dict:
+    with db_connection() as conn:
+        color = get_setting(conn, BRAND_COLOR_KEY)
+        logo = get_setting(conn, BRAND_LOGO_KEY)
+    if not HEX_COLOR_RE.match(color or ""):
+        color = DEFAULT_BRAND_COLOR
+    return {
+        "color": color.lower(),
+        "defaultColor": DEFAULT_BRAND_COLOR,
+        "colors": BRAND_COLORS,
+        "hasLogo": bool(logo),
+        "logoVersion": Path(logo).name if logo else "",
+        "css": brand_css(color, logo),
+    }
+
+
+def build_profile_state() -> dict:
+    profile = load_profile()
+    first, last = profile["first_name"] or "", profile["last_name"] or ""
+    return {
+        "firstName": first,
+        "lastName": last,
+        "displayName": short_name(first, last) or profile_username(profile),
+        "fullName": " ".join(part for part in (first, last) if part),
+        "initials": profile_initials(profile),
+        "phone": profile["phone"] or "",
+        "dpi": profile["dpi"] or "",
+        "email": profile["email"] or "",
+        "username": profile_username(profile),
+        "hasPhoto": bool(profile["photo"]),
+        "photoVersion": Path(profile["photo"]).name if profile["photo"] else "",
+        "brand": build_brand_state(),
+    }
+
+
 class App(BaseHTTPRequestHandler):
     server_version = "FinanzasLocal/0.1"
 
-    PUBLIC_API_PATHS = {"/api/login", "/api/logout", "/api/session"}
+    # /api/brand/logo es publico: la pantalla de inicio de sesion tambien muestra el logo.
+    PUBLIC_API_PATHS = {"/api/login", "/api/logout", "/api/session", "/api/brand/logo"}
 
     def current_user(self) -> str | None:
+        profile = load_profile()
         if not AUTH_ENABLED:
-            return AUTH_USER
+            return profile_username(profile)
         jar = cookies.SimpleCookie(self.headers.get("Cookie", ""))
         morsel = jar.get(SESSION_COOKIE)
-        return read_session_token(morsel.value if morsel else None)
+        session = read_session_token(morsel.value if morsel else None)
+        if not session:
+            return None
+        username, version = session
+        # Cambiar la contraseña sube la version: las sesiones anteriores dejan de valer.
+        if username != profile_username(profile) or version != int(profile["session_version"]):
+            return None
+        return username
 
     def require_auth(self, path: str) -> bool:
         if not AUTH_ENABLED or path in self.PUBLIC_API_PATHS:
@@ -1814,8 +2759,8 @@ class App(BaseHTTPRequestHandler):
         self.send_json({"ok": False, "message": "No autorizado"}, status=401)
         return False
 
-    def send_auth_cookie(self, username: str) -> None:
-        token = make_session_token(username)
+    def send_auth_cookie(self, username: str, version: int = 1) -> None:
+        token = make_session_token(username, version)
         cookie = cookies.SimpleCookie()
         cookie[SESSION_COOKIE] = token
         cookie[SESSION_COOKIE]["path"] = "/"
@@ -1839,18 +2784,18 @@ class App(BaseHTTPRequestHandler):
 
     def handle_login(self) -> None:
         body = self.read_json()
-        username = str(body.get("username", "")).strip()
+        identifier = str(body.get("username", "")).strip()
         password = str(body.get("password", ""))
-        if username != AUTH_USER or not password_matches(password):
-            self.send_json({"ok": False, "message": "Usuario o contraseÃ±a incorrectos"}, status=401)
+        profile = load_profile()
+        username = profile_username(profile)
+        email = (profile["email"] or "").lower()
+        # Se entra con el usuario o con el correo del perfil.
+        known = identifier == username or (bool(email) and identifier.lower() == email)
+        password_ok = check_password(password, profile)
+        if not known or not password_ok:
+            self.send_json({"ok": False, "message": "Usuario o contraseña incorrectos"}, status=401)
             return
-        payload = json.dumps({"ok": True, "user": username}, ensure_ascii=False).encode("utf-8")
-        self.send_response(200)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
-        self.send_header("Content-Length", str(len(payload)))
-        self.send_auth_cookie(username)
-        self.end_headers()
-        self.wfile.write(payload)
+        self.send_session_json({"ok": True, "user": username}, username, int(profile["session_version"]))
 
     def handle_logout(self) -> None:
         payload = json.dumps({"ok": True}, ensure_ascii=False).encode("utf-8")
@@ -1860,6 +2805,174 @@ class App(BaseHTTPRequestHandler):
         self.clear_auth_cookie()
         self.end_headers()
         self.wfile.write(payload)
+
+    # --- Perfil del usuario -------------------------------------------------
+    def send_session_json(self, data: dict, username: str, version: int) -> None:
+        """Responde JSON y renueva la cookie de sesion (cambio de usuario o de contraseña)."""
+        payload = json.dumps(data, ensure_ascii=False).encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(payload)))
+        self.send_auth_cookie(username, version)
+        self.end_headers()
+        self.wfile.write(payload)
+
+    def send_validation_error(self, errors: dict, message: str = "Revisa los datos") -> None:
+        self.send_json({"ok": False, "message": message, "errors": errors}, status=400)
+
+    def serve_profile_file(self, relative_path: str | None) -> None:
+        """Foto de perfil o logo. El nombre del archivo cambia con cada subida, asi que se puede cachear."""
+        if not relative_path:
+            self.send_error(404, "Sin imagen")
+            return
+        file_path = (DATA / relative_path).resolve()
+        try:
+            file_path.relative_to(PROFILE_FILES.resolve())
+        except ValueError:
+            self.send_error(404, "Sin imagen")
+            return
+        if not file_path.is_file():
+            self.send_error(404, "Sin imagen")
+            return
+        payload = file_path.read_bytes()
+        self.send_response(200)
+        self.send_header("Content-Type", IMAGE_TYPES.get(file_path.suffix.lower(), "application/octet-stream"))
+        self.send_header("Content-Length", str(len(payload)))
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Cache-Control", "private, max-age=31536000, immutable")
+        self.end_headers()
+        self.wfile.write(payload)
+
+    def update_profile(self, body: dict) -> None:
+        clean, errors = validate_profile_data(body)
+        if errors:
+            self.send_validation_error(errors)
+            return
+        with db_connection() as conn:
+            conn.execute(
+                "UPDATE profile SET first_name=?, last_name=?, phone=?, dpi=?, updated_at=? WHERE id=1",
+                (clean["first_name"], clean["last_name"], clean["phone"], clean["dpi"],
+                 datetime.now().isoformat(timespec="seconds")),
+            )
+        self.send_json({"ok": True, "message": "Datos guardados.", "profile": build_profile_state()})
+
+    def upload_profile_photo(self) -> None:
+        try:
+            _, files = parse_multipart(self)
+            relative = save_profile_image("foto", files.get("photo"), MAX_PHOTO_BYTES, "La foto")
+        except ValueError as error:
+            self.send_validation_error({"photo": str(error)}, str(error))
+            return
+        with db_connection() as conn:
+            old = conn.execute("SELECT photo FROM profile WHERE id=1").fetchone()
+            conn.execute("UPDATE profile SET photo=? WHERE id=1", (relative,))
+        delete_attachment(PROFILE_FILES, old["photo"] if old else None)
+        self.send_json({"ok": True, "message": "Foto actualizada.", "profile": build_profile_state()})
+
+    def delete_profile_photo(self) -> None:
+        with db_connection() as conn:
+            old = conn.execute("SELECT photo FROM profile WHERE id=1").fetchone()
+            conn.execute("UPDATE profile SET photo=NULL WHERE id=1")
+        delete_attachment(PROFILE_FILES, old["photo"] if old else None)
+        self.send_json({"ok": True, "message": "Foto quitada.", "profile": build_profile_state()})
+
+    def update_profile_login(self, body: dict) -> None:
+        """Usuario y correo de inicio de sesion; se confirma con la contraseña actual."""
+        profile = load_profile()
+        username = str(body.get("username", "")).strip()
+        email = str(body.get("email", "")).strip().lower()
+        password = str(body.get("password", ""))
+        errors: dict[str, str] = {}
+        if not USERNAME_RE.match(username):
+            errors["username"] = "Entre 3 y 40 caracteres: letras, números, punto, guion o guion bajo"
+        if email and (len(email) > 120 or not EMAIL_RE.match(email)):
+            errors["email"] = "Correo no válido"
+        if not password:
+            errors["password"] = "Confirma con tu contraseña actual"
+        elif not errors and not check_password(password, profile):
+            errors["password"] = "Contraseña incorrecta"
+        if not errors and username == profile_username(profile) and email == (profile["email"] or ""):
+            errors["form"] = "No cambiaste ni el usuario ni el correo."
+        if errors:
+            self.send_validation_error(errors)
+            return
+        with db_connection() as conn:
+            conn.execute(
+                "UPDATE profile SET username=?, email=?, updated_at=? WHERE id=1",
+                (username, email or None, datetime.now().isoformat(timespec="seconds")),
+            )
+        # El usuario va dentro de la cookie: se renueva para que esta sesion siga abierta.
+        self.send_session_json(
+            {"ok": True, "message": "Acceso actualizado. Úsalo la próxima vez que inicies sesión."},
+            username,
+            profile["session_version"],
+        )
+
+    def update_profile_password(self, body: dict) -> None:
+        profile = load_profile()
+        current = str(body.get("current", ""))
+        new = str(body.get("new", ""))
+        confirm = str(body.get("confirm", ""))
+        errors: dict[str, str] = {}
+        if not current:
+            errors["current"] = "Escribe tu contraseña actual"
+        elif not check_password(current, profile):
+            errors["current"] = "Contraseña incorrecta"
+        if len(new) < 8:
+            errors["new"] = "Mínimo 8 caracteres"
+        elif not re.search(r"[A-Za-z]", new):
+            errors["new"] = "Debe incluir al menos una letra"
+        elif not re.search(r"\d", new):
+            errors["new"] = "Debe incluir al menos un número"
+        elif new == current:
+            errors["new"] = "La nueva contraseña debe ser distinta de la actual"
+        if new != confirm:
+            errors["confirm"] = "Las contraseñas no coinciden"
+        if errors:
+            self.send_validation_error(errors)
+            return
+        # Nueva version de sesion: las sesiones abiertas en otros equipos dejan de valer.
+        version = int(profile["session_version"]) + 1
+        with db_connection() as conn:
+            conn.execute(
+                "UPDATE profile SET password_hash=?, session_version=?, updated_at=? WHERE id=1",
+                (hash_password(new), version, datetime.now().isoformat(timespec="seconds")),
+            )
+        self.send_session_json(
+            {"ok": True, "message": "Contraseña actualizada. Las demás sesiones se cerraron."},
+            profile_username(profile),
+            version,
+        )
+
+    # --- Logo y color -------------------------------------------------------
+    def update_brand_color(self, body: dict) -> None:
+        color = str(body.get("color", "")).strip().lower()
+        if not HEX_COLOR_RE.match(color):
+            self.send_validation_error({"color": "Elige un color válido"})
+            return
+        with db_connection() as conn:
+            set_setting(conn, BRAND_COLOR_KEY, color)
+        self.send_json({"ok": True, "message": "Color guardado.", "brand": build_brand_state()})
+
+    def upload_brand_logo(self) -> None:
+        try:
+            _, files = parse_multipart(self)
+            relative = save_profile_image("logo", files.get("logo"), MAX_LOGO_BYTES, "El logo")
+        except ValueError as error:
+            self.send_validation_error({"logo": str(error)}, str(error))
+            return
+        with db_connection() as conn:
+            old = get_setting(conn, BRAND_LOGO_KEY)
+            set_setting(conn, BRAND_LOGO_KEY, relative)
+        delete_attachment(PROFILE_FILES, old)
+        self.send_json({"ok": True, "message": "Logo guardado.", "brand": build_brand_state()})
+
+    def delete_brand_logo(self) -> None:
+        with db_connection() as conn:
+            old = get_setting(conn, BRAND_LOGO_KEY)
+            set_setting(conn, BRAND_LOGO_KEY, None)
+        delete_attachment(PROFILE_FILES, old)
+        self.send_json({"ok": True, "message": "Logo quitado.", "brand": build_brand_state()})
 
     def do_GET(self) -> None:
         parsed = urlparse(self.path)
@@ -1892,6 +3005,10 @@ class App(BaseHTTPRequestHandler):
             self.handle_login()
         elif parsed.path == "/api/logout":
             self.handle_logout()
+        elif parsed.path == "/api/profile/photo":
+            self.upload_profile_photo()
+        elif parsed.path == "/api/brand/logo":
+            self.upload_brand_logo()
         elif parsed.path == "/api/import":
             self.handle_import()
         elif parsed.path == "/api/monthly-control":
@@ -1940,6 +3057,28 @@ class App(BaseHTTPRequestHandler):
                 return
             _, file = self.read_wedding_expense_payload()
             self.update_wedding_payment_attachment(payment_id, file)
+        elif parsed.path == "/api/jobs":
+            self.create_job(self.read_json())
+        elif parsed.path.startswith("/api/jobs/payments/") and parsed.path.endswith("/attachment"):
+            payment_id = parse_id_segment(parsed.path.split("/")[4])
+            if payment_id is None:
+                self.send_error(400, "Identificador invalido en la URL")
+                return
+            fields, file = self.read_wedding_expense_payload()
+            self.update_job_payment_attachment(payment_id, fields, file)
+        elif parsed.path.startswith("/api/jobs/payments/") and parsed.path.endswith("/deposit"):
+            payment_id = parse_id_segment(parsed.path.split("/")[4])
+            if payment_id is None:
+                self.send_error(400, "Identificador invalido en la URL")
+                return
+            self.deposit_job_payment(payment_id, self.read_json())
+        elif parsed.path.startswith("/api/jobs/") and parsed.path.endswith("/payments"):
+            job_id = parse_id_segment(parsed.path.split("/")[3])
+            if job_id is None:
+                self.send_error(400, "Identificador invalido en la URL")
+                return
+            body, file = self.read_wedding_expense_payload()
+            self.create_job_payment(job_id, body, file)
         elif parsed.path == "/api/debts":
             self.create_debt(self.read_json())
         elif parsed.path.startswith("/api/debts/payments/") and parsed.path.endswith("/attachment"):
@@ -1947,8 +3086,8 @@ class App(BaseHTTPRequestHandler):
             if payment_id is None:
                 self.send_error(400, "Identificador invalido en la URL")
                 return
-            _, file = self.read_wedding_expense_payload()
-            self.update_debt_payment_attachment(payment_id, file)
+            fields, file = self.read_wedding_expense_payload()
+            self.update_debt_payment_attachment(payment_id, fields, file)
         elif parsed.path.startswith("/api/debts/") and parsed.path.endswith("/payments"):
             debt_id = parse_id_segment(parsed.path.split("/")[3])
             if debt_id is None:
@@ -1983,6 +3122,24 @@ class App(BaseHTTPRequestHandler):
                 self.send_error(400, "Identificador invalido en la URL")
                 return
             self.toggle_recurring_paid(expense_id, self.read_json())
+        elif parsed.path.startswith("/api/papelera/transactions/") and parsed.path.endswith("/restore"):
+            trash_id = parse_id_segment(parsed.path.split("/")[4])
+            if trash_id is None:
+                self.send_error(400, "Identificador invalido en la URL")
+                return
+            self.restore_transaction_trash(trash_id)
+        elif parsed.path.startswith("/api/papelera/debts/") and parsed.path.endswith("/restore"):
+            trash_id = parse_id_segment(parsed.path.split("/")[4])
+            if trash_id is None:
+                self.send_error(400, "Identificador invalido en la URL")
+                return
+            self.restore_debt_trash(trash_id)
+        elif parsed.path.startswith("/api/papelera/ahorros/") and parsed.path.endswith("/restore"):
+            trash_id = parse_id_segment(parsed.path.split("/")[4])
+            if trash_id is None:
+                self.send_error(400, "Identificador invalido en la URL")
+                return
+            self.restore_ahorro_trash(trash_id)
         else:
             self.send_error(404)
 
@@ -1992,7 +3149,15 @@ class App(BaseHTTPRequestHandler):
             return
         if self.reject_oversized_body():
             return
-        if parsed.path == "/api/monthly-control":
+        if parsed.path == "/api/profile":
+            self.update_profile(self.read_json())
+        elif parsed.path == "/api/profile/login":
+            self.update_profile_login(self.read_json())
+        elif parsed.path == "/api/profile/password":
+            self.update_profile_password(self.read_json())
+        elif parsed.path == "/api/brand":
+            self.update_brand_color(self.read_json())
+        elif parsed.path == "/api/monthly-control":
             self.update_monthly_control(self.read_json())
         elif parsed.path.startswith("/api/transactions/"):
             transaction_id = parse_id_segment(parsed.path.rsplit("/", 1)[-1])
@@ -2004,12 +3169,33 @@ class App(BaseHTTPRequestHandler):
         elif parsed.path == "/api/wedding/budget":
             body = self.read_json()
             self.update_wedding_budget(body)
+        elif parsed.path == "/api/house/settings":
+            body = self.read_json()
+            self.update_house_settings(body)
+        elif parsed.path.startswith("/api/wedding/payments/"):
+            payment_id = parse_id_segment(parsed.path.rsplit("/", 1)[-1])
+            if payment_id is None:
+                self.send_error(400, "Identificador invalido en la URL")
+                return
+            self.update_wedding_payment(payment_id, self.read_json())
         elif parsed.path.startswith("/api/wedding/expenses/"):
             expense_id = parse_id_segment(parsed.path.rsplit("/", 1)[-1])
             if expense_id is None:
                 self.send_error(400, "Identificador invalido en la URL")
                 return
             self.update_wedding_expense(expense_id, self.read_json())
+        elif parsed.path.startswith("/api/jobs/payments/"):
+            payment_id = parse_id_segment(parsed.path.rsplit("/", 1)[-1])
+            if payment_id is None:
+                self.send_error(400, "Identificador invalido en la URL")
+                return
+            self.update_job_payment(payment_id, self.read_json())
+        elif parsed.path.startswith("/api/jobs/"):
+            job_id = parse_id_segment(parsed.path.rsplit("/", 1)[-1])
+            if job_id is None:
+                self.send_error(400, "Identificador invalido en la URL")
+                return
+            self.update_job(job_id, self.read_json())
         elif parsed.path.startswith("/api/debts/"):
             debt_id = parse_id_segment(parsed.path.rsplit("/", 1)[-1])
             if debt_id is None:
@@ -2035,7 +3221,17 @@ class App(BaseHTTPRequestHandler):
         parsed = urlparse(self.path)
         if not self.require_auth(parsed.path):
             return
-        if parsed.path == "/api/imports":
+        if parsed.path == "/api/profile/photo":
+            self.delete_profile_photo()
+        elif parsed.path == "/api/brand/logo":
+            self.delete_brand_logo()
+        elif parsed.path.startswith("/api/imports/"):
+            import_id = parse_id_segment(parsed.path.rsplit("/", 1)[-1])
+            if import_id is None:
+                self.send_error(400, "Identificador invalido en la URL")
+                return
+            self.delete_import(import_id)
+        elif parsed.path == "/api/imports":
             debt_id = parse_qs(parsed.query).get("debtId", [None])[0]
             with db_connection() as conn:
                 if debt_id not in (None, ""):
@@ -2057,12 +3253,32 @@ class App(BaseHTTPRequestHandler):
                 self.send_error(400, "Identificador invalido en la URL")
                 return
             self.delete_transaction(transaction_id)
+        elif parsed.path.startswith("/api/wedding/payments/"):
+            payment_id = parse_id_segment(parsed.path.rsplit("/", 1)[-1])
+            if payment_id is None:
+                self.send_error(400, "Identificador invalido en la URL")
+                return
+            self.delete_wedding_payment(payment_id)
         elif parsed.path.startswith("/api/wedding/expenses/"):
             expense_id = parse_id_segment(parsed.path.rsplit("/", 1)[-1])
             if expense_id is None:
                 self.send_error(400, "Identificador invalido en la URL")
                 return
             self.delete_wedding_expense(expense_id)
+        elif parsed.path.startswith("/api/jobs/payments/"):
+            payment_id = parse_id_segment(parsed.path.rsplit("/", 1)[-1])
+            if payment_id is None:
+                self.send_error(400, "Identificador invalido en la URL")
+                return
+            month = parse_qs(parsed.query).get("month", [current_month()])[0]
+            self.delete_job_payment(payment_id, month)
+        elif parsed.path.startswith("/api/jobs/"):
+            job_id = parse_id_segment(parsed.path.rsplit("/", 1)[-1])
+            if job_id is None:
+                self.send_error(400, "Identificador invalido en la URL")
+                return
+            month = parse_qs(parsed.query).get("month", [current_month()])[0]
+            self.delete_job(job_id, month)
         elif parsed.path.startswith("/api/debts/"):
             debt_id = parse_id_segment(parsed.path.rsplit("/", 1)[-1])
             if debt_id is None:
@@ -2087,6 +3303,26 @@ class App(BaseHTTPRequestHandler):
                 self.send_error(400, "Identificador invalido en la URL")
                 return
             self.delete_recurring_expense(expense_id)
+        elif parsed.path == "/api/papelera":
+            self.empty_papelera()
+        elif parsed.path.startswith("/api/papelera/transactions/"):
+            trash_id = parse_id_segment(parsed.path.rsplit("/", 1)[-1])
+            if trash_id is None:
+                self.send_error(400, "Identificador invalido en la URL")
+                return
+            self.purge_transaction_trash(trash_id)
+        elif parsed.path.startswith("/api/papelera/debts/"):
+            trash_id = parse_id_segment(parsed.path.rsplit("/", 1)[-1])
+            if trash_id is None:
+                self.send_error(400, "Identificador invalido en la URL")
+                return
+            self.purge_debt_trash(trash_id)
+        elif parsed.path.startswith("/api/papelera/ahorros/"):
+            trash_id = parse_id_segment(parsed.path.rsplit("/", 1)[-1])
+            if trash_id is None:
+                self.send_error(400, "Identificador invalido en la URL")
+                return
+            self.purge_ahorro_trash(trash_id)
         else:
             self.send_error(404)
 
@@ -2094,6 +3330,15 @@ class App(BaseHTTPRequestHandler):
         if path == "/api/session":
             user = self.current_user()
             self.send_json({"authenticated": bool(user), "user": user})
+        elif path == "/api/profile":
+            self.send_json(build_profile_state())
+        elif path == "/api/profile/photo":
+            self.serve_profile_file(load_profile()["photo"])
+        elif path == "/api/brand":
+            self.send_json(build_brand_state())
+        elif path == "/api/brand/logo":
+            with db_connection() as conn:
+                self.serve_profile_file(get_setting(conn, BRAND_LOGO_KEY))
         elif path == "/api/meta":
             self.send_json(
                 {
@@ -2104,7 +3349,7 @@ class App(BaseHTTPRequestHandler):
                     "transferCategories": TRANSFER_CATEGORIES,
                     "categories": CATEGORIES,
                     "transactionTypes": TRANSACTION_TYPES,
-                    "latestMonth": latest_transaction_month(),
+                    "latestMonth": current_month(),
                 }
             )
         elif path == "/api/imports":
@@ -2169,10 +3414,22 @@ class App(BaseHTTPRequestHandler):
         elif path.startswith("/api/wedding/payments/") and path.endswith("/attachment"):
             payment_id = int(path.split("/")[4])
             self.serve_wedding_payment_attachment(payment_id)
+        elif path == "/api/jobs/state":
+            self.send_json(build_jobs_state(query.get("month", [current_month()])[0]))
+        elif path == "/api/jobs/export":
+            self.serve_jobs_export(query.get("month", [current_month()])[0])
+        elif path.startswith("/api/jobs/payments/") and path.endswith("/attachment"):
+            payment_id = parse_id_segment(path.split("/")[4])
+            if payment_id is None:
+                self.send_error(400, "Identificador invalido en la URL")
+                return
+            self.serve_job_payment_attachment(payment_id)
         elif path == "/api/debts/state":
-            self.send_json(build_debts_state())
+            month = query.get("month", [current_month()])[0]
+            self.send_json(build_debts_state(month))
         elif path == "/api/debts/export":
-            self.serve_debts_export()
+            month = query.get("month", [current_month()])[0]
+            self.serve_debts_export(month)
         elif path.startswith("/api/debts/payments/") and path.endswith("/attachment"):
             payment_id = int(path.split("/")[4])
             self.serve_debt_payment_attachment(payment_id)
@@ -2183,6 +3440,14 @@ class App(BaseHTTPRequestHandler):
             self.send_json(build_ahorros_state())
         elif path == "/api/ahorros/export":
             self.serve_ahorros_export()
+        elif path.startswith("/api/ahorros/") and path.endswith("/export"):
+            ahorro_id = parse_id_segment(path.split("/")[3])
+            if ahorro_id is None:
+                self.send_error(400, "Identificador invalido en la URL")
+                return
+            self.serve_ahorro_movements_export(ahorro_id)
+        elif path == "/api/papelera":
+            self.send_json(build_papelera_state())
         elif path == "/api/house/state":
             month = query.get("month", [datetime.now().strftime("%Y-%m")])[0]
             self.send_json(build_house_state(month))
@@ -2195,6 +3460,12 @@ class App(BaseHTTPRequestHandler):
         elif path == "/api/recurring/state":
             month = query.get("month", [datetime.now().strftime("%Y-%m")])[0]
             self.send_json(build_recurring_state(month))
+        elif path == "/api/dashboard/due-soon":
+            try:
+                window_days = int(query.get("days", ["15"])[0])
+            except ValueError:
+                window_days = 15
+            self.send_json(build_due_soon_state(window_days))
         elif path == "/api/reports":
             month = query.get("month", [datetime.now().strftime("%Y-%m")])[0]
             self.send_json(build_reports(month))
@@ -2317,49 +3588,109 @@ class App(BaseHTTPRequestHandler):
                 conn.execute(f"UPDATE imports SET {assignments} WHERE id=?", [*updates.values(), import_id])
         self.send_json({"ok": True})
 
+    def delete_import(self, import_id: int) -> None:
+        with db_connection() as conn:
+            cursor = conn.execute("DELETE FROM imports WHERE id=?", (import_id,))
+        if cursor.rowcount == 0:
+            self.send_error(404, "Registro no encontrado")
+        else:
+            self.send_json({"ok": True})
+
     def delete_transaction(self, transaction_id: int) -> None:
+        now = datetime.now().isoformat(timespec="seconds")
         with db_connection() as conn:
             row = conn.execute(
-                "SELECT attachment_path, debt_id, type, amount FROM transactions WHERE id=?",
+                "SELECT * FROM transactions WHERE id=?",
                 (transaction_id,),
             ).fetchone()
             payment_row = conn.execute(
-                "SELECT id, debt_id, amount, attachment_path FROM debt_payments WHERE transaction_id=?",
+                "SELECT * FROM debt_payments WHERE transaction_id=?",
                 (transaction_id,),
             ).fetchone()
+            if row is None:
+                self.send_error(404, "Movimiento no encontrado")
+                return
+            tx_trash_ids = self._archive_transactions(conn, [row], now)
+            if payment_row:
+                self._archive_debt_payments(
+                    conn, [payment_row], now, tx_trash_id_by_original=tx_trash_ids
+                )
             cursor = conn.execute("DELETE FROM transactions WHERE id=?", (transaction_id,))
             deltas: dict[int, float] = {}
-            if row and row["debt_id"] is not None:
+            usd_deltas: dict[int, float] = {}
+            if row["debt_id"] is not None:
                 deltas[row["debt_id"]] = deltas.get(row["debt_id"], 0) - self._debt_delta(row["type"], row["amount"])
             if payment_row:
-                deltas[payment_row["debt_id"]] = deltas.get(payment_row["debt_id"], 0) + payment_row["amount"]
+                if payment_row["currency"] == "USD":
+                    usd_deltas[payment_row["debt_id"]] = usd_deltas.get(payment_row["debt_id"], 0) + payment_row["amount"]
+                else:
+                    deltas[payment_row["debt_id"]] = deltas.get(payment_row["debt_id"], 0) + payment_row["amount"]
                 conn.execute("DELETE FROM debt_payments WHERE id=?", (payment_row["id"],))
             self._adjust_debt_balances(conn, deltas)
-        if cursor.rowcount == 0:
-            self.send_error(404, "Movimiento no encontrado")
-        else:
-            delete_transaction_attachment(row["attachment_path"] if row else None)
-            if payment_row:
-                delete_debt_attachment(payment_row["attachment_path"])
-            self.send_json({"ok": True})
+            self._adjust_debt_usd_balances(conn, usd_deltas)
+            # Un ingreso de "Trabajos" borrado desde Movimientos tambien quita su cobro, para
+            # que el trabajo no siga mostrando como cobrado un dinero que ya no existe.
+            job_attachments = [
+                p["attachment_path"]
+                for p in conn.execute(
+                    "SELECT attachment_path FROM job_payments WHERE transaction_id=?", (transaction_id,)
+                ).fetchall()
+            ]
+            self._remove_job_deposits(conn, [transaction_id], now)
+            job_removed = conn.execute("DELETE FROM job_payments WHERE transaction_id=?", (transaction_id,)).rowcount
+        for relative_path in job_attachments:
+            delete_job_attachment(relative_path)
+        # "undo" solo si la Papelera puede devolverlo todo: el cobro de un trabajo se borra de forma definitiva.
+        undo = None if job_removed else {"kind": "transactions", "trashIds": list(tx_trash_ids.values())}
+        self.send_json({"ok": True, "undo": undo})
+
+    def _remove_job_deposits(self, conn: sqlite3.Connection, payment_tx_ids: list[int], now: str) -> None:
+        """Al quitar el ingreso de un pago de Trabajos, su deposito al ahorro se va a la Papelera tambien."""
+        placeholders = ",".join("?" * len(payment_tx_ids))
+        deposit_ids = [
+            row["ahorro_transaction_id"]
+            for row in conn.execute(
+                f"""
+                SELECT ahorro_transaction_id FROM job_payments
+                WHERE transaction_id IN ({placeholders}) AND ahorro_transaction_id IS NOT NULL
+                """,
+                payment_tx_ids,
+            ).fetchall()
+        ]
+        if not deposit_ids:
+            return
+        deposit_placeholders = ",".join("?" * len(deposit_ids))
+        rows = conn.execute(
+            f"SELECT * FROM transactions WHERE id IN ({deposit_placeholders})", deposit_ids
+        ).fetchall()
+        if rows:
+            self._archive_transactions(conn, rows, now)
+            conn.execute(f"DELETE FROM transactions WHERE id IN ({deposit_placeholders})", deposit_ids)
 
     def delete_transactions(self, transaction_ids: list) -> None:
         ids = [int(item) for item in transaction_ids if str(item).isdigit()]
         if not ids:
             self.send_error(400, "No hay movimientos seleccionados")
             return
+        now = datetime.now().isoformat(timespec="seconds")
         placeholders = ",".join("?" for _ in ids)
         with db_connection() as conn:
             rows = conn.execute(
-                f"SELECT attachment_path, debt_id, type, amount FROM transactions WHERE id IN ({placeholders})",
+                f"SELECT * FROM transactions WHERE id IN ({placeholders})",
                 ids,
             ).fetchall()
             payment_rows = conn.execute(
-                f"SELECT id, debt_id, amount, attachment_path FROM debt_payments WHERE transaction_id IN ({placeholders})",
+                f"SELECT * FROM debt_payments WHERE transaction_id IN ({placeholders})",
                 ids,
             ).fetchall()
+            tx_trash_ids = self._archive_transactions(conn, rows, now)
+            if payment_rows:
+                self._archive_debt_payments(
+                    conn, payment_rows, now, tx_trash_id_by_original=tx_trash_ids
+                )
             cursor = conn.execute(f"DELETE FROM transactions WHERE id IN ({placeholders})", ids)
             debt_deltas: dict[int, float] = {}
+            debt_usd_deltas: dict[int, float] = {}
             for row in rows:
                 if row["debt_id"] is None:
                     continue
@@ -2367,7 +3698,14 @@ class App(BaseHTTPRequestHandler):
                     row["type"], row["amount"]
                 )
             for payment_row in payment_rows:
-                debt_deltas[payment_row["debt_id"]] = debt_deltas.get(payment_row["debt_id"], 0) + payment_row["amount"]
+                if payment_row["currency"] == "USD":
+                    debt_usd_deltas[payment_row["debt_id"]] = (
+                        debt_usd_deltas.get(payment_row["debt_id"], 0) + payment_row["amount"]
+                    )
+                else:
+                    debt_deltas[payment_row["debt_id"]] = (
+                        debt_deltas.get(payment_row["debt_id"], 0) + payment_row["amount"]
+                    )
             if payment_rows:
                 payment_placeholders = ",".join("?" for _ in payment_rows)
                 conn.execute(
@@ -2375,11 +3713,19 @@ class App(BaseHTTPRequestHandler):
                     [p["id"] for p in payment_rows],
                 )
             self._adjust_debt_balances(conn, debt_deltas)
-        for row in rows:
-            delete_transaction_attachment(row["attachment_path"])
-        for payment_row in payment_rows:
-            delete_debt_attachment(payment_row["attachment_path"])
-        self.send_json({"ok": True, "count": cursor.rowcount})
+            self._adjust_debt_usd_balances(conn, debt_usd_deltas)
+            job_attachments = [
+                p["attachment_path"]
+                for p in conn.execute(
+                    f"SELECT attachment_path FROM job_payments WHERE transaction_id IN ({placeholders})", ids
+                ).fetchall()
+            ]
+            self._remove_job_deposits(conn, ids, now)
+            job_removed = conn.execute(f"DELETE FROM job_payments WHERE transaction_id IN ({placeholders})", ids).rowcount
+        for relative_path in job_attachments:
+            delete_job_attachment(relative_path)
+        undo = None if job_removed else {"kind": "transactions", "trashIds": list(tx_trash_ids.values())}
+        self.send_json({"ok": True, "count": cursor.rowcount, "undo": undo})
 
     @staticmethod
     def _debt_delta(tx_type: str, amount: float) -> float:
@@ -2400,6 +3746,471 @@ class App(BaseHTTPRequestHandler):
             if debt:
                 new_balance = max(float(debt["current_balance"] or 0) + delta, 0)
                 conn.execute("UPDATE debts SET current_balance=? WHERE id=?", (new_balance, debt_id))
+
+    @staticmethod
+    def _adjust_debt_usd_balances(conn: sqlite3.Connection, deltas: dict[int, float]) -> None:
+        for debt_id, delta in deltas.items():
+            if not delta:
+                continue
+            debt = conn.execute("SELECT balance_usd FROM debts WHERE id=?", (debt_id,)).fetchone()
+            if debt:
+                new_balance = max(float(debt["balance_usd"] or 0) + delta, 0)
+                conn.execute("UPDATE debts SET balance_usd=? WHERE id=?", (new_balance, debt_id))
+
+    @staticmethod
+    def _archive_transactions(
+        conn: sqlite3.Connection,
+        rows,
+        deleted_at: str,
+        reason: str = "manual",
+        source_debt_trash_id: int | None = None,
+        source_ahorro_trash_id: int | None = None,
+    ) -> dict[int, int]:
+        """Copy full transaction rows into transactions_trash before deleting them.
+
+        Returns {original_id: trash_id} so callers can link archived debt_payments
+        (and, for cascade deletes, know which trash rows belong to this batch).
+        """
+        trash_id_by_original: dict[int, int] = {}
+        for row in rows:
+            cursor = conn.execute(
+                """
+                INSERT INTO transactions_trash
+                (original_id, date, type, category, description, account, amount,
+                 source_import_id, created_at, attachment_name, attachment_path, attachment_mime,
+                 usd_amount, debt_id, ahorro_id, fund_id, deleted_at, delete_reason,
+                 source_debt_trash_id, source_ahorro_trash_id)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    row["id"],
+                    row["date"],
+                    row["type"],
+                    row["category"],
+                    row["description"],
+                    row["account"],
+                    row["amount"],
+                    row["source_import_id"],
+                    row["created_at"],
+                    row["attachment_name"],
+                    row["attachment_path"],
+                    row["attachment_mime"],
+                    row["usd_amount"],
+                    row["debt_id"],
+                    row["ahorro_id"],
+                    row["fund_id"],
+                    deleted_at,
+                    reason,
+                    source_debt_trash_id,
+                    source_ahorro_trash_id,
+                ),
+            )
+            trash_id_by_original[row["id"]] = cursor.lastrowid
+        return trash_id_by_original
+
+    @staticmethod
+    def _archive_debt_payments(
+        conn: sqlite3.Connection,
+        rows,
+        deleted_at: str,
+        reason: str = "manual",
+        source_debt_trash_id: int | None = None,
+        tx_trash_id_by_original: dict[int, int] | None = None,
+    ) -> None:
+        tx_trash_id_by_original = tx_trash_id_by_original or {}
+        for row in rows:
+            source_transaction_trash_id = None
+            if row["transaction_id"] is not None:
+                source_transaction_trash_id = tx_trash_id_by_original.get(row["transaction_id"])
+            conn.execute(
+                """
+                INSERT INTO debt_payments_trash
+                (original_id, debt_id, date, amount, note, origin_account, original_transaction_id,
+                 source_transaction_trash_id, created_at, attachment_name, attachment_path, attachment_mime,
+                 currency, exchange_rate, deleted_at, delete_reason, source_debt_trash_id)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    row["id"],
+                    row["debt_id"],
+                    row["date"],
+                    row["amount"],
+                    row["note"],
+                    row["origin_account"],
+                    row["transaction_id"],
+                    source_transaction_trash_id,
+                    row["created_at"],
+                    row["attachment_name"],
+                    row["attachment_path"],
+                    row["attachment_mime"],
+                    row["currency"],
+                    row["exchange_rate"],
+                    deleted_at,
+                    reason,
+                    source_debt_trash_id,
+                ),
+            )
+
+    @staticmethod
+    def _archive_debt(conn: sqlite3.Connection, row, deleted_at: str) -> int:
+        cursor = conn.execute(
+            """
+            INSERT INTO debts_trash
+            (original_id, type, name, bank, current_balance, credit_limit, credit_limit_usd,
+             original_amount, interest_rate, statement_day, due_day, min_payment, monthly_payment,
+             balance_usd, start_date, end_date, original_amount_usd, created_at, deleted_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                row["id"],
+                row["type"],
+                row["name"],
+                row["bank"],
+                row["current_balance"],
+                row["credit_limit"],
+                row["credit_limit_usd"],
+                row["original_amount"],
+                row["interest_rate"],
+                row["statement_day"],
+                row["due_day"],
+                row["min_payment"],
+                row["monthly_payment"],
+                row["balance_usd"],
+                row["start_date"],
+                row["end_date"],
+                row["original_amount_usd"],
+                row["created_at"],
+                deleted_at,
+            ),
+        )
+        return cursor.lastrowid
+
+    @staticmethod
+    def _archive_ahorro(conn: sqlite3.Connection, row, deleted_at: str) -> int:
+        cursor = conn.execute(
+            """
+            INSERT INTO ahorros_trash
+            (original_id, type, name, bank, account, initial_balance, monthly_target, created_at, deleted_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                row["id"],
+                row["type"],
+                row["name"],
+                row["bank"],
+                row["account"],
+                row["initial_balance"],
+                row["monthly_target"],
+                row["created_at"],
+                deleted_at,
+            ),
+        )
+        return cursor.lastrowid
+
+    @staticmethod
+    def _restore_transaction_row(
+        conn: sqlite3.Connection, row, debt_id: int | None = None, ahorro_id: int | None = None
+    ) -> tuple[int, bool]:
+        """Re-insert an archived transaction. Returns (id, id_changed)."""
+        columns = [
+            "date", "type", "category", "description", "account", "amount",
+            "source_import_id", "created_at", "attachment_name", "attachment_path",
+            "attachment_mime", "usd_amount", "debt_id", "ahorro_id", "fund_id",
+        ]
+        values = {
+            "date": row["date"],
+            "type": row["type"],
+            "category": row["category"],
+            "description": row["description"],
+            "account": row["account"],
+            "amount": row["amount"],
+            "source_import_id": row["source_import_id"],
+            "created_at": row["created_at"],
+            "attachment_name": row["attachment_name"],
+            "attachment_path": row["attachment_path"],
+            "attachment_mime": row["attachment_mime"],
+            "usd_amount": row["usd_amount"],
+            "debt_id": debt_id if debt_id is not None else row["debt_id"],
+            "ahorro_id": ahorro_id if ahorro_id is not None else row["ahorro_id"],
+            "fund_id": row["fund_id"],
+        }
+        ordered = [values[col] for col in columns]
+        try:
+            conn.execute(
+                f"INSERT INTO transactions (id, {', '.join(columns)}) "
+                f"VALUES (?, {', '.join('?' for _ in columns)})",
+                [row["original_id"], *ordered],
+            )
+            return row["original_id"], False
+        except sqlite3.IntegrityError:
+            cursor = conn.execute(
+                f"INSERT INTO transactions ({', '.join(columns)}) "
+                f"VALUES ({', '.join('?' for _ in columns)})",
+                ordered,
+            )
+            return cursor.lastrowid, True
+
+    @staticmethod
+    def _restore_debt_payment_row(
+        conn: sqlite3.Connection, row, debt_id: int | None = None, transaction_id: int | None = None
+    ) -> tuple[int, bool]:
+        resolved_debt_id = debt_id if debt_id is not None else row["debt_id"]
+        try:
+            conn.execute(
+                """
+                INSERT INTO debt_payments
+                (id, debt_id, date, amount, note, origin_account, transaction_id, created_at,
+                 attachment_name, attachment_path, attachment_mime, currency, exchange_rate)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    row["original_id"], resolved_debt_id, row["date"], row["amount"], row["note"],
+                    row["origin_account"], transaction_id, row["created_at"],
+                    row["attachment_name"], row["attachment_path"], row["attachment_mime"],
+                    row["currency"], row["exchange_rate"],
+                ),
+            )
+            return row["original_id"], False
+        except sqlite3.IntegrityError:
+            cursor = conn.execute(
+                """
+                INSERT INTO debt_payments
+                (debt_id, date, amount, note, origin_account, transaction_id, created_at,
+                 attachment_name, attachment_path, attachment_mime, currency, exchange_rate)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    resolved_debt_id, row["date"], row["amount"], row["note"],
+                    row["origin_account"], transaction_id, row["created_at"],
+                    row["attachment_name"], row["attachment_path"], row["attachment_mime"],
+                    row["currency"], row["exchange_rate"],
+                ),
+            )
+            return cursor.lastrowid, True
+
+    @staticmethod
+    def _restore_debt_row(conn: sqlite3.Connection, row) -> tuple[int, bool]:
+        columns = [
+            "type", "name", "bank", "current_balance", "credit_limit", "credit_limit_usd",
+            "original_amount", "interest_rate", "statement_day", "due_day", "min_payment",
+            "monthly_payment", "balance_usd", "start_date", "end_date", "original_amount_usd", "created_at",
+        ]
+        values = [row[col] for col in columns]
+        try:
+            conn.execute(
+                f"INSERT INTO debts (id, {', '.join(columns)}) VALUES (?, {', '.join('?' for _ in columns)})",
+                [row["original_id"], *values],
+            )
+            return row["original_id"], False
+        except sqlite3.IntegrityError:
+            cursor = conn.execute(
+                f"INSERT INTO debts ({', '.join(columns)}) VALUES ({', '.join('?' for _ in columns)})",
+                values,
+            )
+            return cursor.lastrowid, True
+
+    @staticmethod
+    def _restore_ahorro_row(conn: sqlite3.Connection, row) -> tuple[int, bool]:
+        columns = ["type", "name", "bank", "account", "initial_balance", "monthly_target", "created_at"]
+        values = [row[col] for col in columns]
+        try:
+            conn.execute(
+                f"INSERT INTO ahorros (id, {', '.join(columns)}) VALUES (?, {', '.join('?' for _ in columns)})",
+                [row["original_id"], *values],
+            )
+            return row["original_id"], False
+        except sqlite3.IntegrityError:
+            cursor = conn.execute(
+                f"INSERT INTO ahorros ({', '.join(columns)}) VALUES ({', '.join('?' for _ in columns)})",
+                values,
+            )
+            return cursor.lastrowid, True
+
+    def restore_transaction_trash(self, trash_id: int) -> None:
+        with db_connection() as conn:
+            row = conn.execute(
+                "SELECT * FROM transactions_trash WHERE trash_id=?", (trash_id,)
+            ).fetchone()
+            if row is None:
+                self.send_error(404, "Elemento no encontrado en la papelera")
+                return
+            if row["source_debt_trash_id"] is not None:
+                parent = conn.execute(
+                    "SELECT 1 FROM debts_trash WHERE trash_id=?", (row["source_debt_trash_id"],)
+                ).fetchone()
+                if parent:
+                    self.send_error(
+                        409,
+                        "Este movimiento se elimino junto con una deuda que sigue en la papelera. "
+                        "Restaura la deuda para recuperarlo.",
+                    )
+                    return
+            if row["source_ahorro_trash_id"] is not None:
+                parent = conn.execute(
+                    "SELECT 1 FROM ahorros_trash WHERE trash_id=?", (row["source_ahorro_trash_id"],)
+                ).fetchone()
+                if parent:
+                    self.send_error(
+                        409,
+                        "Este movimiento se elimino junto con un ahorro que sigue en la papelera. "
+                        "Restaura el ahorro para recuperarlo.",
+                    )
+                    return
+
+            new_tx_id, _ = self._restore_transaction_row(conn, row)
+
+            payment_row = conn.execute(
+                "SELECT * FROM debt_payments_trash WHERE source_transaction_trash_id=?", (trash_id,)
+            ).fetchone()
+            if payment_row:
+                self._restore_debt_payment_row(conn, payment_row, transaction_id=new_tx_id)
+                conn.execute(
+                    "DELETE FROM debt_payments_trash WHERE trash_id=?", (payment_row["trash_id"],)
+                )
+
+            deltas: dict[int, float] = {}
+            usd_deltas: dict[int, float] = {}
+            if row["debt_id"] is not None:
+                deltas[row["debt_id"]] = deltas.get(row["debt_id"], 0) + self._debt_delta(
+                    row["type"], row["amount"]
+                )
+            if payment_row:
+                if payment_row["currency"] == "USD":
+                    usd_deltas[payment_row["debt_id"]] = usd_deltas.get(payment_row["debt_id"], 0) - payment_row["amount"]
+                else:
+                    deltas[payment_row["debt_id"]] = deltas.get(payment_row["debt_id"], 0) - payment_row["amount"]
+            self._adjust_debt_balances(conn, deltas)
+            self._adjust_debt_usd_balances(conn, usd_deltas)
+
+            conn.execute("DELETE FROM transactions_trash WHERE trash_id=?", (trash_id,))
+        self.send_json({"ok": True})
+
+    def restore_debt_trash(self, trash_id: int) -> None:
+        with db_connection() as conn:
+            debt_row = conn.execute(
+                "SELECT * FROM debts_trash WHERE trash_id=?", (trash_id,)
+            ).fetchone()
+            if debt_row is None:
+                self.send_error(404, "Deuda no encontrada en la papelera")
+                return
+            new_debt_id, _ = self._restore_debt_row(conn, debt_row)
+
+            tx_rows = conn.execute(
+                "SELECT * FROM transactions_trash WHERE source_debt_trash_id=?", (trash_id,)
+            ).fetchall()
+            payment_rows = conn.execute(
+                "SELECT * FROM debt_payments_trash WHERE source_debt_trash_id=?", (trash_id,)
+            ).fetchall()
+
+            tx_id_by_trash_id: dict[int, int] = {}
+            for tx_row in tx_rows:
+                new_tx_id, _ = self._restore_transaction_row(conn, tx_row, debt_id=new_debt_id)
+                tx_id_by_trash_id[tx_row["trash_id"]] = new_tx_id
+                conn.execute("DELETE FROM transactions_trash WHERE trash_id=?", (tx_row["trash_id"],))
+
+            for payment_row in payment_rows:
+                tx_id = None
+                if payment_row["source_transaction_trash_id"] is not None:
+                    tx_id = tx_id_by_trash_id.get(payment_row["source_transaction_trash_id"])
+                self._restore_debt_payment_row(conn, payment_row, debt_id=new_debt_id, transaction_id=tx_id)
+                conn.execute("DELETE FROM debt_payments_trash WHERE trash_id=?", (payment_row["trash_id"],))
+
+            conn.execute("DELETE FROM debts_trash WHERE trash_id=?", (trash_id,))
+        self.send_json({"ok": True})
+
+    def restore_ahorro_trash(self, trash_id: int) -> None:
+        with db_connection() as conn:
+            ahorro_row = conn.execute(
+                "SELECT * FROM ahorros_trash WHERE trash_id=?", (trash_id,)
+            ).fetchone()
+            if ahorro_row is None:
+                self.send_error(404, "Ahorro no encontrado en la papelera")
+                return
+            new_ahorro_id, _ = self._restore_ahorro_row(conn, ahorro_row)
+
+            tx_rows = conn.execute(
+                "SELECT * FROM transactions_trash WHERE source_ahorro_trash_id=?", (trash_id,)
+            ).fetchall()
+            for tx_row in tx_rows:
+                self._restore_transaction_row(conn, tx_row, ahorro_id=new_ahorro_id)
+                conn.execute("DELETE FROM transactions_trash WHERE trash_id=?", (tx_row["trash_id"],))
+
+            conn.execute("DELETE FROM ahorros_trash WHERE trash_id=?", (trash_id,))
+        self.send_json({"ok": True})
+
+    def purge_transaction_trash(self, trash_id: int) -> None:
+        with db_connection() as conn:
+            row = conn.execute(
+                "SELECT * FROM transactions_trash WHERE trash_id=?", (trash_id,)
+            ).fetchone()
+            if row is None:
+                self.send_error(404, "Elemento no encontrado en la papelera")
+                return
+            payment_rows = conn.execute(
+                "SELECT * FROM debt_payments_trash WHERE source_transaction_trash_id=?", (trash_id,)
+            ).fetchall()
+            conn.execute(
+                "DELETE FROM debt_payments_trash WHERE source_transaction_trash_id=?", (trash_id,)
+            )
+            conn.execute("DELETE FROM transactions_trash WHERE trash_id=?", (trash_id,))
+        delete_transaction_attachment(row["attachment_path"])
+        for payment_row in payment_rows:
+            delete_debt_attachment(payment_row["attachment_path"])
+        self.send_json({"ok": True})
+
+    def purge_debt_trash(self, trash_id: int) -> None:
+        with db_connection() as conn:
+            debt_row = conn.execute(
+                "SELECT * FROM debts_trash WHERE trash_id=?", (trash_id,)
+            ).fetchone()
+            if debt_row is None:
+                self.send_error(404, "Deuda no encontrada en la papelera")
+                return
+            tx_rows = conn.execute(
+                "SELECT * FROM transactions_trash WHERE source_debt_trash_id=?", (trash_id,)
+            ).fetchall()
+            payment_rows = conn.execute(
+                "SELECT * FROM debt_payments_trash WHERE source_debt_trash_id=?", (trash_id,)
+            ).fetchall()
+            conn.execute("DELETE FROM debt_payments_trash WHERE source_debt_trash_id=?", (trash_id,))
+            conn.execute("DELETE FROM transactions_trash WHERE source_debt_trash_id=?", (trash_id,))
+            conn.execute("DELETE FROM debts_trash WHERE trash_id=?", (trash_id,))
+        for row in tx_rows:
+            delete_transaction_attachment(row["attachment_path"])
+        for row in payment_rows:
+            delete_debt_attachment(row["attachment_path"])
+        self.send_json({"ok": True})
+
+    def purge_ahorro_trash(self, trash_id: int) -> None:
+        with db_connection() as conn:
+            ahorro_row = conn.execute(
+                "SELECT * FROM ahorros_trash WHERE trash_id=?", (trash_id,)
+            ).fetchone()
+            if ahorro_row is None:
+                self.send_error(404, "Ahorro no encontrado en la papelera")
+                return
+            tx_rows = conn.execute(
+                "SELECT * FROM transactions_trash WHERE source_ahorro_trash_id=?", (trash_id,)
+            ).fetchall()
+            conn.execute("DELETE FROM transactions_trash WHERE source_ahorro_trash_id=?", (trash_id,))
+            conn.execute("DELETE FROM ahorros_trash WHERE trash_id=?", (trash_id,))
+        for row in tx_rows:
+            delete_transaction_attachment(row["attachment_path"])
+        self.send_json({"ok": True})
+
+    def empty_papelera(self) -> None:
+        with db_connection() as conn:
+            tx_rows = conn.execute("SELECT attachment_path FROM transactions_trash").fetchall()
+            payment_rows = conn.execute("SELECT attachment_path FROM debt_payments_trash").fetchall()
+            conn.execute("DELETE FROM debt_payments_trash")
+            conn.execute("DELETE FROM transactions_trash")
+            conn.execute("DELETE FROM debts_trash")
+            conn.execute("DELETE FROM ahorros_trash")
+        for row in tx_rows:
+            delete_transaction_attachment(row["attachment_path"])
+        for row in payment_rows:
+            delete_debt_attachment(row["attachment_path"])
+        self.send_json({"ok": True})
 
     def update_transaction(self, transaction_id: int, body: dict) -> None:
         tx_type = body.get("type", "Gasto")
@@ -2483,11 +4294,11 @@ class App(BaseHTTPRequestHandler):
         now = datetime.now().isoformat(timespec="seconds")
         with db_connection() as conn:
             ahorro_id = None
-            if tx_type == "Venta USD" and account == SAVINGS_ACCOUNT:
-                # La venta de USD depositada en Banrural es, en la practica, un
-                # movimiento de esa cuenta de ahorro: se vincula igual que "Ahorro"
-                # para que build_dashboard/build_reports la excluyan de los totales
-                # y quede junto al resto de savingsTransactions.
+            if tx_type == "Venta USD":
+                # El dolar se vende desde la cuenta USD (BAC), pero el monto en Quetzales
+                # siempre cae a la cuenta de ahorro Banrural: se vincula ahi sin importar
+                # que cuenta de venta se haya elegido, para que build_dashboard/build_reports
+                # la excluyan de los totales y quede junto al resto de savingsTransactions.
                 ahorro = conn.execute(
                     "SELECT id FROM ahorros WHERE type='Ahorro' AND account=?", (SAVINGS_ACCOUNT,)
                 ).fetchone()
@@ -2699,6 +4510,449 @@ class App(BaseHTTPRequestHandler):
             )
         self.send_json(build_wedding_state())
 
+    def update_house_settings(self, body: dict) -> None:
+        due_day = optional_day(body.get("dueDay"))
+        with db_connection() as conn:
+            if due_day is None:
+                conn.execute("DELETE FROM house_settings WHERE key='due_day'")
+            else:
+                conn.execute(
+                    """
+                    INSERT INTO house_settings (key, value)
+                    VALUES ('due_day', ?)
+                    ON CONFLICT(key) DO UPDATE SET value = excluded.value
+                    """,
+                    (str(due_day),),
+                )
+        month = body.get("month") or datetime.now().strftime("%Y-%m")
+        self.send_json(build_house_state(month))
+
+    @staticmethod
+    def _job_fields_from_body(body: dict) -> dict:
+        name = str(body.get("name") or "").strip()[:90]
+        if not name:
+            raise ValueError("Escribe el nombre de la empresa o trabajo")
+        currency = body.get("currency") if body.get("currency") in JOB_CURRENCIES else JOB_CURRENCIES[0]
+        return {"name": name, "currency": currency, "note": str(body.get("note") or "").strip()[:200]}
+
+    def create_job(self, body: dict) -> None:
+        try:
+            fields = self._job_fields_from_body(body)
+        except ValueError as exc:
+            self.send_error(400, str(exc))
+            return
+        now = datetime.now().isoformat(timespec="seconds")
+        with db_connection() as conn:
+            conn.execute(
+                "INSERT INTO jobs (name, currency, note, created_at) VALUES (?, ?, ?, ?)",
+                (fields["name"], fields["currency"], fields["note"], now),
+            )
+        self.send_json(build_jobs_state(body.get("month") or current_month()), status=201)
+
+    def update_job(self, job_id: int, body: dict) -> None:
+        try:
+            fields = self._job_fields_from_body(body)
+        except ValueError as exc:
+            self.send_error(400, str(exc))
+            return
+        with db_connection() as conn:
+            existing = conn.execute("SELECT currency FROM jobs WHERE id=?", (job_id,)).fetchone()
+            if not existing:
+                self.send_error(404, "Trabajo no encontrado")
+                return
+            has_payments = conn.execute(
+                "SELECT 1 FROM job_payments WHERE job_id=? LIMIT 1", (job_id,)
+            ).fetchone()
+            if has_payments and fields["currency"] != existing["currency"]:
+                self.send_error(400, "No se puede cambiar la moneda de un trabajo que ya tiene pagos registrados")
+                return
+            conn.execute(
+                "UPDATE jobs SET name=?, currency=?, note=? WHERE id=?",
+                (fields["name"], fields["currency"], fields["note"], job_id),
+            )
+        self.send_json(build_jobs_state(body.get("month") or current_month()))
+
+    @staticmethod
+    def _resolve_job_ahorro(conn: sqlite3.Connection, raw) -> sqlite3.Row | None:
+        """Ahorro elegido para depositar un pago; None si no se quiere depositar."""
+        if raw is None or str(raw).strip() in ("", "0"):
+            return None
+        if not str(raw).strip().isdigit():
+            raise ValueError("El ahorro elegido no es valido")
+        row = conn.execute("SELECT id, name, type, account FROM ahorros WHERE id=?", (int(raw),)).fetchone()
+        if not row:
+            raise ValueError("El ahorro elegido ya no existe")
+        if row["type"] != "Ahorro":
+            raise ValueError("Solo se puede depositar en una cuenta de ahorro, no en un fondo")
+        return row
+
+    def _sync_job_deposit(
+        self,
+        conn: sqlite3.Connection,
+        existing_tx_id: int | None,
+        ahorro: sqlite3.Row | None,
+        job_name: str,
+        concept: str,
+        new_date: str,
+        gtq_amount: float,
+        now: str,
+        follow_dates: tuple[str, str] | None = None,
+    ) -> int | None:
+        """Crea, actualiza o quita el deposito al ahorro de un pago; devuelve el id del movimiento.
+
+        new_date es la fecha de un deposito nuevo. Un deposito que ya existe conserva su fecha,
+        salvo que siga a la del pago: con follow_dates=(fecha_anterior, fecha_nueva) cambia de
+        fecha solo si coincidia con la fecha anterior del pago (se hicieron juntos).
+        """
+        existing = None
+        if existing_tx_id is not None:
+            existing = conn.execute("SELECT * FROM transactions WHERE id=?", (existing_tx_id,)).fetchone()
+        if ahorro is None:
+            if existing:
+                self._archive_transactions(conn, [existing], now)
+                conn.execute("DELETE FROM transactions WHERE id=?", (existing["id"],))
+            return None
+        description = f"{concept} {job_name}"[:75]
+        if existing:
+            tx_date = existing["date"]
+            if follow_dates and existing["date"] == follow_dates[0]:
+                tx_date = follow_dates[1]
+            conn.execute(
+                """
+                UPDATE transactions
+                SET date=?, description=?, account=?, amount=?, ahorro_id=?
+                WHERE id=?
+                """,
+                (tx_date, description, ahorro["account"], gtq_amount, ahorro["id"], existing["id"]),
+            )
+            return existing["id"]
+        cursor = conn.execute(
+            """
+            INSERT INTO transactions
+            (date, type, category, description, account, amount, source_import_id, ahorro_id, created_at)
+            VALUES (?, 'Ahorro', ?, ?, ?, ?, NULL, ?, ?)
+            """,
+            (new_date, AHORRO_CATEGORY_IN, description, ahorro["account"], gtq_amount, ahorro["id"], now),
+        )
+        return cursor.lastrowid
+
+    def delete_job(self, job_id: int, month: str) -> None:
+        now = datetime.now().isoformat(timespec="seconds")
+        with db_connection() as conn:
+            job = conn.execute("SELECT id FROM jobs WHERE id=?", (job_id,)).fetchone()
+            if not job:
+                self.send_error(404, "Trabajo no encontrado")
+                return
+            payments = conn.execute("SELECT * FROM job_payments WHERE job_id=?", (job_id,)).fetchall()
+            transaction_ids = [
+                tx_id
+                for p in payments
+                for tx_id in (p["transaction_id"], p["ahorro_transaction_id"])
+                if tx_id is not None
+            ]
+            if transaction_ids:
+                placeholders = ",".join("?" * len(transaction_ids))
+                tx_rows = conn.execute(
+                    f"SELECT * FROM transactions WHERE id IN ({placeholders})", transaction_ids
+                ).fetchall()
+                self._archive_transactions(conn, tx_rows, now)
+                conn.execute(f"DELETE FROM transactions WHERE id IN ({placeholders})", transaction_ids)
+            conn.execute("DELETE FROM job_payments WHERE job_id=?", (job_id,))
+            conn.execute("DELETE FROM jobs WHERE id=?", (job_id,))
+        for payment in payments:
+            delete_job_attachment(payment["attachment_path"])
+        self.send_json(build_jobs_state(month))
+
+    def create_job_payment(self, job_id: int, body: dict, file: dict | None = None) -> None:
+        amount = round(optional_float(body.get("amount")) or 0, 2)
+        if amount <= 0:
+            self.send_error(400, "El monto debe ser mayor a cero")
+            return
+        concept = body.get("concept") if body.get("concept") in JOB_CONCEPTS else JOB_CONCEPTS[0]
+        date = normalize_date(body.get("date") or datetime.now().strftime("%Y-%m-%d"))
+        note = str(body.get("note") or "").strip()[:90]
+        now = datetime.now().isoformat(timespec="seconds")
+        with db_connection() as conn:
+            job = conn.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
+            if not job:
+                self.send_error(404, "Trabajo no encontrado")
+                return
+            is_usd = job["currency"] == "USD"
+            exchange_rate = None
+            gtq_amount = amount
+            if is_usd:
+                exchange_rate = optional_float(body.get("exchangeRate"))
+                if not exchange_rate or exchange_rate <= 0:
+                    rate_info = fetch_usd_gtq_rate()
+                    if not rate_info.get("ok") or not rate_info.get("rate"):
+                        self.send_error(
+                            400,
+                            "No se pudo obtener el tipo de cambio del dia. Escribelo manualmente e intenta de nuevo.",
+                        )
+                        return
+                    exchange_rate = float(rate_info["rate"])
+                gtq_amount = round(amount * exchange_rate, 2)
+            account = body.get("account") or ("BAC - Cuenta ahorro USD" if is_usd else ACCOUNTS[0])
+            try:
+                ahorro = self._resolve_job_ahorro(conn, body.get("ahorroId"))
+            except ValueError as exc:
+                self.send_error(400, str(exc))
+                return
+            cursor = conn.execute(
+                """
+                INSERT INTO job_payments
+                (job_id, date, concept, amount, exchange_rate, gtq_amount, account, note, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (job_id, date, concept, amount, exchange_rate, gtq_amount, account, note, now),
+            )
+            payment_id = cursor.lastrowid
+            tx_cursor = conn.execute(
+                """
+                INSERT INTO transactions
+                (date, type, category, description, account, amount, usd_amount, source_import_id, created_at)
+                VALUES (?, 'Ingreso', ?, ?, ?, ?, ?, NULL, ?)
+                """,
+                (
+                    date,
+                    job_income_category(concept, account),
+                    f"{concept} {job['name']}"[:75],
+                    account,
+                    gtq_amount,
+                    amount if is_usd else None,
+                    now,
+                ),
+            )
+            # Al registrar el pago, el deposito lleva la misma fecha del pago.
+            deposit_tx_id = self._sync_job_deposit(
+                conn, None, ahorro, job["name"], concept, date, gtq_amount, now
+            )
+            conn.execute(
+                "UPDATE job_payments SET transaction_id=?, ahorro_transaction_id=? WHERE id=?",
+                (tx_cursor.lastrowid, deposit_tx_id, payment_id),
+            )
+            if file:
+                try:
+                    filename, file_path, mime = save_job_payment_attachment(payment_id, file)
+                except ValueError as exc:
+                    conn.rollback()
+                    self.send_error(400, str(exc))
+                    return
+                conn.execute(
+                    """
+                    UPDATE job_payments
+                    SET attachment_name=?, attachment_path=?, attachment_mime=?
+                    WHERE id=?
+                    """,
+                    (filename, str(file_path.relative_to(DATA)), mime, payment_id),
+                )
+        self.send_json(build_jobs_state(body.get("month") or current_month()), status=201)
+
+    def update_job_payment(self, payment_id: int, body: dict) -> None:
+        amount = round(optional_float(body.get("amount")) or 0, 2)
+        if amount <= 0:
+            self.send_error(400, "El monto debe ser mayor a cero")
+            return
+        concept = body.get("concept") if body.get("concept") in JOB_CONCEPTS else JOB_CONCEPTS[0]
+        date = normalize_date(body.get("date") or datetime.now().strftime("%Y-%m-%d"))
+        note = str(body.get("note") or "").strip()[:90]
+        with db_connection() as conn:
+            payment = conn.execute("SELECT * FROM job_payments WHERE id=?", (payment_id,)).fetchone()
+            if not payment:
+                self.send_error(404, "Pago no encontrado")
+                return
+            job = conn.execute("SELECT * FROM jobs WHERE id=?", (payment["job_id"],)).fetchone()
+            is_usd = job["currency"] == "USD"
+            exchange_rate = None
+            gtq_amount = amount
+            if is_usd:
+                # Sin tipo de cambio nuevo se conserva el que ya tenia el pago.
+                exchange_rate = optional_float(body.get("exchangeRate")) or payment["exchange_rate"]
+                if not exchange_rate or exchange_rate <= 0:
+                    rate_info = fetch_usd_gtq_rate()
+                    if not rate_info.get("ok") or not rate_info.get("rate"):
+                        self.send_error(
+                            400,
+                            "No se pudo obtener el tipo de cambio del dia. Escribelo manualmente e intenta de nuevo.",
+                        )
+                        return
+                    exchange_rate = float(rate_info["rate"])
+                gtq_amount = round(amount * exchange_rate, 2)
+            account = body.get("account") or payment["account"] or ("BAC - Cuenta ahorro USD" if is_usd else ACCOUNTS[0])
+            try:
+                if "ahorroId" in body:
+                    ahorro = self._resolve_job_ahorro(conn, body.get("ahorroId"))
+                else:
+                    # Sin indicarlo, se conserva el ahorro donde ya estaba depositado (si sigue existiendo).
+                    current = (
+                        conn.execute(
+                            "SELECT ahorro_id FROM transactions WHERE id=? AND ahorro_id IS NOT NULL",
+                            (payment["ahorro_transaction_id"],),
+                        ).fetchone()
+                        if payment["ahorro_transaction_id"] is not None
+                        else None
+                    )
+                    ahorro = self._resolve_job_ahorro(conn, current["ahorro_id"] if current else None)
+            except ValueError as exc:
+                self.send_error(400, str(exc))
+                return
+            now = datetime.now().isoformat(timespec="seconds")
+            # Un deposito que se agrega al editar lleva la fecha de hoy (cuando se hace la accion);
+            # uno que ya existia solo cambia de fecha si iba junto con la fecha del pago.
+            deposit_tx_id = self._sync_job_deposit(
+                conn,
+                payment["ahorro_transaction_id"],
+                ahorro,
+                job["name"],
+                concept,
+                datetime.now().strftime("%Y-%m-%d"),
+                gtq_amount,
+                now,
+                follow_dates=(payment["date"], date),
+            )
+            conn.execute(
+                """
+                UPDATE job_payments
+                SET date=?, concept=?, amount=?, exchange_rate=?, gtq_amount=?, account=?, note=?,
+                    ahorro_transaction_id=?
+                WHERE id=?
+                """,
+                (date, concept, amount, exchange_rate, gtq_amount, account, note, deposit_tx_id, payment_id),
+            )
+            if payment["transaction_id"] is not None:
+                # El ingreso de Movimientos refleja el pago: se mantiene en sincronia.
+                conn.execute(
+                    """
+                    UPDATE transactions
+                    SET date=?, category=?, description=?, account=?, amount=?, usd_amount=?
+                    WHERE id=?
+                    """,
+                    (
+                        date,
+                        job_income_category(concept, account),
+                        f"{concept} {job['name']}"[:75],
+                        account,
+                        gtq_amount,
+                        amount if is_usd else None,
+                        payment["transaction_id"],
+                    ),
+                )
+        self.send_json(build_jobs_state(body.get("month") or current_month()))
+
+    def deposit_job_payment(self, payment_id: int, body: dict) -> None:
+        """Deposita en un ahorro un pago que ya estaba registrado (o cambia el ahorro donde estaba)."""
+        now = datetime.now().isoformat(timespec="seconds")
+        with db_connection() as conn:
+            payment = conn.execute("SELECT * FROM job_payments WHERE id=?", (payment_id,)).fetchone()
+            if not payment:
+                self.send_error(404, "Pago no encontrado")
+                return
+            try:
+                ahorro = self._resolve_job_ahorro(conn, body.get("ahorroId"))
+            except ValueError as exc:
+                self.send_error(400, str(exc))
+                return
+            if ahorro is None:
+                self.send_error(400, "Elige el ahorro donde quieres depositar el pago")
+                return
+            job = conn.execute("SELECT name FROM jobs WHERE id=?", (payment["job_id"],)).fetchone()
+            # Con el boton, el deposito lleva la fecha de hoy (cuando se hace la accion), no la del pago.
+            # Si el pago ya estaba depositado y solo se cambia de ahorro, conserva su fecha.
+            deposit_tx_id = self._sync_job_deposit(
+                conn,
+                payment["ahorro_transaction_id"],
+                ahorro,
+                job["name"],
+                payment["concept"],
+                datetime.now().strftime("%Y-%m-%d"),
+                float(payment["gtq_amount"]),
+                now,
+            )
+            conn.execute(
+                "UPDATE job_payments SET ahorro_transaction_id=? WHERE id=?", (deposit_tx_id, payment_id)
+            )
+        self.send_json(build_jobs_state(body.get("month") or current_month()))
+
+    def delete_job_payment(self, payment_id: int, month: str) -> None:
+        now = datetime.now().isoformat(timespec="seconds")
+        with db_connection() as conn:
+            payment = conn.execute("SELECT * FROM job_payments WHERE id=?", (payment_id,)).fetchone()
+            if not payment:
+                self.send_error(404, "Cobro no encontrado")
+                return
+            linked_ids = [
+                tx_id for tx_id in (payment["transaction_id"], payment["ahorro_transaction_id"]) if tx_id is not None
+            ]
+            if linked_ids:
+                placeholders = ",".join("?" * len(linked_ids))
+                tx_rows = conn.execute(
+                    f"SELECT * FROM transactions WHERE id IN ({placeholders})", linked_ids
+                ).fetchall()
+                if tx_rows:
+                    self._archive_transactions(conn, tx_rows, now)
+                    conn.execute(f"DELETE FROM transactions WHERE id IN ({placeholders})", linked_ids)
+            conn.execute("DELETE FROM job_payments WHERE id=?", (payment_id,))
+        delete_job_attachment(payment["attachment_path"])
+        self.send_json(build_jobs_state(month))
+
+    def update_job_payment_attachment(self, payment_id: int, fields: dict, file: dict | None) -> None:
+        if not file:
+            self.send_error(400, "Debes seleccionar un archivo PDF o imagen")
+            return
+        with db_connection() as conn:
+            existing = conn.execute(
+                "SELECT attachment_path FROM job_payments WHERE id=?", (payment_id,)
+            ).fetchone()
+            if not existing:
+                self.send_error(404, "Cobro no encontrado")
+                return
+            try:
+                filename, file_path, mime = save_job_payment_attachment(payment_id, file)
+            except ValueError as exc:
+                self.send_error(400, str(exc))
+                return
+            relative_path = str(file_path.relative_to(DATA))
+            conn.execute(
+                """
+                UPDATE job_payments
+                SET attachment_name=?, attachment_path=?, attachment_mime=?
+                WHERE id=?
+                """,
+                (filename, relative_path, mime, payment_id),
+            )
+        if existing["attachment_path"] != relative_path:
+            delete_job_attachment(existing["attachment_path"])
+        self.send_json(build_jobs_state(fields.get("month") or current_month()))
+
+    def serve_job_payment_attachment(self, payment_id: int) -> None:
+        with db_connection() as conn:
+            row = conn.execute(
+                "SELECT attachment_name, attachment_path, attachment_mime FROM job_payments WHERE id=?",
+                (payment_id,),
+            ).fetchone()
+        if not row or not row["attachment_path"]:
+            self.send_error(404, "Archivo no encontrado")
+            return
+        file_path = DATA / row["attachment_path"]
+        if not file_path.exists() or not file_path.is_file():
+            self.send_error(404, "Archivo no encontrado")
+            return
+        content_type = row["attachment_mime"] or "application/octet-stream"
+        self.send_response(200)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Disposition", f'inline; filename="{row["attachment_name"]}"')
+        self.send_header("Content-Length", str(file_path.stat().st_size))
+        self.end_headers()
+        self.wfile.write(file_path.read_bytes())
+
+    def serve_jobs_export(self, month: str) -> None:
+        state = build_jobs_state(month)
+        self.send_file_bytes(
+            build_jobs_xlsx(state),
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            f'trabajos-{state["month"]}.xlsx',
+        )
+
     def create_house_payment(self, body: dict, file: dict | None = None) -> None:
         amount = float(body.get("amount") or 0)
         if amount <= 0:
@@ -2706,17 +4960,41 @@ class App(BaseHTTPRequestHandler):
             return
         description = (body.get("description", "").strip() or "Pago de la casa")[:90]
         payment_date = normalize_date(body.get("paymentDate") or body.get("date") or datetime.now().strftime("%Y-%m-%d"))
+        account = body.get("account") or SAVINGS_ACCOUNT
         now = datetime.now().isoformat(timespec="seconds")
         with db_connection() as conn:
             cursor = conn.execute(
                 """
                 INSERT INTO house_payments
-                (payment_date, description, amount, created_at)
-                VALUES (?, ?, ?, ?)
+                (payment_date, description, amount, account, created_at)
+                VALUES (?, ?, ?, ?, ?)
                 """,
-                (payment_date, description, amount, now),
+                (payment_date, description, amount, account, now),
             )
             payment_id = cursor.lastrowid
+            ahorro = conn.execute(
+                "SELECT id FROM ahorros WHERE account=? LIMIT 1", (account,)
+            ).fetchone()
+            tx_cursor = conn.execute(
+                """
+                INSERT INTO transactions
+                (date, type, category, description, account, amount, source_import_id, ahorro_id, created_at)
+                VALUES (?, 'Gasto', ?, ?, ?, ?, NULL, ?, ?)
+                """,
+                (
+                    payment_date,
+                    HOUSE_PAYMENT_CATEGORY,
+                    description,
+                    account,
+                    amount,
+                    ahorro["id"] if ahorro else None,
+                    now,
+                ),
+            )
+            conn.execute(
+                "UPDATE house_payments SET transaction_id=? WHERE id=?",
+                (tx_cursor.lastrowid, payment_id),
+            )
             if file:
                 try:
                     filename, file_path, mime = save_house_attachment(payment_id, file)
@@ -2765,11 +5043,19 @@ class App(BaseHTTPRequestHandler):
         self.send_json(build_house_state(existing["payment_date"][:7]))
 
     def delete_house_payment(self, payment_id: int) -> None:
+        now = datetime.now().isoformat(timespec="seconds")
         with db_connection() as conn:
             row = conn.execute(
-                "SELECT attachment_path FROM house_payments WHERE id=?",
+                "SELECT attachment_path, transaction_id FROM house_payments WHERE id=?",
                 (payment_id,),
             ).fetchone()
+            if row and row["transaction_id"] is not None:
+                tx_row = conn.execute(
+                    "SELECT * FROM transactions WHERE id=?", (row["transaction_id"],)
+                ).fetchone()
+                if tx_row:
+                    self._archive_transactions(conn, [tx_row], now)
+                    conn.execute("DELETE FROM transactions WHERE id=?", (row["transaction_id"],))
             cursor = conn.execute("DELETE FROM house_payments WHERE id=?", (payment_id,))
         if cursor.rowcount == 0:
             self.send_error(404, "Pago de casa no encontrado")
@@ -2785,7 +5071,7 @@ class App(BaseHTTPRequestHandler):
         if amount <= 0:
             self.send_error(400, "El monto debe ser mayor a cero")
             return
-        if initial_payment > amount:
+        if round(initial_payment, 2) > round(amount, 2):
             self.send_error(400, "El abono inicial no puede ser mayor al monto del gasto")
             return
         description = (body.get("description", "").strip() or "Gasto de boda")[:90]
@@ -2793,6 +5079,7 @@ class App(BaseHTTPRequestHandler):
         vendor = (body.get("vendor", "").strip())[:90]
         date = normalize_date(body.get("date") or datetime.now().strftime("%Y-%m-%d"))
         payment_date = normalize_date(body.get("paymentDate") or date)
+        origin_account = body.get("originAccount") or SAVINGS_ACCOUNT
         now = datetime.now().isoformat(timespec="seconds")
         with db_connection() as conn:
             cursor = conn.execute(
@@ -2820,22 +5107,47 @@ class App(BaseHTTPRequestHandler):
                     (filename, str(file_path.relative_to(DATA)), mime, expense_id),
                 )
             if initial_payment > 0:
+                payment_amount = min(initial_payment, amount)
                 payment_cursor = conn.execute(
                     """
                     INSERT INTO wedding_payments
-                    (expense_id, date, amount, note, legacy_id, created_at)
-                    VALUES (?, ?, ?, ?, NULL, ?)
+                    (expense_id, date, amount, note, legacy_id, origin_account, created_at)
+                    VALUES (?, ?, ?, ?, NULL, ?, ?)
                     """,
                     (
                         expense_id,
                         payment_date,
-                        min(initial_payment, amount),
+                        payment_amount,
                         "Abono inicial",
+                        origin_account,
                         now,
                     ),
                 )
+                payment_id = payment_cursor.lastrowid
+                ahorro = conn.execute(
+                    "SELECT id FROM ahorros WHERE account=? LIMIT 1", (origin_account,)
+                ).fetchone()
+                tx_cursor = conn.execute(
+                    """
+                    INSERT INTO transactions
+                    (date, type, category, description, account, amount, source_import_id, ahorro_id, created_at)
+                    VALUES (?, 'Gasto', ?, ?, ?, ?, NULL, ?, ?)
+                    """,
+                    (
+                        payment_date,
+                        WEDDING_PAYMENT_CATEGORY,
+                        f"Abono {description}"[:75],
+                        origin_account,
+                        payment_amount,
+                        ahorro["id"] if ahorro else None,
+                        now,
+                    ),
+                )
+                conn.execute(
+                    "UPDATE wedding_payments SET transaction_id=? WHERE id=?",
+                    (tx_cursor.lastrowid, payment_id),
+                )
                 if initial_payment_file:
-                    payment_id = payment_cursor.lastrowid
                     try:
                         payment_filename, payment_file_path, payment_mime = save_wedding_payment_attachment(
                             payment_id, initial_payment_file
@@ -2868,7 +5180,7 @@ class App(BaseHTTPRequestHandler):
                 "SELECT COALESCE(SUM(amount), 0) FROM wedding_payments WHERE expense_id=?",
                 (expense_id,),
             ).fetchone()[0]
-            if amount < paid_so_far:
+            if round(amount, 2) < round(paid_so_far, 2):
                 self.send_error(
                     400,
                     f"El monto no puede ser menor a lo ya abonado (Q{paid_so_far:.2f})",
@@ -2894,9 +5206,12 @@ class App(BaseHTTPRequestHandler):
             return
         date = normalize_date(body.get("date", datetime.now().strftime("%Y-%m-%d")))
         note = (body.get("note", "").strip())[:90]
+        origin_account = body.get("originAccount") or SAVINGS_ACCOUNT
         now = datetime.now().isoformat(timespec="seconds")
         with db_connection() as conn:
-            expense = conn.execute("SELECT amount FROM wedding_expenses WHERE id=?", (expense_id,)).fetchone()
+            expense = conn.execute(
+                "SELECT amount, description FROM wedding_expenses WHERE id=?", (expense_id,)
+            ).fetchone()
             if not expense:
                 self.send_error(404, "Gasto de boda no encontrado")
                 return
@@ -2904,20 +5219,45 @@ class App(BaseHTTPRequestHandler):
                 "SELECT COALESCE(SUM(amount), 0) FROM wedding_payments WHERE expense_id=?",
                 (expense_id,),
             ).fetchone()[0]
-            pending = float(expense["amount"]) - float(paid_so_far)
-            if amount > pending:
+            # Se redondea a centavos: 7446.19 - 5965.95 da 1480.2399999999998 en flotante y
+            # rechazaba un abono de exactamente 1480.24.
+            pending = round(float(expense["amount"]) - float(paid_so_far), 2)
+            if round(amount, 2) > pending:
                 self.send_error(400, f"El abono excede el monto pendiente (Q{max(pending, 0):.2f})")
                 return
             cursor = conn.execute(
                 """
                 INSERT INTO wedding_payments
-                (expense_id, date, amount, note, legacy_id, created_at)
-                VALUES (?, ?, ?, ?, NULL, ?)
+                (expense_id, date, amount, note, legacy_id, origin_account, created_at)
+                VALUES (?, ?, ?, ?, NULL, ?, ?)
                 """,
-                (expense_id, date, amount, note, now),
+                (expense_id, date, amount, note, origin_account, now),
+            )
+            payment_id = cursor.lastrowid
+            ahorro = conn.execute(
+                "SELECT id FROM ahorros WHERE account=? LIMIT 1", (origin_account,)
+            ).fetchone()
+            tx_cursor = conn.execute(
+                """
+                INSERT INTO transactions
+                (date, type, category, description, account, amount, source_import_id, ahorro_id, created_at)
+                VALUES (?, 'Gasto', ?, ?, ?, ?, NULL, ?, ?)
+                """,
+                (
+                    date,
+                    WEDDING_PAYMENT_CATEGORY,
+                    f"Abono {expense['description']}"[:75],
+                    origin_account,
+                    amount,
+                    ahorro["id"] if ahorro else None,
+                    now,
+                ),
+            )
+            conn.execute(
+                "UPDATE wedding_payments SET transaction_id=? WHERE id=?",
+                (tx_cursor.lastrowid, payment_id),
             )
             if file:
-                payment_id = cursor.lastrowid
                 try:
                     filename, file_path, mime = save_wedding_payment_attachment(payment_id, file)
                 except ValueError as exc:
@@ -2933,6 +5273,66 @@ class App(BaseHTTPRequestHandler):
                     (filename, str(file_path.relative_to(DATA)), mime, payment_id),
                 )
         self.send_json(build_wedding_state(), status=201)
+
+    def update_wedding_payment(self, payment_id: int, body: dict) -> None:
+        amount = round(optional_float(body.get("amount")) or 0, 2)
+        if amount <= 0:
+            self.send_error(400, "El abono debe ser mayor a cero")
+            return
+        date = normalize_date(body.get("date") or datetime.now().strftime("%Y-%m-%d"))
+        note = str(body.get("note") or "").strip()[:90]
+        with db_connection() as conn:
+            payment = conn.execute("SELECT * FROM wedding_payments WHERE id=?", (payment_id,)).fetchone()
+            if not payment:
+                self.send_error(404, "Abono no encontrado")
+                return
+            expense = conn.execute(
+                "SELECT amount FROM wedding_expenses WHERE id=?", (payment["expense_id"],)
+            ).fetchone()
+            paid_others = conn.execute(
+                "SELECT COALESCE(SUM(amount), 0) FROM wedding_payments WHERE expense_id=? AND id<>?",
+                (payment["expense_id"], payment_id),
+            ).fetchone()[0]
+            # Lo que este abono puede valer como maximo: el total del gasto menos los otros abonos.
+            # Se compara en centavos para evitar errores de redondeo en flotante.
+            allowed = round(float(expense["amount"]) - float(paid_others), 2)
+            if amount > allowed:
+                self.send_error(400, f"El abono excede el monto pendiente (Q{max(allowed, 0):.2f})")
+                return
+            origin_account = body.get("originAccount") or payment["origin_account"] or SAVINGS_ACCOUNT
+            conn.execute(
+                "UPDATE wedding_payments SET date=?, amount=?, note=?, origin_account=? WHERE id=?",
+                (date, amount, note, origin_account, payment_id),
+            )
+            if payment["transaction_id"] is not None:
+                # El gasto vinculado en Movimientos (y el saldo del ahorro de origen) sigue al abono.
+                ahorro = conn.execute(
+                    "SELECT id FROM ahorros WHERE account=? LIMIT 1", (origin_account,)
+                ).fetchone()
+                conn.execute(
+                    "UPDATE transactions SET date=?, account=?, amount=?, ahorro_id=? WHERE id=?",
+                    (date, origin_account, amount, ahorro["id"] if ahorro else None, payment["transaction_id"]),
+                )
+        self.send_json(build_wedding_state())
+
+    def delete_wedding_payment(self, payment_id: int) -> None:
+        now = datetime.now().isoformat(timespec="seconds")
+        with db_connection() as conn:
+            payment = conn.execute("SELECT * FROM wedding_payments WHERE id=?", (payment_id,)).fetchone()
+            if not payment:
+                self.send_error(404, "Abono no encontrado")
+                return
+            if payment["transaction_id"] is not None:
+                tx_rows = conn.execute(
+                    "SELECT * FROM transactions WHERE id=?", (payment["transaction_id"],)
+                ).fetchall()
+                if tx_rows:
+                    # El gasto vinculado va a la Papelera, igual que al eliminar el gasto de boda completo.
+                    self._archive_transactions(conn, tx_rows, now)
+                    conn.execute("DELETE FROM transactions WHERE id=?", (payment["transaction_id"],))
+            conn.execute("DELETE FROM wedding_payments WHERE id=?", (payment_id,))
+        delete_wedding_attachment(payment["attachment_path"])
+        self.send_json(build_wedding_state())
 
     def update_wedding_payment_attachment(self, payment_id: int, file: dict | None) -> None:
         if not file:
@@ -3025,15 +5425,24 @@ class App(BaseHTTPRequestHandler):
         self.send_json({"ok": True})
 
     def delete_wedding_expense(self, expense_id: int) -> None:
+        now = datetime.now().isoformat(timespec="seconds")
         with db_connection() as conn:
             row = conn.execute(
                 "SELECT attachment_path FROM wedding_expenses WHERE id=?",
                 (expense_id,),
             ).fetchone()
             payment_rows = conn.execute(
-                "SELECT attachment_path FROM wedding_payments WHERE expense_id=?",
+                "SELECT attachment_path, transaction_id FROM wedding_payments WHERE expense_id=?",
                 (expense_id,),
             ).fetchall()
+            transaction_ids = [p["transaction_id"] for p in payment_rows if p["transaction_id"] is not None]
+            if transaction_ids:
+                placeholders = ",".join("?" * len(transaction_ids))
+                tx_rows = conn.execute(
+                    f"SELECT * FROM transactions WHERE id IN ({placeholders})", transaction_ids
+                ).fetchall()
+                self._archive_transactions(conn, tx_rows, now)
+                conn.execute(f"DELETE FROM transactions WHERE id IN ({placeholders})", transaction_ids)
             conn.execute("DELETE FROM wedding_payments WHERE expense_id=?", (expense_id,))
             cursor = conn.execute("DELETE FROM wedding_expenses WHERE id=?", (expense_id,))
         if cursor.rowcount == 0:
@@ -3061,7 +5470,8 @@ class App(BaseHTTPRequestHandler):
             "bank": bank,
             "credit_limit": optional_float(body.get("creditLimit")) if is_card else None,
             "credit_limit_usd": optional_float(body.get("creditLimitUsd")) if is_card else None,
-            "original_amount": optional_float(body.get("originalAmount")) if (is_loan or is_other) else None,
+            "original_amount": optional_float(body.get("originalAmount")),
+            "original_amount_usd": optional_float(body.get("originalAmountUsd")) if is_card else None,
             "interest_rate": optional_float(body.get("interestRate")) if is_loan else None,
             "statement_day": optional_day(body.get("statementDay")) if is_card else None,
             "due_day": optional_day(body.get("dueDay")) if (is_card or is_loan) else None,
@@ -3070,86 +5480,122 @@ class App(BaseHTTPRequestHandler):
             "end_date": normalize_date(end_date_raw) if ((is_loan or is_other) and end_date_raw) else None,
         }
 
+    @staticmethod
+    def _upsert_debt_card_month(conn: sqlite3.Connection, debt_id: int, month: str, fields: dict) -> None:
+        conn.execute(
+            """
+            INSERT INTO debt_card_months (debt_id, month, original_amount, original_amount_usd)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT(debt_id, month) DO UPDATE SET
+              original_amount=excluded.original_amount, original_amount_usd=excluded.original_amount_usd
+            """,
+            (debt_id, month, fields["original_amount"], fields["original_amount_usd"]),
+        )
+
     def create_debt(self, body: dict) -> None:
         fields = self._debt_fields_from_body(body)
         is_card = fields["type"] == "Tarjeta de credito"
+        month = body.get("month") or current_month()
         initial_balance = 0.0 if is_card else (fields["original_amount"] or 0.0)
         initial_balance_usd = 0.0 if is_card else None
         now = datetime.now().isoformat(timespec="seconds")
         with db_connection() as conn:
-            conn.execute(
+            cursor = conn.execute(
                 """
                 INSERT INTO debts
                 (type, name, bank, current_balance, credit_limit, credit_limit_usd, original_amount,
-                 interest_rate, statement_day, due_day, monthly_payment, balance_usd, start_date, end_date, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 original_amount_usd, interest_rate, statement_day, due_day, monthly_payment, balance_usd,
+                 start_date, end_date, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     fields["type"], fields["name"], fields["bank"], initial_balance,
-                    fields["credit_limit"], fields["credit_limit_usd"], fields["original_amount"],
-                    fields["interest_rate"], fields["statement_day"], fields["due_day"],
-                    fields["monthly_payment"], initial_balance_usd, fields["start_date"], fields["end_date"], now,
+                    fields["credit_limit"], fields["credit_limit_usd"],
+                    None if is_card else fields["original_amount"],
+                    None if is_card else fields["original_amount_usd"],
+                    fields["interest_rate"], fields["statement_day"],
+                    fields["due_day"], fields["monthly_payment"], initial_balance_usd,
+                    fields["start_date"], fields["end_date"], now,
                 ),
             )
-        self.send_json(build_debts_state(), status=201)
+            if is_card:
+                self._upsert_debt_card_month(conn, cursor.lastrowid, month, fields)
+        self.send_json(build_debts_state(month), status=201)
 
     def update_debt(self, debt_id: int, body: dict) -> None:
         fields = self._debt_fields_from_body(body)
         is_card = fields["type"] == "Tarjeta de credito"
+        month = body.get("month") or current_month()
         with db_connection() as conn:
-            existing = conn.execute(
-                "SELECT original_amount, current_balance FROM debts WHERE id=?", (debt_id,)
-            ).fetchone()
-            if not existing:
-                self.send_error(404, "Deuda no encontrada")
-                return
-            balance_clause = ""
-            params = [
-                fields["type"], fields["name"], fields["bank"], fields["credit_limit"], fields["credit_limit_usd"],
-                fields["original_amount"], fields["interest_rate"], fields["statement_day"], fields["due_day"],
-                fields["monthly_payment"], fields["start_date"], fields["end_date"],
-            ]
-            if not is_card:
-                # Re-sincroniza el saldo pendiente cuando se corrige el monto, preservando lo ya abonado.
-                paid = max(float(existing["original_amount"] or 0) - float(existing["current_balance"] or 0), 0)
-                new_balance = max(float(fields["original_amount"] or 0) - paid, 0)
-                balance_clause = ", current_balance=?"
-                params.append(new_balance)
-            params.append(debt_id)
             cursor = conn.execute(
-                f"""
+                """
                 UPDATE debts SET type=?, name=?, bank=?, credit_limit=?, credit_limit_usd=?,
-                  original_amount=?, interest_rate=?, statement_day=?, due_day=?, monthly_payment=?,
-                  start_date=?, end_date=?{balance_clause}
+                  original_amount=?, original_amount_usd=?, interest_rate=?, statement_day=?, due_day=?,
+                  monthly_payment=?, start_date=?, end_date=?
                 WHERE id=?
                 """,
-                params,
+                (
+                    fields["type"], fields["name"], fields["bank"], fields["credit_limit"], fields["credit_limit_usd"],
+                    None if is_card else fields["original_amount"],
+                    None if is_card else fields["original_amount_usd"],
+                    fields["interest_rate"],
+                    fields["statement_day"], fields["due_day"], fields["monthly_payment"],
+                    fields["start_date"], fields["end_date"], debt_id,
+                ),
             )
+            if cursor.rowcount and is_card:
+                self._upsert_debt_card_month(conn, debt_id, month, fields)
         if cursor.rowcount == 0:
             self.send_error(404, "Deuda no encontrada")
             return
-        self.send_json(build_debts_state())
+        self.send_json(build_debts_state(month))
 
     def delete_debt(self, debt_id: int) -> None:
+        now = datetime.now().isoformat(timespec="seconds")
         with db_connection() as conn:
+            debt_row = conn.execute("SELECT * FROM debts WHERE id=?", (debt_id,)).fetchone()
+            if debt_row is None:
+                self.send_error(404, "Deuda no encontrada")
+                return
             payment_rows = conn.execute(
-                "SELECT attachment_path, transaction_id FROM debt_payments WHERE debt_id=?",
+                "SELECT * FROM debt_payments WHERE debt_id=?",
                 (debt_id,),
             ).fetchall()
             transaction_ids = [row["transaction_id"] for row in payment_rows if row["transaction_id"] is not None]
+            tx_rows_map = {}
+            if transaction_ids:
+                placeholders = ",".join("?" * len(transaction_ids))
+                for row in conn.execute(
+                    f"SELECT * FROM transactions WHERE id IN ({placeholders})", transaction_ids
+                ).fetchall():
+                    tx_rows_map[row["id"]] = row
+            for row in conn.execute("SELECT * FROM transactions WHERE debt_id=?", (debt_id,)).fetchall():
+                tx_rows_map[row["id"]] = row
+            tx_rows = list(tx_rows_map.values())
+
+            debt_trash_id = self._archive_debt(conn, debt_row, now)
+            tx_trash_ids = self._archive_transactions(
+                conn, tx_rows, now, reason="debt_cascade", source_debt_trash_id=debt_trash_id
+            )
+            if payment_rows:
+                self._archive_debt_payments(
+                    conn,
+                    payment_rows,
+                    now,
+                    reason="debt_cascade",
+                    source_debt_trash_id=debt_trash_id,
+                    tx_trash_id_by_original=tx_trash_ids,
+                )
+
             if transaction_ids:
                 placeholders = ",".join("?" * len(transaction_ids))
                 conn.execute(f"DELETE FROM transactions WHERE id IN ({placeholders})", transaction_ids)
             conn.execute("DELETE FROM transactions WHERE debt_id=?", (debt_id,))
             conn.execute("DELETE FROM imports WHERE debt_id=?", (debt_id,))
             conn.execute("DELETE FROM debt_payments WHERE debt_id=?", (debt_id,))
-            cursor = conn.execute("DELETE FROM debts WHERE id=?", (debt_id,))
-        if cursor.rowcount == 0:
-            self.send_error(404, "Deuda no encontrada")
-        else:
-            for row in payment_rows:
-                delete_debt_attachment(row["attachment_path"])
-            self.send_json({"ok": True})
+            conn.execute("DELETE FROM debt_card_months WHERE debt_id=?", (debt_id,))
+            conn.execute("DELETE FROM debts WHERE id=?", (debt_id,))
+        self.send_json({"ok": True})
 
     def create_debt_payment(self, debt_id: int, body: dict, file: dict | None = None) -> None:
         amount = optional_float(body.get("amount")) or 0
@@ -3159,32 +5605,70 @@ class App(BaseHTTPRequestHandler):
         date = normalize_date(body.get("date", datetime.now().strftime("%Y-%m-%d")))
         note = (body.get("note", "").strip())[:90]
         origin_account = body.get("originAccount") or None
+        currency = body.get("currency") or "GTQ"
+        if currency not in ("GTQ", "USD"):
+            currency = "GTQ"
         now = datetime.now().isoformat(timespec="seconds")
         with db_connection() as conn:
-            debt = conn.execute("SELECT id, name, current_balance FROM debts WHERE id=?", (debt_id,)).fetchone()
+            debt = conn.execute(
+                "SELECT id, type, name, current_balance, balance_usd FROM debts WHERE id=?", (debt_id,)
+            ).fetchone()
             if not debt:
                 self.send_error(404, "Deuda no encontrada")
                 return
+            if currency == "USD" and debt["type"] != "Tarjeta de credito":
+                # El pago en dolares solo aplica a tarjetas de credito; cualquier otra
+                # deuda solo maneja saldo en Quetzales.
+                currency = "GTQ"
+
+            exchange_rate = None
+            gtq_amount = amount
+            if currency == "USD":
+                rate_info = fetch_usd_gtq_rate()
+                if rate_info.get("ok") and rate_info.get("rate"):
+                    exchange_rate = float(rate_info["rate"])
+                    gtq_amount = round(amount * exchange_rate, 2)
+                elif origin_account:
+                    self.send_error(
+                        400,
+                        "No se pudo obtener el tipo de cambio del dia para registrar el movimiento "
+                        "vinculado. Intenta de nuevo.",
+                    )
+                    return
+
             transaction_id = None
             if origin_account:
                 tx_cursor = conn.execute(
                     """
                     INSERT INTO transactions
-                    (date, type, category, description, account, amount, source_import_id, created_at)
-                    VALUES (?, 'Transferencia', ?, ?, ?, ?, NULL, ?)
+                    (date, type, category, description, account, amount, usd_amount, source_import_id, created_at)
+                    VALUES (?, 'Transferencia', ?, ?, ?, ?, ?, NULL, ?)
                     """,
-                    (date, DEBT_PAYMENT_CATEGORY, f"Pago {debt['name']}"[:75], origin_account, amount, now),
+                    (
+                        date,
+                        DEBT_PAYMENT_CATEGORY,
+                        f"Pago {debt['name']}"[:75],
+                        origin_account,
+                        gtq_amount,
+                        amount if currency == "USD" else None,
+                        now,
+                    ),
                 )
                 transaction_id = tx_cursor.lastrowid
             cursor = conn.execute(
                 """
-                INSERT INTO debt_payments (debt_id, date, amount, note, origin_account, transaction_id, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO debt_payments
+                (debt_id, date, amount, note, origin_account, transaction_id, currency, exchange_rate, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                (debt_id, date, amount, note, origin_account, transaction_id, now),
+                (debt_id, date, amount, note, origin_account, transaction_id, currency, exchange_rate, now),
             )
-            new_balance = max(float(debt["current_balance"] or 0) - amount, 0)
-            conn.execute("UPDATE debts SET current_balance=? WHERE id=?", (new_balance, debt_id))
+            if currency == "USD":
+                new_balance = max(float(debt["balance_usd"] or 0) - amount, 0)
+                conn.execute("UPDATE debts SET balance_usd=? WHERE id=?", (new_balance, debt_id))
+            else:
+                new_balance = max(float(debt["current_balance"] or 0) - amount, 0)
+                conn.execute("UPDATE debts SET current_balance=? WHERE id=?", (new_balance, debt_id))
             if file:
                 payment_id = cursor.lastrowid
                 try:
@@ -3200,7 +5684,7 @@ class App(BaseHTTPRequestHandler):
                     """,
                     (filename, str(file_path.relative_to(DATA)), mime, payment_id),
                 )
-        self.send_json(build_debts_state(), status=201)
+        self.send_json(build_debts_state(body.get("month") or current_month()), status=201)
 
     def _ahorro_fields_from_body(self, body: dict) -> dict | None:
         ahorro_type = body.get("type") or AHORRO_TYPES[0]
@@ -3262,18 +5746,24 @@ class App(BaseHTTPRequestHandler):
         self.send_json(build_ahorros_state())
 
     def delete_ahorro(self, ahorro_id: int) -> None:
+        now = datetime.now().isoformat(timespec="seconds")
         with db_connection() as conn:
+            ahorro_row = conn.execute("SELECT * FROM ahorros WHERE id=?", (ahorro_id,)).fetchone()
+            if ahorro_row is None:
+                self.send_error(404, "Ahorro no encontrado")
+                return
             tx_rows = conn.execute(
-                "SELECT attachment_path FROM transactions WHERE ahorro_id=?", (ahorro_id,)
+                "SELECT * FROM transactions WHERE ahorro_id=?", (ahorro_id,)
             ).fetchall()
+
+            ahorro_trash_id = self._archive_ahorro(conn, ahorro_row, now)
+            self._archive_transactions(
+                conn, tx_rows, now, reason="ahorro_cascade", source_ahorro_trash_id=ahorro_trash_id
+            )
+
             conn.execute("DELETE FROM transactions WHERE ahorro_id=?", (ahorro_id,))
-            cursor = conn.execute("DELETE FROM ahorros WHERE id=?", (ahorro_id,))
-        if cursor.rowcount == 0:
-            self.send_error(404, "Ahorro no encontrado")
-        else:
-            for row in tx_rows:
-                delete_transaction_attachment(row["attachment_path"])
-            self.send_json({"ok": True})
+            conn.execute("DELETE FROM ahorros WHERE id=?", (ahorro_id,))
+        self.send_json({"ok": True, "undo": {"kind": "ahorros", "trashIds": [ahorro_trash_id]}})
 
     def create_ahorro_movement(self, ahorro_id: int, body: dict, file: dict | None = None) -> None:
         amount = optional_float(body.get("amount")) or 0
@@ -3321,7 +5811,7 @@ class App(BaseHTTPRequestHandler):
                 )
         self.send_json(build_ahorros_state(), status=201)
 
-    def update_debt_payment_attachment(self, payment_id: int, file: dict | None) -> None:
+    def update_debt_payment_attachment(self, payment_id: int, fields: dict, file: dict | None) -> None:
         if not file:
             self.send_error(400, "Debes seleccionar un archivo PDF o imagen")
             return
@@ -3349,7 +5839,7 @@ class App(BaseHTTPRequestHandler):
             )
         if existing["attachment_path"] != relative_path:
             delete_debt_attachment(existing["attachment_path"])
-        self.send_json(build_debts_state())
+        self.send_json(build_debts_state(fields.get("month") or current_month()))
 
     def serve_debt_payment_attachment(self, payment_id: int) -> None:
         with db_connection() as conn:
@@ -3380,12 +5870,25 @@ class App(BaseHTTPRequestHandler):
             ).fetchall()
         self.send_json([rowdict(row) for row in rows])
 
-    def serve_debts_export(self) -> None:
-        debts_state = build_debts_state()
+    def serve_debts_export(self, month: str) -> None:
+        debts_state = build_debts_state(month)
         payload = build_debts_xlsx(debts_state)
         filename = f'deudas-{datetime.now().strftime("%Y-%m-%d")}.xlsx'
         self.send_file_bytes(
             payload,
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            filename,
+        )
+
+    def serve_ahorro_movements_export(self, ahorro_id: int) -> None:
+        ahorro = next((a for a in build_ahorros_state()["ahorros"] if a["id"] == ahorro_id), None)
+        if ahorro is None:
+            self.send_error(404, "Ahorro no encontrado")
+            return
+        safe_name = re.sub(r"[^A-Za-z0-9_-]+", "-", ahorro["name"]).strip("-") or "ahorro"
+        filename = f'movimientos-{safe_name}-{datetime.now().strftime("%Y-%m-%d")}.xlsx'
+        self.send_file_bytes(
+            build_ahorro_movements_xlsx(ahorro),
             "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             filename,
         )
@@ -3715,11 +6218,19 @@ class App(BaseHTTPRequestHandler):
             content_type = "text/css"
         elif file_path.suffix == ".js":
             content_type = "application/javascript"
+        payload = file_path.read_bytes()
+        if file_path.name == "index.html":
+            try:
+                css = build_brand_state()["css"]
+            except Exception:
+                css = ""
+            payload = payload.replace(b"<!--BRAND_CSS-->", f'<style id="brandStyle">{css}</style>'.encode("utf-8"))
         self.send_response(200)
         self.send_header("Content-Type", f"{content_type}; charset=utf-8")
         self.send_header("Cache-Control", "no-cache, no-store, must-revalidate")
+        self.send_header("Content-Length", str(len(payload)))
         self.end_headers()
-        self.wfile.write(file_path.read_bytes())
+        self.wfile.write(payload)
 
     def read_json(self) -> dict:
         length = int(self.headers.get("Content-Length", "0"))
@@ -3774,10 +6285,14 @@ def build_monthly_control(month: str) -> dict:
             "SELECT amount FROM monthly_budgets WHERE month = ?",
             (month,),
         ).fetchone()
-        rows = conn.execute(
-            "SELECT type, account, amount, source_import_id FROM transactions WHERE substr(date, 1, 7) = ?",
+        all_rows = conn.execute(
+            "SELECT type, account, amount, source_import_id, ahorro_id, fund_id FROM transactions WHERE substr(date, 1, 7) = ?",
             (month,),
         ).fetchall()
+
+    # Los movimientos vinculados a Ahorros/Fondos se contabilizan aparte en ese modulo;
+    # incluirlos aqui tambien duplicaria el gasto contra el presupuesto mensual.
+    rows = [row for row in all_rows if row["ahorro_id"] is None and row["fund_id"] is None]
 
     budget = float(budget_row["amount"]) if budget_row else 0.0
     imported_credits = 0.0
@@ -3820,6 +6335,12 @@ def build_dashboard(month: str) -> dict:
             "SELECT amount FROM monthly_budgets WHERE month = ?",
             (month,),
         ).fetchone()
+        # Ingresos que nacieron de un pago registrado en Trabajos: cuentan en los totales,
+        # pero se administran desde esa seccion y no se listan con los movimientos del mes.
+        job_transaction_ids = {
+            row["transaction_id"]
+            for row in conn.execute("SELECT transaction_id FROM job_payments WHERE transaction_id IS NOT NULL")
+        }
     initial_balance = float(budget_row["amount"]) if budget_row else 0.0
     savings_txs = [row for row in all_txs if row["ahorro_id"] is not None]
     fund_txs = [row for row in all_txs if row["fund_id"] is not None]
@@ -3879,7 +6400,7 @@ def build_dashboard(month: str) -> dict:
         "byCategory": sorted(by_category.items(), key=lambda x: x[1], reverse=True),
         "byAccount": sorted(by_account.items(), key=lambda x: x[0]),
         "byBank": [{"bank": bank, **values} for bank, values in sorted(by_bank.items(), key=lambda x: x[0])],
-        "transactions": [rowdict(row) for row in txs],
+        "transactions": [{**rowdict(row), "from_job": row["id"] in job_transaction_ids} for row in txs],
         "savingsTransactions": [rowdict(row) for row in savings_txs],
         "fundTransactions": [rowdict(row) for row in fund_txs],
     }
@@ -3920,19 +6441,25 @@ def build_reports(month: str) -> dict:
             """
         ).fetchall()
 
+    ahorro_rows = [row for row in all_rows if row["ahorro_id"] is not None]
+
     trend = []
     for item_month in months:
         month_rows = [row for row in rows if row["date"][:7] == item_month]
         income = sum(row["amount"] for row in month_rows if row["type"] == "Ingreso")
         expenses = sum(row["amount"] for row in month_rows if row["type"] == "Gasto")
-        savings = sum(row["amount"] for row in month_rows if row["type"] == "Ahorro")
+        month_ahorro_rows = [row for row in ahorro_rows if row["date"][:7] == item_month]
+        savings = sum(
+            (-row["amount"] if row["type"] == "Gasto" else row["amount"])
+            for row in month_ahorro_rows
+        )
         trend.append(
             {
                 "month": item_month,
                 "income": round(income, 2),
                 "expenses": round(expenses, 2),
                 "savings": round(savings, 2),
-                "balance": round(income - expenses - savings, 2),
+                "balance": round(income - expenses, 2),
             }
         )
 
@@ -3990,7 +6517,9 @@ def build_reports(month: str) -> dict:
         current = float(selected.get(key, 0) or 0)
         previous_value = float(previous.get(key, 0) or 0)
         delta = current - previous_value
-        percent = delta / previous_value if previous_value else 0
+        # Con base negativa o cero el porcentaje sale invertido/enganoso (ej. una mejora de
+        # -699 a 0 daria "-100%"), asi que solo se calcula con una base positiva real.
+        percent = delta / previous_value if previous_value > 0 else None
         return {
             "current": round(current, 2),
             "previous": round(previous_value, 2),
@@ -4077,7 +6606,9 @@ def report_money(value: float | int | None) -> str:
 
 
 def report_percent(value: float | int | None) -> str:
-    return f"{float(value or 0) * 100:.1f}%"
+    if value is None:
+        return "N/A"
+    return f"{float(value) * 100:.1f}%"
 
 
 def report_month_name(month: str) -> str:
@@ -4113,6 +6644,13 @@ def xlsx_col(index: int) -> str:
 def xlsx_cell(value, row: int, col: int, style: int = 0) -> str:
     ref = f"{xlsx_col(col)}{row}"
     style_attr = f' s="{style}"' if style else ""
+    if isinstance(value, dict):
+        # Celda con formula: {"formula": "SUM(E7:E9)", "value": 123.4}; el valor queda
+        # en cache para visores que no recalculan al abrir.
+        return (
+            f'<c r="{ref}"{style_attr}><f>{xml_escape(value["formula"])}</f>'
+            f'<v>{float(value["value"]):.2f}</v></c>'
+        )
     if isinstance(value, (int, float)) and not isinstance(value, bool):
         return f'<c r="{ref}"{style_attr}><v>{float(value):.2f}</v></c>'
     text = xml_escape("" if value is None else str(value))
@@ -4284,7 +6822,7 @@ def report_rows(report: dict) -> dict[str, list[dict]]:
 def build_xlsx_workbook(sheets: dict[str, list[dict]], widths: dict[str, list[int]]) -> bytes:
     styles = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
-  <numFmts count="1"><numFmt numFmtId="164" formatCode="Q #,##0.00"/></numFmts>
+  <numFmts count="2"><numFmt numFmtId="164" formatCode="Q #,##0.00"/><numFmt numFmtId="165" formatCode="$ #,##0.00"/></numFmts>
   <fonts count="4">
     <font><sz val="11"/><color rgb="FF111827"/><name val="Calibri"/></font>
     <font><b/><sz val="16"/><color rgb="FFFFFFFF"/><name val="Calibri"/></font>
@@ -4303,13 +6841,16 @@ def build_xlsx_workbook(sheets: dict[str, list[dict]], widths: dict[str, list[in
     <border><left style="thin"><color rgb="FFD7E0ED"/></left><right style="thin"><color rgb="FFD7E0ED"/></right><top style="thin"><color rgb="FFD7E0ED"/></top><bottom style="thin"><color rgb="FFD7E0ED"/></bottom><diagonal/></border>
   </borders>
   <cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
-  <cellXfs count="6">
+  <cellXfs count="9">
     <xf numFmtId="0" fontId="0" fillId="0" borderId="1" xfId="0"/>
     <xf numFmtId="0" fontId="1" fillId="2" borderId="1" xfId="0" applyFill="1" applyFont="1"/>
     <xf numFmtId="0" fontId="2" fillId="2" borderId="1" xfId="0" applyFill="1" applyFont="1"/>
     <xf numFmtId="164" fontId="3" fillId="0" borderId="1" xfId="0" applyNumberFormat="1"/>
     <xf numFmtId="164" fontId="3" fillId="3" borderId="1" xfId="0" applyNumberFormat="1" applyFill="1"/>
     <xf numFmtId="164" fontId="3" fillId="4" borderId="1" xfId="0" applyNumberFormat="1" applyFill="1"/>
+    <xf numFmtId="165" fontId="3" fillId="0" borderId="1" xfId="0" applyNumberFormat="1"/>
+    <xf numFmtId="165" fontId="3" fillId="3" borderId="1" xfId="0" applyNumberFormat="1" applyFill="1"/>
+    <xf numFmtId="165" fontId="3" fillId="4" borderId="1" xfId="0" applyNumberFormat="1" applyFill="1"/>
   </cellXfs>
   <cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>
 </styleSheet>"""
@@ -4427,8 +6968,133 @@ def build_wedding_xlsx(wedding: dict) -> bytes:
                 "styles": [0, 0, 0, 0, 3, 4, 5, 0],
             }
         )
+    expenses = wedding["expenses"]
+    if expenses:
+        # Los gastos ocupan desde la fila siguiente al encabezado hasta la ultima agregada.
+        last_row = len(rows)
+        first_row = last_row - len(expenses) + 1
+
+        def column_total(letter: str, key: str) -> dict:
+            # SUBTOTAL(109) respeta filtros aplicados en Excel; sin filtros equivale a SUM.
+            return {
+                "formula": f"SUBTOTAL(109,{letter}{first_row}:{letter}{last_row})",
+                "value": sum(expense[key] for expense in expenses),
+            }
+
+        total_values = [
+            "Totales", "", "", "",
+            column_total("E", "amount"),
+            column_total("F", "paid_amount"),
+            column_total("G", "pending_amount"),
+            "",
+        ]
+    else:
+        total_values = ["Totales", "", "", "", 0, 0, 0, ""]
+    rows.append({"values": total_values, "styles": [2, 2, 2, 2, 3, 4, 5, 2]})
     widths = {"Gastos de boda": [14, 34, 16, 26, 14, 14, 14, 14]}
     return build_xlsx_workbook({"Gastos de boda": rows}, widths)
+
+
+def build_jobs_xlsx(state: dict) -> bytes:
+    today = datetime.now().strftime("%d/%m/%Y")
+    year = state["year"]
+    jobs = state["jobs"]
+    payments = state["payments"]
+    short_months = ["Ene", "Feb", "Mar", "Abr", "May", "Jun", "Jul", "Ago", "Sep", "Oct", "Nov", "Dic"]
+
+    # --- Hoja 1: todos los pagos recibidos (estilos 7 = dolares, 4 = quetzales) ---
+    ledger = [
+        {"values": ["Pagos recibidos por trabajo", today], "style": 1, "height": 24},
+        {"values": []},
+        {
+            "values": [
+                "Fecha", "Empresa", "Concepto", "Monto", "Moneda", "Tipo de cambio", "Equivalente Q", "Cuenta",
+                "Depositado en ahorro", "Nota",
+            ],
+            "style": 2,
+        },
+    ]
+    for payment in payments:
+        usd = payment["currency"] == "USD"
+        ledger.append(
+            {
+                "values": [
+                    payment["date"], payment["jobName"], payment["concept"], payment["amount"], payment["currency"],
+                    f'{payment["exchangeRate"]:.4f}' if payment["exchangeRate"] else "-",
+                    payment["gtqAmount"], payment["account"] or "-", payment["ahorroName"] or "-",
+                    payment["note"] or "",
+                ],
+                "styles": [0, 0, 0, 7 if usd else 4, 0, 0, 4, 0, 0, 0],
+            }
+        )
+    if payments:
+        # SUBTOTAL respeta los filtros que apliques en Excel (por empresa, concepto, fecha...).
+        ledger.append(
+            {
+                "values": [
+                    "Total en Q", "", "", "", "", "",
+                    {
+                        "formula": f"SUBTOTAL(109,G4:G{3 + len(payments)})",
+                        "value": sum(p["gtqAmount"] for p in payments),
+                    },
+                    "", "", "",
+                ],
+                "styles": [2, 2, 2, 2, 2, 2, 4, 2, 2, 2],
+            }
+        )
+
+    def matrix(title: str, headers: list[str], key: str, columns: list[str]) -> list[dict]:
+        rows = [
+            {"values": [title, f"Ano {year}"], "style": 1, "height": 24},
+            {"values": []},
+            {"values": ["Empresa", *headers, "Total"], "style": 2},
+        ]
+        for job in jobs:
+            values = [job[key][column] for column in columns]
+            row_number = len(rows) + 1
+            rows.append(
+                {
+                    "values": [
+                        job["name"], *values,
+                        {
+                            "formula": f"SUM({xlsx_col(2)}{row_number}:{xlsx_col(1 + len(columns))}{row_number})",
+                            "value": sum(values),
+                        },
+                    ],
+                    "styles": [0] + [4] * len(columns) + [3],
+                }
+            )
+        if jobs:
+            first_data, last_data = 4, 3 + len(jobs)
+            totals = []
+            for idx, column in enumerate(columns):
+                letter = xlsx_col(2 + idx)
+                totals.append(
+                    {
+                        "formula": f"SUM({letter}{first_data}:{letter}{last_data})",
+                        "value": sum(job[key][column] for job in jobs),
+                    }
+                )
+            total_letter = xlsx_col(2 + len(columns))
+            grand = {
+                "formula": f"SUM({total_letter}{first_data}:{total_letter}{last_data})",
+                "value": sum(job[key][column] for job in jobs for column in columns),
+            }
+        else:
+            totals, grand = [0] * len(columns), 0
+        rows.append({"values": ["Totales", *totals, grand], "styles": [2] + [4] * len(columns) + [3]})
+        return rows
+
+    by_month = matrix("Pagos por empresa por mes (Q)", short_months, "byMonth", state["months"])
+    by_concept = matrix("Pagos por empresa por concepto (Q)", state["concepts"], "byConcept", state["concepts"])
+    widths = {
+        "Pagos recibidos": [12, 28, 16, 14, 10, 14, 16, 28, 24, 30],
+        "Por mes": [28] + [12] * 12 + [16],
+        "Por concepto": [28] + [16] * len(state["concepts"]) + [16],
+    }
+    return build_xlsx_workbook(
+        {"Pagos recibidos": ledger, "Por mes": by_month, "Por concepto": by_concept}, widths
+    )
 
 
 def build_transactions_xlsx(dashboard: dict, month: str) -> bytes:
@@ -4504,7 +7170,7 @@ def build_house_xlsx(house: dict, month: str) -> bytes:
         {"values": ["Total pagado", "Cantidad de pagos"], "style": 2},
         {"values": [house["total"], house["count"]], "styles": [4, 0]},
         {"values": []},
-        {"values": ["Fecha", "Concepto", "Monto", "Documento"], "style": 2},
+        {"values": ["Fecha", "Concepto", "Monto", "Cuenta", "Documento"], "style": 2},
     ]
     for payment in house["payments"]:
         rows.append(
@@ -4513,12 +7179,13 @@ def build_house_xlsx(house: dict, month: str) -> bytes:
                     payment["paymentDate"],
                     payment["description"],
                     payment["amount"],
+                    payment.get("account") or "",
                     "Si" if payment["has_attachment"] else "No",
                 ],
-                "styles": [0, 0, 3, 0],
+                "styles": [0, 0, 3, 0, 0],
             }
         )
-    widths = {"Pagos casa": [14, 34, 14, 14]}
+    widths = {"Pagos casa": [14, 34, 14, 26, 14]}
     return build_xlsx_workbook({"Pagos casa": rows}, widths)
 
 
@@ -4583,6 +7250,81 @@ def build_ahorros_xlsx(ahorros_state: dict) -> bytes:
         )
     widths = {"Ahorros": [24, 12, 16, 26, 16, 16]}
     return build_xlsx_workbook({"Ahorros": rows}, widths)
+
+
+def ahorro_movement_delta(ahorro_type: str, tx_type: str, amount: float) -> float:
+    # Mismo criterio que el SUM(CASE ...) de build_ahorros_state, para que el saldo
+    # corrido del Excel termine exactamente en el saldo actual de la cuenta.
+    if ahorro_type == "Fondo":
+        return amount if tx_type == "Transferencia" else 0.0
+    if tx_type in ("Ahorro", "Venta USD"):
+        return amount
+    if tx_type == "Gasto":
+        return -amount
+    return 0.0
+
+
+def build_ahorro_movements_xlsx(ahorro: dict) -> bytes:
+    today = datetime.now().strftime("%d/%m/%Y")
+    initial = round(float(ahorro["initial_balance"]), 2)
+    # Cronologico (el estado los trae del mas nuevo al mas viejo) para poder llevar saldo corrido.
+    movements = sorted(ahorro["movements"], key=lambda tx: (tx["date"], tx["id"]))
+
+    body = []
+    balance = initial
+    total_in = 0.0
+    total_out = 0.0
+    if initial:
+        body.append(
+            {
+                "values": ["", "Saldo inicial", "", "Saldo inicial de la cuenta", "", "", balance],
+                "styles": [0, 0, 0, 0, 4, 5, 3],
+            }
+        )
+    for tx in movements:
+        delta = ahorro_movement_delta(ahorro["type"], tx["type"], float(tx["amount"]))
+        balance = round(balance + delta, 2)
+        entry = delta if delta > 0 else ""
+        exit_ = -delta if delta < 0 else ""
+        total_in += delta if delta > 0 else 0.0
+        total_out += -delta if delta < 0 else 0.0
+        label = "Entrada" if delta > 0 else "Salida" if delta < 0 else "Sin efecto en saldo"
+        body.append(
+            {
+                "values": [tx["date"], label, tx["category"], tx["description"], entry, exit_, balance],
+                "styles": [0, 0, 0, 0, 4, 5, 3],
+            }
+        )
+
+    header_rows = 6  # titulo, vacia, encabezado resumen, resumen, vacia, encabezado tabla
+    first_row = header_rows + 1
+    last_row = header_rows + len(body)
+    if body:
+        entries_total = {"formula": f"SUBTOTAL(109,E{first_row}:E{last_row})", "value": total_in}
+        exits_total = {"formula": f"SUBTOTAL(109,F{first_row}:F{last_row})", "value": total_out}
+    else:
+        entries_total, exits_total = 0, 0
+
+    rows = [
+        {"values": [f'{ahorro["name"]} - movimientos', today], "style": 1, "height": 24},
+        {"values": []},
+        {"values": ["Cuenta", "Tipo", "Saldo inicial", "Entradas", "Salidas", "Saldo actual"], "style": 2},
+        {
+            "values": [
+                ahorro["account"], ahorro["type"], initial, round(total_in, 2), round(total_out, 2), balance,
+            ],
+            "styles": [0, 0, 3, 4, 5, 3],
+        },
+        {"values": []},
+        {"values": ["Fecha", "Movimiento", "Categoria", "Descripcion", "Entrada", "Salida", "Saldo"], "style": 2},
+        *body,
+        {
+            "values": ["Totales", "", "", "", entries_total, exits_total, balance],
+            "styles": [2, 2, 2, 2, 4, 5, 3],
+        },
+    ]
+    widths = {"Movimientos": [14, 20, 22, 44, 16, 16, 16]}
+    return build_xlsx_workbook({"Movimientos": rows}, widths)
 
 
 def pdf_escape_text(value) -> str:
@@ -4773,9 +7515,23 @@ def build_report_pdf(report: dict) -> bytes:
     return output.getvalue()
 
 
+class SingleInstanceHTTPServer(ThreadingHTTPServer):
+    # En Windows, SO_REUSEADDR (que http.server activa por defecto) es mas permisivo
+    # que en Linux y puede dejar que un segundo proceso se enlace al mismo puerto sin
+    # error, aunque ya haya uno corriendo — asi terminamos con varios procesos zombie
+    # sirviendo codigo viejo en silencio. SO_EXCLUSIVEADDRUSE es el equivalente correcto
+    # en Windows para que un segundo intento de arranque falle de verdad y no se quede pegado.
+    allow_reuse_address = False
+
+    def server_bind(self) -> None:
+        if os.name == "nt" and hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
+
+
 if __name__ == "__main__":
     init_db()
-    server = ThreadingHTTPServer((APP_HOST, APP_PORT), App)
+    server = SingleInstanceHTTPServer((APP_HOST, APP_PORT), App)
     display_host = "127.0.0.1" if APP_HOST in {"0.0.0.0", "::"} else APP_HOST
     print(f"Finanzas Local en http://{display_host}:{APP_PORT}")
     if AUTH_ENABLED and AUTH_PASSWORD == "cambiar-esta-clave" and not AUTH_PASSWORD_HASH:

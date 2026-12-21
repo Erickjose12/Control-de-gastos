@@ -74,6 +74,9 @@ def main() -> None:
         backup_folder(server.WEDDING_FILES, staging_dir)
         backup_folder(server.HOUSE_FILES, staging_dir)
         backup_folder(server.TRANSACTION_FILES, staging_dir)
+        backup_folder(server.DEBT_FILES, staging_dir)
+        backup_folder(server.JOB_FILES, staging_dir)
+        backup_folder(server.PROFILE_FILES, staging_dir)
 
         zip_path = BACKUP_DIR / f"finanzas-backup-{timestamp}.zip"
         with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as archive:

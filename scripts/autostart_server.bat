@@ -9,4 +9,5 @@ if not exist ".venv\Scripts\python.exe" (
   exit /b 1
 )
 
+set FINANZAS_PASSWORD=test123
 ".venv\Scripts\python.exe" server.py

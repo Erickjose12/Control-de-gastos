@@ -1,5 +1,6 @@
 import json
 import tempfile
+from datetime import datetime
 from pathlib import Path
 import sys
 
@@ -17,6 +18,9 @@ def main() -> None:
         server.WEDDING_FILES = data / "wedding_files"
         server.HOUSE_FILES = data / "house_files"
         server.TRANSACTION_FILES = data / "transaction_files"
+        server.DEBT_FILES = data / "debt_files"
+        server.JOB_FILES = data / "job_files"
+        server.PROFILE_FILES = data / "profile_files"
         server.init_db()
         with server.db_connection() as conn:
             server.seed_examples(conn)
@@ -34,6 +38,91 @@ def main() -> None:
         savings_txs = dashboard["savingsTransactions"]
         assert len(savings_txs) == 2, len(savings_txs)
         assert sum(tx["amount"] for tx in savings_txs) == 2500.0
+
+        # Trabajos: un pago recibido queda en el registro por empresa y suma como ingreso real.
+        class Handler(server.App):
+            def __init__(self):
+                self.out = None
+
+            def send_json(self, data, status=200):
+                self.out = (status, data)
+
+            def send_error(self, code, message=None, *args):
+                self.out = (code, message)
+
+        def call(method, *args):
+            handler = Handler()
+            method(handler, *args)
+            return handler.out
+
+        status, jobs_state = call(server.App.create_job, {"name": "Forza", "month": "2026-06"})
+        assert status == 201, (status, jobs_state)
+        job_id = jobs_state["jobs"][0]["id"]
+        status, jobs_state = call(
+            server.App.create_job_payment,
+            job_id,
+            {"amount": "400.50", "date": "2026-06-10", "concept": "Bono 14", "month": "2026-06"},
+        )
+        assert status == 201, (status, jobs_state)
+        job = jobs_state["jobs"][0]
+        assert (job["yearTotal"], job["byConcept"]["Bono 14"], job["paymentsCount"]) == (400.5, 400.5, 1), job
+        assert jobs_state["bonusYear"] == 400.5
+        job_dashboard = server.build_dashboard("2026-06")
+        assert job_dashboard["income"] == 7400.5, "el pago debe sumar como ingreso"
+        job_flags = [tx["from_job"] for tx in job_dashboard["transactions"] if tx["description"] == "Bono 14 Forza"]
+        assert job_flags == [True], "el movimiento del pago debe marcarse como originado en Trabajos"
+        assert not any(tx["from_job"] for tx in job_dashboard["transactions"] if tx["description"] != "Bono 14 Forza")
+        assert len(server.build_jobs_xlsx(jobs_state)) > 0
+
+        # Depositar un pago en un ahorro: el saldo sube y bajar el pago lo devuelve.
+        def savings_balance(ahorro_id):
+            return next(a for a in server.build_ahorros_state()["ahorros"] if a["id"] == ahorro_id)["current_balance"]
+
+        ahorro_id = jobs_state["defaultAhorroId"]
+        assert ahorro_id is not None, "debe ofrecerse el ahorro de Banrural"
+        before = savings_balance(ahorro_id)
+        status, jobs_state = call(
+            server.App.create_job_payment,
+            job_id,
+            {"amount": "100", "date": "2026-06-11", "ahorroId": str(ahorro_id), "month": "2026-06"},
+        )
+        assert status == 201, (status, jobs_state)
+        deposit = next(p for p in jobs_state["payments"] if p["date"] == "2026-06-11")
+        assert deposit["ahorroId"] == ahorro_id and savings_balance(ahorro_id) == before + 100
+        status, jobs_state = call(server.App.delete_job_payment, deposit["id"], "2026-06")
+        assert status == 200 and savings_balance(ahorro_id) == before
+
+        # Perfil: sin personalizar usa el usuario de la configuracion y los colores de siempre;
+        # la contraseña que se cambia desde la app se guarda con hash y sal, nunca en claro.
+        profile = server.build_profile_state()
+        assert profile["username"] == server.AUTH_USER and profile["brand"]["css"] == "", profile
+        stored = server.hash_password("Abc12345")
+        assert stored != "Abc12345" and server.verify_password_hash("Abc12345", stored)
+        assert not server.verify_password_hash("Abc12346", stored)
+
+        # Proximos pagos: tarjeta saldada no aparece, tarjeta con saldo si (con monto), vencida es negativa,
+        # la cuota de un prestamo ya abonada se omite y la ventana recorta lo lejano.
+        today = datetime(2026, 12, 16)
+        with server.db_connection() as conn:
+            def add_debt(**fields):
+                cols = ",".join(fields)
+                marks = ",".join("?" * len(fields))
+                return conn.execute(f"INSERT INTO debts ({cols}) VALUES ({marks})", tuple(fields.values())).lastrowid
+
+            paid_card = add_debt(type="Tarjeta de credito", name="Saldada", bank="GYT", due_day=20)
+            open_card = add_debt(type="Tarjeta de credito", name="Con saldo", bank="BAC", due_day=18)
+            late_card = add_debt(type="Tarjeta de credito", name="Vencida", bank="BAC", due_day=10)
+            paid_loan = add_debt(type="Prestamo", name="Cuota pagada", bank="GYT", due_day=22, monthly_payment=800, original_amount=9000)
+            for debt_id, amount in ((paid_card, 1000), (open_card, 2500), (late_card, 900)):
+                conn.execute("INSERT INTO debt_card_months (debt_id, month, original_amount) VALUES (?, '2026-12', ?)", (debt_id, amount))
+            conn.execute("INSERT INTO debt_payments (debt_id, date, amount, currency) VALUES (?, '2026-12-05', 1000, 'GTQ')", (paid_card,))
+            conn.execute("INSERT INTO debt_payments (debt_id, date, amount, currency) VALUES (?, '2026-12-06', 500, 'GTQ')", (open_card,))
+            conn.execute("INSERT INTO debt_payments (debt_id, date, amount, currency) VALUES (?, '2026-12-03', 800, 'GTQ')", (paid_loan,))
+        due = {item["title"]: item for item in server.build_due_soon_state(15, today)["items"]}
+        assert "Saldada" not in due and "Cuota pagada" not in due, sorted(due)
+        assert due["Con saldo"]["amount"] == 2000 and due["Con saldo"]["days"] == 2, due["Con saldo"]
+        assert due["Vencida"]["overdue"] and due["Vencida"]["days"] == -6, due["Vencida"]
+        assert all(item["days"] <= 7 for item in server.build_due_soon_state(7, today)["items"] if not item["overdue"])
 
         print(json.dumps({"ok": True, "dashboard": dashboard["month"]}))
 
