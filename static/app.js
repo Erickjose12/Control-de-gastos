@@ -2024,6 +2024,7 @@ function setActiveView(viewId) {
     reportsView: ["Reportes", "Analiza tendencias, categorias y comportamiento mensual."],
     profileView: ["Mi perfil", "Tu foto, tus datos, el logo y color del sistema, y tu acceso."],
   };
+  if (viewId === "profileView") loadBackups();
   const [title, subtitle] = titles[viewId] || titles.summaryView;
   $("viewTitle").textContent = title;
   $("viewSubtitle").textContent = subtitle;
@@ -4674,6 +4675,116 @@ $("profilePasswordForm").addEventListener("submit", async (event) => {
   } catch (error) {
     showFieldErrors(form, error.errors);
     setProfileStatus(status, Object.keys(error.errors || {}).length ? "" : readableError(error), "error");
+  }
+});
+
+// --- Respaldo y restauración ---
+const formatBytes = (bytes) => (bytes >= 1048576 ? `${(bytes / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`);
+const formatBackupDate = (iso) =>
+  new Intl.DateTimeFormat("es-GT", { dateStyle: "medium", timeStyle: "short" }).format(new Date(iso));
+
+async function loadBackups() {
+  try {
+    state.backups = await api("/api/backup/status");
+    renderBackups();
+  } catch (error) {
+    // Si falla (por ejemplo sin sesion) la seccion queda como esta.
+  }
+}
+
+function renderBackups() {
+  const data = state.backups;
+  if (!data) return;
+  $("backupSummary").textContent =
+    (data.auto ? `Se crea una copia automática cada ${data.autoEveryHours} horas. ` : "") +
+    `Se conservan las últimas ${data.keep}.`;
+  $("backupList").innerHTML = data.backups.length
+    ? data.backups
+        .map(
+          (backup) => `
+        <div class="backup-row">
+          <div class="backup-row-info">
+            <strong>${escapeHtml(formatBackupDate(backup.createdAt))}</strong>
+            <small>${formatBytes(backup.size)}${backup.kind === "antes-de-restaurar" ? " · antes de restaurar" : ""}</small>
+          </div>
+          <div class="backup-row-actions">
+            <a class="ghost button-link" href="/api/backup/file?name=${encodeURIComponent(backup.name)}" download>Descargar</a>
+            <button class="ghost danger-soft" type="button" data-backup-delete="${escapeHtml(backup.name)}">Eliminar</button>
+          </div>
+        </div>`,
+        )
+        .join("")
+    : `<p class="backup-hint">Todavía no hay copias guardadas en el servidor.</p>`;
+}
+
+$("backupExportBtn").addEventListener("click", () => {
+  window.location.href = "/api/backup/export";
+  toast("Descargando el respaldo completo…", { type: "info" });
+});
+
+$("backupCreateBtn").addEventListener("click", async () => {
+  const button = $("backupCreateBtn");
+  const status = $("backupStatus");
+  button.disabled = true;
+  setProfileStatus(status, "Guardando copia...");
+  try {
+    state.backups = await api("/api/backup/create", { method: "POST" });
+    renderBackups();
+    setProfileStatus(status, "");
+    toast("Copia guardada en el servidor.");
+  } catch (error) {
+    setProfileStatus(status, readableError(error), "error");
+  } finally {
+    button.disabled = false;
+  }
+});
+
+$("backupList").addEventListener("click", async (event) => {
+  const button = event.target.closest("[data-backup-delete]");
+  if (!button || !window.confirm("¿Eliminar esta copia guardada en el servidor? No se puede deshacer.")) return;
+  try {
+    state.backups = await api(`/api/backup/file?name=${encodeURIComponent(button.dataset.backupDelete)}`, { method: "DELETE" });
+    renderBackups();
+    toast("Copia eliminada.", { type: "info" });
+  } catch (error) {
+    toast(readableError(error), { type: "error" });
+  }
+});
+
+function syncRestoreButton() {
+  $("backupRestoreBtn").disabled = !($("backupRestoreFile").files?.length && $("backupRestoreConfirm").checked);
+}
+$("backupRestoreFile").addEventListener("change", syncRestoreButton);
+$("backupRestoreConfirm").addEventListener("change", syncRestoreButton);
+
+$("backupRestoreForm").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const file = $("backupRestoreFile").files?.[0];
+  const status = $("backupRestoreStatus");
+  if (!file || !$("backupRestoreConfirm").checked) return;
+  const maxMb = state.backups?.maxRestoreMb || 100;
+  if (file.size > maxMb * 1048576) {
+    setProfileStatus(status, `El archivo pesa más de ${maxMb} MB, que es el máximo permitido.`, "error");
+    return;
+  }
+  const keepProfile = $("backupKeepProfile").checked;
+  $("backupRestoreBtn").disabled = true;
+  setProfileStatus(status, "Restaurando... no cierres esta página.");
+  try {
+    const result = await profileRequest(`/api/backup/restore?keepProfile=${keepProfile ? 1 : 0}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/zip", "X-Restore-Confirm": "RESTAURAR" },
+      body: file,
+    });
+    $("backupRestoreForm").reset();
+    syncRestoreButton();
+    setProfileStatus(status, "");
+    const movimientos = result.tables?.transactions ?? 0;
+    toast(`Respaldo restaurado: ${movimientos} movimientos y ${result.attachments} archivos adjuntos.`);
+    await Promise.all([refreshAll(), loadBackups(), loadProfile()]);
+  } catch (error) {
+    setProfileStatus(status, readableError(error), "error");
+    syncRestoreButton();
   }
 });
 

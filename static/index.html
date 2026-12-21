@@ -1290,6 +1290,45 @@
                 </form>
               </div>
             </article>
+
+            <article class="panel profile-section" id="backupSection">
+              <div class="profile-section-info">
+                <h2>Respaldo y restauración</h2>
+                <p>Descarga una copia completa de tus datos (movimientos, deudas, ahorros, boda, casa, trabajos y todos tus comprobantes) o restaura una anterior.</p>
+              </div>
+              <div class="profile-section-body">
+                <div class="backup-actions">
+                  <button id="backupExportBtn" class="primary" type="button">Descargar respaldo completo</button>
+                  <button id="backupCreateBtn" class="ghost" type="button">Guardar copia en el servidor</button>
+                  <p class="profile-status" id="backupStatus" role="status"></p>
+                </div>
+                <div class="backup-block">
+                  <h3>Copias guardadas en el servidor</h3>
+                  <p id="backupSummary" class="backup-hint"></p>
+                  <div id="backupList" class="backup-list"></div>
+                </div>
+                <form id="backupRestoreForm" class="backup-block backup-restore" novalidate>
+                  <h3>Restaurar un respaldo</h3>
+                  <p class="backup-hint">Reemplaza todos los datos financieros actuales por los del archivo. Antes se guarda una copia de seguridad de lo que hay ahora, por si necesitas volver atrás.</p>
+                  <label>
+                    Archivo de respaldo (.zip)
+                    <input id="backupRestoreFile" type="file" accept=".zip,application/zip" />
+                  </label>
+                  <label class="check-row">
+                    <input id="backupKeepProfile" type="checkbox" checked />
+                    Conservar mi perfil, foto, logo y acceso actuales
+                  </label>
+                  <label class="check-row">
+                    <input id="backupRestoreConfirm" type="checkbox" />
+                    Entiendo que se reemplazarán los datos financieros actuales
+                  </label>
+                  <div class="profile-actions">
+                    <p class="profile-status" id="backupRestoreStatus" role="status"></p>
+                    <button id="backupRestoreBtn" class="danger" type="submit" disabled>Restaurar respaldo</button>
+                  </div>
+                </form>
+              </div>
+            </article>
           </div>
         </section>
 

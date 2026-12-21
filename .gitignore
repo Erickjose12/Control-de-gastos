@@ -21,6 +21,7 @@ data/*.sqlite3
 
 # Backups (contienen datos financieros reales)
 backups/
+backups_demo/
 
 # Bank exports and sensitive files
 *.pdf

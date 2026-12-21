@@ -212,6 +212,22 @@ https://ejestrada26.pythonanywhere.com
 
 Importante: no subas `data/finanzas.db` ni PDFs reales a GitHub. Para pruebas publicas usa datos demo o datos falsos.
 
+### 6. Llevar tus datos de la PC al servidor (y respaldos)
+
+En la app, entra a **Perfil > Respaldo y restauracion**:
+
+- **Descargar respaldo completo** baja un `.zip` con la base de datos y todos los comprobantes.
+- **Restaurar un respaldo** sube ese `.zip` (maximo 100 MB) y reemplaza los datos financieros actuales. Antes guarda una copia de seguridad de lo que habia y, si algo falla a mitad del proceso, deja todo como estaba. Por defecto conserva el perfil, la foto, el logo y el acceso del equipo donde restauras.
+- La app crea sola una copia cada 24 horas (los primeros minutos tras la primera visita del dia) y conserva las ultimas 30 en `backups/`. Se ajusta con `FINANZAS_BACKUP_KEEP`, `FINANZAS_BACKUP_DIR` y `FINANZAS_AUTO_BACKUP=0` para apagarlo.
+
+Para llevar tus datos reales a PythonAnywhere: descarga el respaldo en tu PC, abre la app del servidor, y restauralo desde ahi. No hace falta tocar archivos a mano.
+
+Opcional: en la pestana **Tasks** de PythonAnywhere programa una vez al dia:
+
+```bash
+FINANZAS_DATA_DIR=/home/ejestrada26/finanzas_data python3 /home/ejestrada26/Control-de-gastos/scripts/backup.py
+```
+
 ## Uso Manual
 
 ```bash

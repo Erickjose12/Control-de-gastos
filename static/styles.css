@@ -4292,3 +4292,99 @@ td.empty-cell {
   justify-content: center;
   margin-top: 6px;
 }
+
+/* ---------------------------------------------------------------------------
+   Respaldo y restauración (Perfil)
+   --------------------------------------------------------------------------- */
+.backup-actions {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.backup-block {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+  padding: 14px 16px;
+}
+
+.backup-block label,
+.backup-block input[type="file"] {
+  max-width: 100%;
+  min-width: 0;
+}
+
+.backup-block input[type="file"] {
+  width: 100%;
+}
+
+.backup-block h3 {
+  font-size: 15px;
+  margin: 0;
+}
+
+.backup-hint {
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.5;
+  margin: 0;
+}
+
+.backup-list {
+  display: grid;
+  gap: 8px;
+}
+
+.backup-row {
+  align-items: center;
+  background: var(--field);
+  border-radius: 10px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  justify-content: space-between;
+  padding: 10px 12px;
+}
+
+.backup-row-info {
+  display: grid;
+  gap: 2px;
+}
+
+.backup-row-info small {
+  color: var(--muted);
+}
+
+.backup-row-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.button-link {
+  align-items: center;
+  display: inline-flex;
+  text-decoration: none;
+}
+
+.backup-restore {
+  border-color: color-mix(in srgb, var(--red) 40%, var(--line));
+}
+
+.check-row {
+  align-items: center;
+  cursor: pointer;
+  display: flex;
+  flex-direction: row;
+  font-weight: 600;
+  gap: 10px;
+}
+
+.check-row input {
+  flex-shrink: 0;
+  height: 18px;
+  width: 18px;
+}

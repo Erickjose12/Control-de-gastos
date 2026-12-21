@@ -21,6 +21,7 @@ def main() -> None:
         server.DEBT_FILES = data / "debt_files"
         server.JOB_FILES = data / "job_files"
         server.PROFILE_FILES = data / "profile_files"
+        server.BACKUP_DIR = data / "respaldos"
         server.init_db()
         with server.db_connection() as conn:
             server.seed_examples(conn)
@@ -123,6 +124,32 @@ def main() -> None:
         assert due["Con saldo"]["amount"] == 2000 and due["Con saldo"]["days"] == 2, due["Con saldo"]
         assert due["Vencida"]["overdue"] and due["Vencida"]["days"] == -6, due["Vencida"]
         assert all(item["days"] <= 7 for item in server.build_due_soon_state(7, today)["items"] if not item["overdue"])
+
+        # Una instalacion nueva no inventa cuentas de ahorro ni saldos: eso solo existe en modo demo.
+        with server.db_connection() as conn:
+            assert conn.execute("SELECT COUNT(*) FROM ahorros WHERE type='Fondo'").fetchone()[0] == 0
+
+        # Rutas de adjuntos portables: las guardadas con "\\" (Windows) se migran a "/" y resuelven en cualquier SO.
+        server.TRANSACTION_FILES.mkdir(parents=True, exist_ok=True)
+        (server.TRANSACTION_FILES / "recibo.txt").write_text("comprobante", encoding="utf-8")
+        with server.db_connection() as conn:
+            tx_id = conn.execute("SELECT id FROM transactions LIMIT 1").fetchone()["id"]
+            conn.execute("UPDATE transactions SET attachment_path=? WHERE id=?", ("transaction_files\\recibo.txt", tx_id))
+            server.migrate_attachment_paths(conn)
+            stored = conn.execute("SELECT attachment_path FROM transactions WHERE id=?", (tx_id,)).fetchone()[0]
+        assert stored == "transaction_files/recibo.txt", stored
+        assert server.attachment_file(stored).read_text(encoding="utf-8") == "comprobante"
+
+        # Respaldo y restauracion: borrar datos, restaurar el zip y comprobar que vuelven (adjuntos incluidos).
+        counts_before = server.table_counts(server.DB)
+        backup = server.create_backup_file()
+        with server.db_connection() as conn:
+            conn.execute("DELETE FROM transactions")
+        (server.TRANSACTION_FILES / "recibo.txt").unlink()
+        result = server.restore_from_zip(server.BACKUP_DIR / backup["name"])
+        assert server.table_counts(server.DB) == counts_before, (server.table_counts(server.DB), counts_before)
+        assert (server.TRANSACTION_FILES / "recibo.txt").read_text(encoding="utf-8") == "comprobante"
+        assert result["safetyBackup"].endswith("antes-de-restaurar.zip"), result
 
         print(json.dumps({"ok": True, "dashboard": dashboard["month"]}))
 

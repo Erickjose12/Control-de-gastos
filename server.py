@@ -12,8 +12,10 @@ import mimetypes
 import os
 import re
 import secrets
+import shutil
 import sqlite3
 import tempfile
+import threading
 import time
 import zipfile
 from http import cookies
@@ -96,8 +98,12 @@ def read_session_token(token: str | None) -> tuple[str, int] | None:
 SAVINGS_ACCOUNT = "Banrural - Cuenta ahorro"
 FUND_ACCOUNT = "GYT - Cuenta ahorro sueldo"
 FUND_CATEGORY = "Fondo mensual"
-FUND_MONTHLY_AMOUNT = 500
-FUND_INITIAL_BALANCE = 6129.74
+# Valores con los que se crea el "Fondo mensual" cuando hace falta (ver migrate_savings_and_funds).
+# Se configuran por entorno; sin configurar nacen en cero. Solo el modo demo usa montos de ejemplo.
+FUND_MONTHLY_AMOUNT = float(os.environ.get("FINANZAS_FUND_MONTHLY_AMOUNT", "0") or 0)
+FUND_INITIAL_BALANCE = float(os.environ.get("FINANZAS_FUND_INITIAL_BALANCE", "0") or 0)
+DEMO_FUND_MONTHLY_AMOUNT = 500
+DEMO_FUND_INITIAL_BALANCE = 6129.74
 
 ACCOUNTS = [
     "GYT - Cuenta ahorro sueldo",
@@ -606,6 +612,7 @@ def init_db() -> None:
         migrate_recurring_accounts(conn)
         migrate_savings_and_funds(conn)
         migrate_fondos_into_ahorros(conn)
+        migrate_attachment_paths(conn)
         if DEMO_MODE:
             seed_recurring_expenses(conn)
             seed_demo_data(conn)
@@ -712,45 +719,69 @@ def migrate_recurring_accounts(conn: sqlite3.Connection) -> None:
     conn.execute("UPDATE recurring_expenses SET account='Efectivo' WHERE account='Otro'")
 
 
+def migrate_attachment_paths(conn: sqlite3.Connection) -> None:
+    # Las rutas de adjuntos guardadas en Windows traen "\\"; se pasan a "/" para que tambien resuelvan en Linux.
+    for table in [row["name"] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")]:
+        columns = {row["name"] for row in conn.execute(f'PRAGMA table_info("{table}")')}
+        if "attachment_path" in columns:
+            conn.execute(
+                f'UPDATE "{table}" SET attachment_path=REPLACE(attachment_path, char(92), \'/\') '
+                "WHERE INSTR(attachment_path, char(92)) > 0"
+            )
+
+
 def migrate_savings_and_funds(conn: sqlite3.Connection) -> None:
     now = datetime.now().isoformat(timespec="seconds")
     ahorro = conn.execute(
         "SELECT id FROM ahorros WHERE type='Ahorro' AND account=?", (SAVINGS_ACCOUNT,)
     ).fetchone()
-    if not ahorro:
-        cur = conn.execute(
-            "INSERT INTO ahorros (type, name, bank, account, initial_balance, created_at) VALUES ('Ahorro', ?, ?, ?, 0, ?)",
-            ("Ahorro Banrural", "Banrural", SAVINGS_ACCOUNT, now),
+    ahorro_id = ahorro["id"] if ahorro else None
+    if ahorro_id is None:
+        # La cuenta "Ahorro Banrural" ya no se inventa en instalaciones nuevas: solo se crea en modo demo
+        # o cuando hay movimientos viejos de esa cuenta que necesitan un ahorro donde quedar vinculados.
+        pending = conn.execute(
+            "SELECT 1 FROM transactions WHERE account=? AND ahorro_id IS NULL LIMIT 1", (SAVINGS_ACCOUNT,)
+        ).fetchone()
+        if DEMO_MODE or pending:
+            cur = conn.execute(
+                "INSERT INTO ahorros (type, name, bank, account, initial_balance, created_at) VALUES ('Ahorro', ?, ?, ?, 0, ?)",
+                ("Ahorro Banrural", "Banrural", SAVINGS_ACCOUNT, now),
+            )
+            ahorro_id = cur.lastrowid
+    if ahorro_id is not None:
+        conn.execute(
+            "UPDATE transactions SET ahorro_id=? WHERE account=? AND ahorro_id IS NULL",
+            (ahorro_id, SAVINGS_ACCOUNT),
         )
-        ahorro_id = cur.lastrowid
-    else:
-        ahorro_id = ahorro["id"]
-    conn.execute(
-        "UPDATE transactions SET ahorro_id=? WHERE account=? AND ahorro_id IS NULL",
-        (ahorro_id, SAVINGS_ACCOUNT),
-    )
 
     fondo = conn.execute(
         "SELECT id FROM ahorros WHERE type='Fondo' AND account=? AND name=?", (FUND_ACCOUNT, "Fondo mensual")
     ).fetchone()
-    if not fondo:
-        cur = conn.execute(
+    fondo_id = fondo["id"] if fondo else None
+    if fondo_id is None:
+        pending = conn.execute(
+            "SELECT 1 FROM transactions WHERE account=? AND type='Transferencia' AND category=? AND ahorro_id IS NULL LIMIT 1",
+            (FUND_ACCOUNT, FUND_CATEGORY),
+        ).fetchone()
+        if DEMO_MODE or pending:
+            initial = DEMO_FUND_INITIAL_BALANCE if DEMO_MODE else FUND_INITIAL_BALANCE
+            monthly = DEMO_FUND_MONTHLY_AMOUNT if DEMO_MODE else FUND_MONTHLY_AMOUNT
+            cur = conn.execute(
+                """
+                INSERT INTO ahorros (type, name, bank, account, initial_balance, monthly_target, created_at)
+                VALUES ('Fondo', ?, ?, ?, ?, ?, ?)
+                """,
+                ("Fondo mensual", "GYT", FUND_ACCOUNT, initial, monthly, now),
+            )
+            fondo_id = cur.lastrowid
+    if fondo_id is not None:
+        conn.execute(
             """
-            INSERT INTO ahorros (type, name, bank, account, initial_balance, monthly_target, created_at)
-            VALUES ('Fondo', ?, ?, ?, ?, ?, ?)
+            UPDATE transactions SET ahorro_id=?
+            WHERE account=? AND type='Transferencia' AND category=? AND ahorro_id IS NULL
             """,
-            ("Fondo mensual", "GYT", FUND_ACCOUNT, FUND_INITIAL_BALANCE, FUND_MONTHLY_AMOUNT, now),
+            (fondo_id, FUND_ACCOUNT, FUND_CATEGORY),
         )
-        fondo_id = cur.lastrowid
-    else:
-        fondo_id = fondo["id"]
-    conn.execute(
-        """
-        UPDATE transactions SET ahorro_id=?
-        WHERE account=? AND type='Transferencia' AND category=? AND ahorro_id IS NULL
-        """,
-        (fondo_id, FUND_ACCOUNT, FUND_CATEGORY),
-    )
 
 
 def migrate_fondos_into_ahorros(conn: sqlite3.Connection) -> None:
@@ -944,7 +975,14 @@ def seed_examples(conn: sqlite3.Connection) -> None:
     ahorro = conn.execute(
         "SELECT id FROM ahorros WHERE type='Ahorro' AND account=?", (SAVINGS_ACCOUNT,)
     ).fetchone()
-    ahorro_id = ahorro["id"] if ahorro else None
+    if ahorro:
+        ahorro_id = ahorro["id"]
+    else:
+        # Los ejemplos usan la cuenta Banrural: se crea su ahorro (en una instalacion normal ya no se inventa).
+        ahorro_id = conn.execute(
+            "INSERT INTO ahorros (type, name, bank, account, initial_balance, created_at) VALUES ('Ahorro', ?, ?, ?, 0, ?)",
+            ("Ahorro Banrural", "Banrural", SAVINGS_ACCOUNT, now),
+        ).lastrowid
     rows = [
         ("2026-06-01", "Ingreso", "Sueldo GYT", "Sueldo depositado en GYT", "GYT - Cuenta ahorro sueldo", 4500, None, None, now),
         ("2026-06-15", "Ingreso", "Sueldo BAC USD", "Sueldo depositado en BAC USD", "BAC - Cuenta ahorro USD", 2500, None, None, now),
@@ -2402,10 +2440,20 @@ def save_attachment(base_dir: Path, prefix: str, file: dict) -> tuple[str, Path,
     return original_name, file_path, mime
 
 
+def stored_path(file_path: Path) -> str:
+    """Ruta relativa a DATA para guardar en la base, siempre con "/" (funciona igual en Windows y Linux)."""
+    return file_path.relative_to(DATA).as_posix()
+
+
+def attachment_file(relative_path: str) -> Path:
+    """Archivo real de una ruta guardada; acepta las rutas con "\\" que se guardaron en Windows."""
+    return DATA / relative_path.replace("\\", "/")
+
+
 def delete_attachment(base_dir: Path, relative_path: str | None) -> None:
     if not relative_path:
         return
-    file_path = (DATA / relative_path).resolve()
+    file_path = attachment_file(relative_path).resolve()
     try:
         file_path.relative_to(base_dir.resolve())
     except ValueError:
@@ -2730,6 +2778,312 @@ def build_profile_state() -> dict:
     }
 
 
+# ---------------------------------------------------------------------------
+# Respaldo y restauracion
+# ---------------------------------------------------------------------------
+# Un respaldo es un .zip con finanzas.db (copia consistente via la API de backup de SQLite),
+# las carpetas de adjuntos y un manifest.json con el conteo de filas por tabla.
+BACKUP_DIR = Path(os.environ.get("FINANZAS_BACKUP_DIR", ROOT / ("backups_demo" if DEMO_MODE else "backups")))
+BACKUP_KEEP = max(1, int(os.environ.get("FINANZAS_BACKUP_KEEP", "30") or 30))
+AUTO_BACKUP = os.environ.get("FINANZAS_AUTO_BACKUP", "1").lower() not in {"0", "false", "no"} and not DEMO_MODE
+AUTO_BACKUP_HOURS = 24
+BACKUP_FORMAT = 1
+MAX_RESTORE_BYTES = 100 * 1024 * 1024
+MAX_RESTORE_UNCOMPRESSED = 400 * 1024 * 1024
+MAX_RESTORE_FILES = 5000
+BACKUP_NAME_RE = re.compile(r"^finanzas-backup-\d{4}-\d{2}-\d{2}_\d{6}(-[a-z-]+)?\.zip$")
+
+_auto_backup_lock = threading.Lock()
+_auto_backup_checked = 0.0
+_restore_lock = threading.Lock()
+
+
+class RestoreError(Exception):
+    """Error que se le puede mostrar tal cual al usuario al restaurar un respaldo."""
+
+
+def attachment_folders() -> list[Path]:
+    return [WEDDING_FILES, HOUSE_FILES, TRANSACTION_FILES, DEBT_FILES, JOB_FILES, PROFILE_FILES]
+
+
+def snapshot_database(dest: Path) -> None:
+    if not DB.exists():
+        sqlite3.connect(dest).close()
+        return
+    source = sqlite3.connect(DB)
+    try:
+        target = sqlite3.connect(dest)
+        try:
+            source.backup(target)
+        finally:
+            target.close()
+    finally:
+        source.close()
+
+
+def table_counts(db_path: Path) -> dict[str, int]:
+    con = sqlite3.connect(f"file:{db_path.as_posix()}?mode=ro", uri=True)
+    try:
+        names = [r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")]
+        counts = {name: con.execute(f'SELECT COUNT(*) FROM "{name}"').fetchone()[0] for name in sorted(names)}
+    finally:
+        con.close()
+    return {name: count for name, count in counts.items() if count}
+
+
+def write_backup_zip(target) -> dict:
+    """Escribe un respaldo completo en `target` (ruta o archivo) y devuelve su manifest."""
+    with tempfile.TemporaryDirectory() as tmp:
+        snapshot = Path(tmp) / "finanzas.db"
+        snapshot_database(snapshot)
+        attachments = 0
+        with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as archive:
+            archive.write(snapshot, "finanzas.db")
+            for folder in attachment_folders():
+                if not folder.is_dir():
+                    continue
+                for file_path in sorted(folder.rglob("*")):
+                    if file_path.is_file():
+                        archive.write(file_path, f"{folder.name}/{file_path.relative_to(folder).as_posix()}")
+                        attachments += 1
+            manifest = {
+                "app": "finanzas-local",
+                "format": BACKUP_FORMAT,
+                "createdAt": datetime.now().isoformat(timespec="seconds"),
+                "tables": table_counts(snapshot),
+                "attachments": attachments,
+            }
+            archive.writestr("manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2))
+    return manifest
+
+
+def list_backups() -> list[dict]:
+    if not BACKUP_DIR.is_dir():
+        return []
+    items = []
+    for path in BACKUP_DIR.glob("finanzas-backup-*.zip"):
+        if not BACKUP_NAME_RE.match(path.name):
+            continue
+        stat = path.stat()
+        items.append(
+            {
+                "name": path.name,
+                "size": stat.st_size,
+                "createdAt": datetime.fromtimestamp(stat.st_mtime).isoformat(timespec="seconds"),
+                "kind": "antes-de-restaurar" if "-antes-" in path.name else "respaldo",
+            }
+        )
+    items.sort(key=lambda item: item["name"], reverse=True)
+    return items
+
+
+def create_backup_file(label: str = "") -> dict:
+    BACKUP_DIR.mkdir(parents=True, exist_ok=True)
+    suffix = f"-{label}" if label else ""
+    name = f"finanzas-backup-{datetime.now():%Y-%m-%d_%H%M%S}{suffix}.zip"
+    path = BACKUP_DIR / name
+    partial = BACKUP_DIR / (name + ".part")
+    try:
+        write_backup_zip(partial)
+        partial.replace(path)
+    except Exception:
+        partial.unlink(missing_ok=True)
+        raise
+    for old in list_backups()[BACKUP_KEEP:]:
+        (BACKUP_DIR / old["name"]).unlink(missing_ok=True)
+    return next(item for item in list_backups() if item["name"] == name)
+
+
+def maybe_auto_backup() -> None:
+    """Crea un respaldo en segundo plano si el ultimo tiene mas de AUTO_BACKUP_HOURS horas."""
+    global _auto_backup_checked
+    if not AUTO_BACKUP:
+        return
+    now = time.time()
+    if now - _auto_backup_checked < 600:
+        return
+    _auto_backup_checked = now
+    latest = list_backups()
+    if latest and now - datetime.fromisoformat(latest[0]["createdAt"]).timestamp() < AUTO_BACKUP_HOURS * 3600:
+        return
+    if not _auto_backup_lock.acquire(blocking=False):
+        return
+
+    def job() -> None:
+        try:
+            create_backup_file()
+        except Exception as error:  # pragma: no cover - no debe tumbar el servidor
+            print(f"Respaldo automatico fallido: {error}")
+        finally:
+            _auto_backup_lock.release()
+
+    threading.Thread(target=job, daemon=True).start()
+
+
+def build_backup_state() -> dict:
+    return {
+        "backups": list_backups(),
+        "keep": BACKUP_KEEP,
+        "auto": AUTO_BACKUP,
+        "autoEveryHours": AUTO_BACKUP_HOURS,
+        "maxRestoreMb": MAX_RESTORE_BYTES // (1024 * 1024),
+    }
+
+
+def restore_member_name(raw_name: str) -> str | None:
+    name = raw_name.replace("\\", "/")
+    if name.endswith("/"):
+        return None
+    parts = name.split("/")
+    if name.startswith("/") or ":" in parts[0] or any(part in ("", ".", "..") for part in parts):
+        raise RestoreError("El respaldo contiene rutas no permitidas.")
+    return name
+
+
+def extract_backup(zip_path: Path, staging: Path) -> int:
+    """Extrae solo lo que un respaldo puede traer (base + carpetas de adjuntos) y devuelve cuantos adjuntos."""
+    allowed_dirs = {folder.name for folder in attachment_folders()}
+    attachments = 0
+    total = 0
+    with zipfile.ZipFile(zip_path) as archive:
+        members = archive.infolist()
+        if len(members) > MAX_RESTORE_FILES:
+            raise RestoreError("El respaldo trae demasiados archivos.")
+        if sum(member.file_size for member in members) > MAX_RESTORE_UNCOMPRESSED:
+            raise RestoreError("El respaldo descomprimido es demasiado grande.")
+        for member in members:
+            name = restore_member_name(member.filename)
+            if name is None:
+                continue
+            top = name.split("/")[0]
+            if name not in ("finanzas.db", "manifest.json") and top not in allowed_dirs:
+                continue  # cualquier otra cosa (scripts, notas) se ignora
+            target = (staging / name).resolve()
+            target.relative_to(staging.resolve())
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with archive.open(member) as source, open(target, "wb") as out:
+                while True:
+                    chunk = source.read(1024 * 1024)
+                    if not chunk:
+                        break
+                    total += len(chunk)
+                    if total > MAX_RESTORE_UNCOMPRESSED:
+                        raise RestoreError("El respaldo descomprimido es demasiado grande.")
+                    out.write(chunk)
+            if top in allowed_dirs:
+                attachments += 1
+    return attachments
+
+
+def check_restorable_db(db_path: Path) -> None:
+    try:
+        con = sqlite3.connect(f"file:{db_path.as_posix()}?mode=ro", uri=True)
+        try:
+            integrity = con.execute("PRAGMA integrity_check").fetchone()[0]
+            tables = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        finally:
+            con.close()
+    except sqlite3.DatabaseError:
+        raise RestoreError("La base de datos del respaldo esta danada o no es valida.") from None
+    if integrity != "ok":
+        raise RestoreError("La base de datos del respaldo no paso la verificacion de integridad.")
+    if "transactions" not in tables:
+        raise RestoreError("El archivo no parece un respaldo de Finanzas Local.")
+
+
+def restore_from_zip(zip_path: Path, keep_profile: bool = True) -> dict:
+    """Reemplaza los datos actuales por los de un respaldo.
+
+    Antes de tocar nada valida el zip y deja un respaldo de seguridad de lo actual; si algo falla
+    a mitad del cambio, vuelve a poner lo anterior. Con keep_profile se conservan el perfil,
+    la foto, el logo/color y el acceso del equipo donde se restaura.
+    """
+    if not _restore_lock.acquire(blocking=False):
+        raise RestoreError("Ya hay una restauracion en curso.")
+    stamp = datetime.now().strftime("%Y%m%d%H%M%S%f")
+    staging = DATA / f"_restore_staging_{stamp}"
+    old_dir = DATA / f"_restore_old_{stamp}"
+    swapped: list[tuple[Path, Path | None]] = []  # (ruta nueva en su lugar, donde quedo lo anterior)
+    try:
+        if not zipfile.is_zipfile(zip_path):
+            raise RestoreError("El archivo no es un respaldo .zip valido.")
+        staging.mkdir(parents=True)
+        attachments = extract_backup(zip_path, staging)
+        staged_db = staging / "finanzas.db"
+        if not staged_db.is_file():
+            raise RestoreError("El .zip no trae finanzas.db: no parece un respaldo de Finanzas Local.")
+        check_restorable_db(staged_db)
+
+        saved_profile: dict = {}
+        saved_settings: list[tuple] = []
+        if keep_profile:
+            with db_connection() as conn:
+                row = conn.execute("SELECT * FROM profile WHERE id=1").fetchone()
+                saved_profile = dict(row) if row else {}
+                saved_settings = [(r["key"], r["value"]) for r in conn.execute("SELECT key, value FROM app_settings")]
+
+        safety = create_backup_file("antes-de-restaurar")
+
+        old_dir.mkdir(parents=True)
+        try:
+            for suffix in ("", "-wal", "-shm"):
+                current = DB.with_name(DB.name + suffix)
+                if current.exists():
+                    os.replace(current, old_dir / current.name)
+                    swapped.append((current, old_dir / current.name))
+            os.replace(staged_db, DB)
+            swapped.append((DB, None))
+            for folder in attachment_folders():
+                if keep_profile and folder == PROFILE_FILES:
+                    continue
+                kept = None
+                if folder.exists():
+                    kept = old_dir / folder.name
+                    os.replace(folder, kept)
+                swapped.append((folder, kept))
+                staged_folder = staging / folder.name
+                if staged_folder.is_dir():
+                    os.replace(staged_folder, folder)
+                else:
+                    folder.mkdir(parents=True, exist_ok=True)
+            init_db()  # migra respaldos de versiones anteriores
+            if keep_profile:
+                with db_connection() as conn:
+                    columns = {r["name"] for r in conn.execute("PRAGMA table_info(profile)")}
+                    values = {k: v for k, v in saved_profile.items() if k in columns and k != "id"}
+                    if values:
+                        assignments = ", ".join(f'"{key}"=?' for key in values)
+                        conn.execute(f"UPDATE profile SET {assignments} WHERE id=1", list(values.values()))
+                    conn.execute("DELETE FROM app_settings")
+                    conn.executemany("INSERT INTO app_settings (key, value) VALUES (?, ?)", saved_settings)
+        except Exception:
+            try:
+                for placed, previous in reversed(swapped):
+                    if placed.is_dir():
+                        shutil.rmtree(placed, ignore_errors=True)
+                    else:
+                        placed.unlink(missing_ok=True)
+                    if previous is not None and previous.exists():
+                        os.replace(previous, placed)
+            except Exception:
+                raise RestoreError(
+                    f"La restauracion fallo y no se pudo volver atras sola. Tus datos anteriores estan en la carpeta "
+                    f"{old_dir.name} y en el respaldo {safety['name']}."
+                ) from None
+            shutil.rmtree(old_dir, ignore_errors=True)
+            raise
+        shutil.rmtree(old_dir, ignore_errors=True)
+        return {
+            "tables": table_counts(DB),
+            "attachments": attachments,
+            "safetyBackup": safety["name"],
+            "keptProfile": keep_profile,
+        }
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
+        _restore_lock.release()
+
+
 class App(BaseHTTPRequestHandler):
     server_version = "FinanzasLocal/0.1"
 
@@ -2825,7 +3179,7 @@ class App(BaseHTTPRequestHandler):
         if not relative_path:
             self.send_error(404, "Sin imagen")
             return
-        file_path = (DATA / relative_path).resolve()
+        file_path = attachment_file(relative_path).resolve()
         try:
             file_path.relative_to(PROFILE_FILES.resolve())
         except ValueError:
@@ -2979,6 +3333,7 @@ class App(BaseHTTPRequestHandler):
         if parsed.path.startswith("/api/"):
             if not self.require_auth(parsed.path):
                 return
+            maybe_auto_backup()
             self.handle_api_get(parsed.path, parse_qs(parsed.query))
             return
         self.serve_static(parsed.path)
@@ -2989,7 +3344,10 @@ class App(BaseHTTPRequestHandler):
         except ValueError:
             length = 0
         content_type = self.headers.get("Content-Type", "")
-        limit = MAX_UPLOAD_BYTES if content_type.startswith("multipart/form-data") else MAX_JSON_BYTES
+        if urlparse(self.path).path == "/api/backup/restore":
+            limit = MAX_RESTORE_BYTES
+        else:
+            limit = MAX_UPLOAD_BYTES if content_type.startswith("multipart/form-data") else MAX_JSON_BYTES
         if length > limit:
             self.send_error(413, "El cuerpo de la solicitud es demasiado grande")
             return True
@@ -3007,6 +3365,10 @@ class App(BaseHTTPRequestHandler):
             self.handle_logout()
         elif parsed.path == "/api/profile/photo":
             self.upload_profile_photo()
+        elif parsed.path == "/api/backup/create":
+            self.create_backup()
+        elif parsed.path == "/api/backup/restore":
+            self.restore_backup(parse_qs(parsed.query))
         elif parsed.path == "/api/brand/logo":
             self.upload_brand_logo()
         elif parsed.path == "/api/import":
@@ -3223,6 +3585,8 @@ class App(BaseHTTPRequestHandler):
             return
         if parsed.path == "/api/profile/photo":
             self.delete_profile_photo()
+        elif parsed.path == "/api/backup/file":
+            self.delete_backup_file(parse_qs(parsed.query))
         elif parsed.path == "/api/brand/logo":
             self.delete_brand_logo()
         elif parsed.path.startswith("/api/imports/"):
@@ -3334,6 +3698,12 @@ class App(BaseHTTPRequestHandler):
             self.send_json(build_profile_state())
         elif path == "/api/profile/photo":
             self.serve_profile_file(load_profile()["photo"])
+        elif path == "/api/backup/status":
+            self.send_json(build_backup_state())
+        elif path == "/api/backup/export":
+            self.export_backup()
+        elif path == "/api/backup/file":
+            self.serve_backup_file(query)
         elif path == "/api/brand":
             self.send_json(build_brand_state())
         elif path == "/api/brand/logo":
@@ -4325,7 +4695,7 @@ class App(BaseHTTPRequestHandler):
                     SET attachment_name=?, attachment_path=?, attachment_mime=?
                     WHERE id=?
                     """,
-                    (filename, str(file_path.relative_to(DATA)), mime, transaction_id),
+                    (filename, stored_path(file_path), mime, transaction_id),
                 )
         self.send_json({"ok": True, "id": transaction_id})
 
@@ -4744,7 +5114,7 @@ class App(BaseHTTPRequestHandler):
                     SET attachment_name=?, attachment_path=?, attachment_mime=?
                     WHERE id=?
                     """,
-                    (filename, str(file_path.relative_to(DATA)), mime, payment_id),
+                    (filename, stored_path(file_path), mime, payment_id),
                 )
         self.send_json(build_jobs_state(body.get("month") or current_month()), status=201)
 
@@ -4911,7 +5281,7 @@ class App(BaseHTTPRequestHandler):
             except ValueError as exc:
                 self.send_error(400, str(exc))
                 return
-            relative_path = str(file_path.relative_to(DATA))
+            relative_path = stored_path(file_path)
             conn.execute(
                 """
                 UPDATE job_payments
@@ -4933,7 +5303,7 @@ class App(BaseHTTPRequestHandler):
         if not row or not row["attachment_path"]:
             self.send_error(404, "Archivo no encontrado")
             return
-        file_path = DATA / row["attachment_path"]
+        file_path = attachment_file(row["attachment_path"])
         if not file_path.exists() or not file_path.is_file():
             self.send_error(404, "Archivo no encontrado")
             return
@@ -5008,7 +5378,7 @@ class App(BaseHTTPRequestHandler):
                     SET attachment_name=?, attachment_path=?, attachment_mime=?
                     WHERE id=?
                     """,
-                    (filename, str(file_path.relative_to(DATA)), mime, payment_id),
+                    (filename, stored_path(file_path), mime, payment_id),
                 )
         self.send_json(build_house_state(payment_date[:7]), status=201)
 
@@ -5029,7 +5399,7 @@ class App(BaseHTTPRequestHandler):
             except ValueError as exc:
                 self.send_error(400, str(exc))
                 return
-            relative_path = str(file_path.relative_to(DATA))
+            relative_path = stored_path(file_path)
             conn.execute(
                 """
                 UPDATE house_payments
@@ -5104,7 +5474,7 @@ class App(BaseHTTPRequestHandler):
                     SET attachment_name=?, attachment_path=?, attachment_mime=?
                     WHERE id=?
                     """,
-                    (filename, str(file_path.relative_to(DATA)), mime, expense_id),
+                    (filename, stored_path(file_path), mime, expense_id),
                 )
             if initial_payment > 0:
                 payment_amount = min(initial_payment, amount)
@@ -5162,7 +5532,7 @@ class App(BaseHTTPRequestHandler):
                         SET attachment_name=?, attachment_path=?, attachment_mime=?
                         WHERE id=?
                         """,
-                        (payment_filename, str(payment_file_path.relative_to(DATA)), payment_mime, payment_id),
+                        (payment_filename, stored_path(payment_file_path), payment_mime, payment_id),
                     )
         self.send_json(build_wedding_state(), status=201)
 
@@ -5270,7 +5640,7 @@ class App(BaseHTTPRequestHandler):
                     SET attachment_name=?, attachment_path=?, attachment_mime=?
                     WHERE id=?
                     """,
-                    (filename, str(file_path.relative_to(DATA)), mime, payment_id),
+                    (filename, stored_path(file_path), mime, payment_id),
                 )
         self.send_json(build_wedding_state(), status=201)
 
@@ -5351,7 +5721,7 @@ class App(BaseHTTPRequestHandler):
             except ValueError as exc:
                 self.send_error(400, str(exc))
                 return
-            relative_path = str(file_path.relative_to(DATA))
+            relative_path = stored_path(file_path)
             conn.execute(
                 """
                 UPDATE wedding_payments
@@ -5381,7 +5751,7 @@ class App(BaseHTTPRequestHandler):
             except ValueError as exc:
                 self.send_error(400, str(exc))
                 return
-            relative_path = str(file_path.relative_to(DATA))
+            relative_path = stored_path(file_path)
             conn.execute(
                 """
                 UPDATE wedding_expenses
@@ -5411,7 +5781,7 @@ class App(BaseHTTPRequestHandler):
             except ValueError as exc:
                 self.send_error(400, str(exc))
                 return
-            relative_path = str(file_path.relative_to(DATA))
+            relative_path = stored_path(file_path)
             conn.execute(
                 """
                 UPDATE transactions
@@ -5682,7 +6052,7 @@ class App(BaseHTTPRequestHandler):
                     SET attachment_name=?, attachment_path=?, attachment_mime=?
                     WHERE id=?
                     """,
-                    (filename, str(file_path.relative_to(DATA)), mime, payment_id),
+                    (filename, stored_path(file_path), mime, payment_id),
                 )
         self.send_json(build_debts_state(body.get("month") or current_month()), status=201)
 
@@ -5807,7 +6177,7 @@ class App(BaseHTTPRequestHandler):
                     SET attachment_name=?, attachment_path=?, attachment_mime=?
                     WHERE id=?
                     """,
-                    (filename, str(file_path.relative_to(DATA)), mime, transaction_id),
+                    (filename, stored_path(file_path), mime, transaction_id),
                 )
         self.send_json(build_ahorros_state(), status=201)
 
@@ -5828,7 +6198,7 @@ class App(BaseHTTPRequestHandler):
             except ValueError as exc:
                 self.send_error(400, str(exc))
                 return
-            relative_path = str(file_path.relative_to(DATA))
+            relative_path = stored_path(file_path)
             conn.execute(
                 """
                 UPDATE debt_payments
@@ -5850,7 +6220,7 @@ class App(BaseHTTPRequestHandler):
         if not row or not row["attachment_path"]:
             self.send_error(404, "Archivo no encontrado")
             return
-        file_path = DATA / row["attachment_path"]
+        file_path = attachment_file(row["attachment_path"])
         if not file_path.exists() or not file_path.is_file():
             self.send_error(404, "Archivo no encontrado")
             return
@@ -5970,7 +6340,7 @@ class App(BaseHTTPRequestHandler):
         if not row or not row["attachment_path"]:
             self.send_error(404, "Archivo no encontrado")
             return
-        file_path = DATA / row["attachment_path"]
+        file_path = attachment_file(row["attachment_path"])
         if not file_path.exists() or not file_path.is_file():
             self.send_error(404, "Archivo no encontrado")
             return
@@ -6032,7 +6402,7 @@ class App(BaseHTTPRequestHandler):
         if not row or not row["attachment_path"]:
             self.send_error(404, "Archivo no encontrado")
             return
-        file_path = DATA / row["attachment_path"]
+        file_path = attachment_file(row["attachment_path"])
         if not file_path.exists() or not file_path.is_file():
             self.send_error(404, "Archivo no encontrado")
             return
@@ -6057,7 +6427,7 @@ class App(BaseHTTPRequestHandler):
         if not row or not row["attachment_path"]:
             self.send_error(404, "Archivo no encontrado")
             return
-        file_path = DATA / row["attachment_path"]
+        file_path = attachment_file(row["attachment_path"])
         if not file_path.exists() or not file_path.is_file():
             self.send_error(404, "Archivo no encontrado")
             return
@@ -6082,7 +6452,7 @@ class App(BaseHTTPRequestHandler):
         if not row or not row["attachment_path"]:
             self.send_error(404, "Archivo no encontrado")
             return
-        file_path = DATA / row["attachment_path"]
+        file_path = attachment_file(row["attachment_path"])
         if not file_path.exists() or not file_path.is_file():
             self.send_error(404, "Archivo no encontrado")
             return
@@ -6111,6 +6481,75 @@ class App(BaseHTTPRequestHandler):
             self.send_file_bytes(payload, "application/pdf", filename)
             return
         self.serve_report_csv(month)
+
+    def export_backup(self) -> None:
+        buffer = io.BytesIO()
+        write_backup_zip(buffer)
+        self.send_file_bytes(buffer.getvalue(), "application/zip", f"finanzas-respaldo-{datetime.now():%Y-%m-%d_%H%M%S}.zip")
+
+    def backup_name_from(self, query: dict) -> str | None:
+        name = (query.get("name") or [""])[0]
+        if not BACKUP_NAME_RE.match(name) or not (BACKUP_DIR / name).is_file():
+            return None
+        return name
+
+    def serve_backup_file(self, query: dict) -> None:
+        name = self.backup_name_from(query)
+        if not name:
+            self.send_error(404, "Respaldo no encontrado")
+            return
+        self.send_file_bytes((BACKUP_DIR / name).read_bytes(), "application/zip", name)
+
+    def create_backup(self) -> None:
+        try:
+            backup = create_backup_file()
+        except Exception as error:
+            self.send_json({"ok": False, "message": f"No se pudo crear el respaldo: {error}"}, status=500)
+            return
+        self.send_json({"ok": True, "message": "Respaldo creado.", "backup": backup, **build_backup_state()})
+
+    def delete_backup_file(self, query: dict) -> None:
+        name = self.backup_name_from(query)
+        if not name:
+            self.send_json({"ok": False, "message": "Respaldo no encontrado."}, status=404)
+            return
+        (BACKUP_DIR / name).unlink(missing_ok=True)
+        self.send_json({"ok": True, "message": "Respaldo eliminado.", **build_backup_state()})
+
+    def restore_backup(self, query: dict) -> None:
+        # Reemplaza todos los datos: exige una cabecera explicita (protege de envios cruzados desde otras paginas).
+        if self.headers.get("X-Restore-Confirm") != "RESTAURAR":
+            self.send_json({"ok": False, "message": "Falta la confirmacion de la restauracion."}, status=400)
+            return
+        try:
+            length = int(self.headers.get("Content-Length", "0") or 0)
+        except ValueError:
+            length = 0
+        if length <= 0:
+            self.send_json({"ok": False, "message": "No se recibio ningun archivo."}, status=400)
+            return
+        keep_profile = (query.get("keepProfile") or ["1"])[0] != "0"
+        DATA.mkdir(parents=True, exist_ok=True)
+        upload = DATA / f"_restore_upload_{secrets.token_hex(6)}.zip"
+        try:
+            remaining = length
+            with open(upload, "wb") as out:
+                while remaining > 0:
+                    chunk = self.rfile.read(min(1024 * 1024, remaining))
+                    if not chunk:
+                        break
+                    out.write(chunk)
+                    remaining -= len(chunk)
+            result = restore_from_zip(upload, keep_profile=keep_profile)
+        except RestoreError as error:
+            self.send_json({"ok": False, "message": str(error)}, status=400)
+            return
+        except Exception as error:
+            self.send_json({"ok": False, "message": f"No se pudo restaurar: {error}. Tus datos anteriores se conservaron."}, status=500)
+            return
+        finally:
+            upload.unlink(missing_ok=True)
+        self.send_json({"ok": True, "message": "Respaldo restaurado.", **result})
 
     def send_file_bytes(self, payload: bytes, content_type: str, filename: str) -> None:
         self.send_response(200)

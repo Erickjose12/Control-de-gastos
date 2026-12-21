@@ -11,7 +11,7 @@ ROOT = Path(__file__).parent
 os.environ.setdefault("FINANZAS_DATA_DIR", str(ROOT / "data"))
 os.environ.setdefault("FINANZAS_HOST", "0.0.0.0")
 
-from server import App, MAX_UPLOAD_BYTES, init_db  # noqa: E402
+from server import App, MAX_RESTORE_BYTES, MAX_UPLOAD_BYTES, init_db  # noqa: E402
 
 
 init_db()
@@ -70,7 +70,8 @@ def application(environ, start_response):
     except ValueError:
         length = 0
 
-    if length > MAX_UPLOAD_BYTES:
+    limit = MAX_RESTORE_BYTES if path == "/api/backup/restore" else MAX_UPLOAD_BYTES
+    if length > limit:
         # No bufferear el cuerpo en memoria si el cliente ya anuncio un
         # Content-Length mayor al limite de la app: evita que un request
         # gigante agote memoria del worker antes de que la app lo rechace.
