@@ -10,4 +10,6 @@ if not exist ".venv\Scripts\python.exe" (
 )
 
 set FINANZAS_PASSWORD=test123
+rem Correo de recuperacion de contrasena (archivo local ignorado por git, ver README).
+if exist "%~dp0smtp_local.bat" call "%~dp0smtp_local.bat"
 ".venv\Scripts\python.exe" server.py

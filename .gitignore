@@ -43,3 +43,6 @@ Thumbs.db
 
 # Logs
 *.log
+
+# Credenciales de correo locales
+scripts/smtp_local.bat
