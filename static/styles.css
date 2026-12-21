@@ -2680,6 +2680,10 @@ td select {
   color: var(--accent-contrast);
 }
 
+.profile-tabs {
+  flex-wrap: wrap;
+}
+
 .report-breakdown {
   display: grid;
   gap: 16px;

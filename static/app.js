@@ -1502,9 +1502,38 @@ function setReportTab(tab) {
   }
 }
 
-document.querySelectorAll(".report-tab").forEach((btn) => {
+document.querySelectorAll(".report-tab[data-report-tab]").forEach((btn) => {
   btn.addEventListener("click", () => setReportTab(btn.dataset.reportTab));
 });
+
+// Pestañas del Perfil: Mis datos / Apariencia / Acceso y seguridad / Respaldo
+function setProfileTab(tab, focus = false) {
+  document.querySelectorAll("[data-profile-tab]").forEach((btn) => {
+    const active = btn.dataset.profileTab === tab;
+    btn.classList.toggle("active", active);
+    btn.setAttribute("aria-selected", String(active));
+    btn.tabIndex = active ? 0 : -1;
+    if (active && focus) btn.focus();
+  });
+  document.querySelectorAll("[data-profile-tab-panel]").forEach((panel) => {
+    panel.hidden = panel.dataset.profileTabPanel !== tab;
+    if (!panel.hidden) panel.setAttribute("aria-labelledby", `profileTab-${tab}`);
+  });
+  sessionStorage.setItem("finanzas-profile-tab", tab);
+}
+
+document.querySelectorAll("[data-profile-tab]").forEach((btn) => {
+  btn.addEventListener("click", () => setProfileTab(btn.dataset.profileTab));
+  btn.addEventListener("keydown", (event) => {
+    const tabs = [...document.querySelectorAll("[data-profile-tab]")];
+    const index = tabs.indexOf(btn);
+    const next = { ArrowRight: index + 1, ArrowLeft: index - 1, Home: 0, End: tabs.length - 1 }[event.key];
+    if (next === undefined) return;
+    event.preventDefault();
+    setProfileTab(tabs[(next + tabs.length) % tabs.length].dataset.profileTab, true);
+  });
+});
+setProfileTab(sessionStorage.getItem("finanzas-profile-tab") || "datos");
 
 function exportReport(format) {
   const link = document.createElement("a");
@@ -2071,7 +2100,7 @@ function setActiveView(viewId) {
     weddingView: ["Gastos de boda", "Presupuesto, abonos y proveedores del evento."],
     houseView: ["Gastos de la casa", "Control de pagos, documentos y evidencias de la casa."],
     reportsView: ["Reportes", "Analiza tendencias, categorias y comportamiento mensual."],
-    profileView: ["Mi perfil", "Tu foto, tus datos, el logo y color del sistema, y tu acceso."],
+    profileView: ["Mi perfil", "Tus datos, la apariencia del sistema, tu acceso y tus respaldos."],
   };
   if (viewId === "profileView") loadBackups();
   const [title, subtitle] = titles[viewId] || titles.summaryView;

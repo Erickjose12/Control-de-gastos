@@ -1182,8 +1182,14 @@
         </section>
 
         <section id="profileView" class="view-section">
+          <div class="report-tabs profile-tabs" role="tablist" aria-label="Secciones del perfil">
+            <button type="button" class="report-tab active" role="tab" id="profileTab-datos" aria-selected="true" data-profile-tab="datos">Mis datos</button>
+            <button type="button" class="report-tab" role="tab" id="profileTab-apariencia" aria-selected="false" tabindex="-1" data-profile-tab="apariencia">Apariencia</button>
+            <button type="button" class="report-tab" role="tab" id="profileTab-acceso" aria-selected="false" tabindex="-1" data-profile-tab="acceso">Acceso y seguridad</button>
+            <button type="button" class="report-tab" role="tab" id="profileTab-respaldo" aria-selected="false" tabindex="-1" data-profile-tab="respaldo">Respaldo</button>
+          </div>
           <div class="profile-sections">
-            <article class="panel profile-section">
+            <article class="panel profile-section" data-profile-tab-panel="datos" role="tabpanel">
               <div class="profile-section-info">
                 <h2>Foto de perfil</h2>
                 <p>JPG, PNG o WebP de hasta 3 MB. Se muestra arriba, junto a tu nombre.</p>
@@ -1203,7 +1209,7 @@
               </div>
             </article>
 
-            <article class="panel profile-section">
+            <article class="panel profile-section" data-profile-tab-panel="datos" role="tabpanel">
               <div class="profile-section-info">
                 <h2>Datos personales</h2>
                 <p>Tu nombre aparece arriba, junto a tu foto. El teléfono y el DPI son opcionales y solo se guardan en este sistema.</p>
@@ -1238,7 +1244,7 @@
               </div>
             </article>
 
-            <article class="panel profile-section">
+            <article class="panel profile-section" data-profile-tab-panel="apariencia" role="tabpanel">
               <div class="profile-section-info">
                 <h2>Logo y color</h2>
                 <p>Se ven en el menú y en el inicio de sesión. El color se aplica a botones, menú y resaltados. Logo en PNG (mejor con fondo transparente), JPG o WebP, de hasta 2 MB.</p>
@@ -1279,7 +1285,7 @@
               </div>
             </article>
 
-            <article class="panel profile-section">
+            <article class="panel profile-section" data-profile-tab-panel="acceso" role="tabpanel">
               <div class="profile-section-info">
                 <h2>Correo de inicio de sesión y usuario</h2>
                 <p>Puedes entrar al sistema con tu usuario o con tu correo. Para cambiarlos confirma con tu contraseña actual.</p>
@@ -1316,7 +1322,7 @@
               </div>
             </article>
 
-            <article class="panel profile-section">
+            <article class="panel profile-section" data-profile-tab-panel="acceso" role="tabpanel">
               <div class="profile-section-info">
                 <h2>Contraseña</h2>
                 <p>Mínimo 8 caracteres, con al menos una letra y un número. Al cambiarla se cierran las sesiones abiertas en otros equipos.</p>
@@ -1347,7 +1353,7 @@
               </div>
             </article>
 
-            <article class="panel profile-section" id="backupSection">
+            <article class="panel profile-section" id="backupSection" data-profile-tab-panel="respaldo" role="tabpanel">
               <div class="profile-section-info">
                 <h2>Respaldo y restauración</h2>
                 <p>Descarga una copia completa de tus datos (movimientos, deudas, ahorros, boda, casa, trabajos y todos tus comprobantes) o restaura una anterior.</p>
