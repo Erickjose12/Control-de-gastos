@@ -13,11 +13,15 @@ import os
 import re
 import secrets
 import shutil
+import smtplib
 import sqlite3
+import ssl
 import tempfile
 import threading
 import time
 import zipfile
+from email.message import EmailMessage
+from email.utils import formatdate, make_msgid
 from http import cookies
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -571,6 +575,17 @@ def init_db() -> None:
         conn.execute("INSERT OR IGNORE INTO profile (id) VALUES (1)")
         conn.execute(
             "CREATE TABLE IF NOT EXISTS app_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)"
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS password_resets (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              token_hash TEXT NOT NULL UNIQUE,
+              created_at INTEGER NOT NULL,
+              expires_at INTEGER NOT NULL,
+              used_at INTEGER
+            )
+            """
         )
         ensure_column(conn, "wedding_expenses", "attachment_name", "TEXT")
         ensure_column(conn, "wedding_expenses", "attachment_path", "TEXT")
@@ -2775,7 +2790,134 @@ def build_profile_state() -> dict:
         "hasPhoto": bool(profile["photo"]),
         "photoVersion": Path(profile["photo"]).name if profile["photo"] else "",
         "brand": build_brand_state(),
+        "mail": {"enabled": smtp_configured(), "publicUrl": bool(PUBLIC_URL)},
     }
+
+
+# ---------------------------------------------------------------------------
+# Recuperacion de contrasena por correo
+# ---------------------------------------------------------------------------
+# El enlace lleva un token aleatorio de un solo uso; en la base solo se guarda su hash. Vence a los
+# RESET_TOKEN_MINUTES y se pide siempre al correo guardado en el Perfil (nunca a uno que escriba quien pide).
+RESET_TOKEN_MINUTES = 30
+RESET_MAX_PER_HOUR = 3
+PUBLIC_URL = os.environ.get("FINANZAS_PUBLIC_URL", "").strip().rstrip("/")
+SMTP_HOST = os.environ.get("FINANZAS_SMTP_HOST", "").strip()
+SMTP_PORT = int(os.environ.get("FINANZAS_SMTP_PORT", "587") or 587)
+SMTP_USER = os.environ.get("FINANZAS_SMTP_USER", "").strip()
+SMTP_PASSWORD = os.environ.get("FINANZAS_SMTP_PASSWORD", "")
+SMTP_FROM = os.environ.get("FINANZAS_SMTP_FROM", "").strip() or SMTP_USER
+SMTP_SECURITY = os.environ.get("FINANZAS_SMTP_SECURITY", "starttls").strip().lower()  # starttls | ssl | none
+
+_reset_hits: dict[str, list[float]] = {}
+_reset_hits_lock = threading.Lock()
+
+
+def smtp_configured() -> bool:
+    return bool(SMTP_HOST and SMTP_FROM)
+
+
+def send_email(to: str, subject: str, body: str) -> None:
+    if not smtp_configured():
+        raise RuntimeError("El envio de correos no esta configurado en el servidor (faltan FINANZAS_SMTP_HOST y FINANZAS_SMTP_FROM).")
+    message = EmailMessage()
+    message["Subject"] = subject
+    message["From"] = SMTP_FROM
+    message["To"] = to
+    message["Date"] = formatdate(localtime=True)
+    message["Message-ID"] = make_msgid()
+    message.set_content(body)
+    context = ssl.create_default_context()
+    if SMTP_SECURITY == "ssl":
+        client = smtplib.SMTP_SSL(SMTP_HOST, SMTP_PORT, timeout=15, context=context)
+    else:
+        client = smtplib.SMTP(SMTP_HOST, SMTP_PORT, timeout=15)
+    with client:
+        if SMTP_SECURITY == "starttls":
+            client.starttls(context=context)
+        if SMTP_USER:
+            client.login(SMTP_USER, SMTP_PASSWORD)
+        client.send_message(message)
+
+
+def too_many_reset_attempts(key: str, limit: int, window: int = 600) -> bool:
+    now = time.time()
+    with _reset_hits_lock:
+        hits = [moment for moment in _reset_hits.get(key, []) if now - moment < window]
+        blocked = len(hits) >= limit
+        if not blocked:
+            hits.append(now)
+        _reset_hits[key] = hits
+        if len(_reset_hits) > 2000:
+            for stale in [name for name, moments in _reset_hits.items() if not any(now - m < window for m in moments)]:
+                _reset_hits.pop(stale, None)
+    return blocked
+
+
+def reset_base_url(host_header: str) -> str | None:
+    """Direccion publica para armar el enlace. Con FINANZAS_PUBLIC_URL manda esa; si no, solo se acepta
+    una direccion local (si se confiara en la cabecera Host, un atacante podria apuntar el enlace a su sitio)."""
+    if PUBLIC_URL:
+        return PUBLIC_URL
+    hostname = urlparse("//" + host_header).hostname or ""
+    if hostname in {"127.0.0.1", "localhost", "::1"}:
+        return f"http://{host_header}"
+    return None
+
+
+def new_password_error(new: str, current: str | None = None) -> str | None:
+    if len(new) < 8:
+        return "Mínimo 8 caracteres"
+    if not re.search(r"[A-Za-z]", new):
+        return "Debe incluir al menos una letra"
+    if not re.search(r"\d", new):
+        return "Debe incluir al menos un número"
+    if current is not None and new == current:
+        return "La nueva contraseña debe ser distinta de la actual"
+    return None
+
+
+def reset_token_hash(token: str) -> str:
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def create_reset_token(conn: sqlite3.Connection) -> str | None:
+    """Crea un token nuevo (y anula los anteriores). None si ya se pidieron demasiados en la ultima hora."""
+    now = int(time.time())
+    conn.execute("DELETE FROM password_resets WHERE expires_at < ?", (now - 86400,))
+    recent = conn.execute("SELECT COUNT(*) FROM password_resets WHERE created_at > ?", (now - 3600,)).fetchone()[0]
+    if recent >= RESET_MAX_PER_HOUR:
+        return None
+    conn.execute("UPDATE password_resets SET used_at=? WHERE used_at IS NULL", (now,))
+    token = secrets.token_urlsafe(32)
+    conn.execute(
+        "INSERT INTO password_resets (token_hash, created_at, expires_at) VALUES (?, ?, ?)",
+        (reset_token_hash(token), now, now + RESET_TOKEN_MINUTES * 60),
+    )
+    return token
+
+
+def find_reset_token(conn: sqlite3.Connection, token: str):
+    if not token or len(token) > 200:
+        return None
+    return conn.execute(
+        "SELECT id FROM password_resets WHERE token_hash=? AND used_at IS NULL AND expires_at > ?",
+        (reset_token_hash(token), int(time.time())),
+    ).fetchone()
+
+
+def deliver_reset_email(email: str, name: str, link: str) -> None:
+    body = (
+        f"Hola {name},\n\n"
+        "Recibimos una solicitud para cambiar la contraseña de Finanzas Local.\n\n"
+        f"Abre este enlace para elegir una nueva (vence en {RESET_TOKEN_MINUTES} minutos y solo se puede usar una vez):\n"
+        f"{link}\n\n"
+        "Si no fuiste tú, ignora este correo: tu contraseña actual sigue funcionando.\n"
+    )
+    try:
+        send_email(email, "Cambia tu contraseña de Finanzas Local", body)
+    except Exception as error:  # no se escribe el enlace en ningun registro
+        print(f"No se pudo enviar el correo de recuperacion: {error}")
 
 
 # ---------------------------------------------------------------------------
@@ -3088,7 +3230,16 @@ class App(BaseHTTPRequestHandler):
     server_version = "FinanzasLocal/0.1"
 
     # /api/brand/logo es publico: la pantalla de inicio de sesion tambien muestra el logo.
-    PUBLIC_API_PATHS = {"/api/login", "/api/logout", "/api/session", "/api/brand/logo"}
+    PUBLIC_API_PATHS = {
+        "/api/login",
+        "/api/logout",
+        "/api/session",
+        "/api/brand/logo",
+        "/api/password-reset/status",
+        "/api/password-reset/check",
+        "/api/password-reset/request",
+        "/api/password-reset/confirm",
+    }
 
     def current_user(self) -> str | None:
         profile = load_profile()
@@ -3272,14 +3423,9 @@ class App(BaseHTTPRequestHandler):
             errors["current"] = "Escribe tu contraseña actual"
         elif not check_password(current, profile):
             errors["current"] = "Contraseña incorrecta"
-        if len(new) < 8:
-            errors["new"] = "Mínimo 8 caracteres"
-        elif not re.search(r"[A-Za-z]", new):
-            errors["new"] = "Debe incluir al menos una letra"
-        elif not re.search(r"\d", new):
-            errors["new"] = "Debe incluir al menos un número"
-        elif new == current:
-            errors["new"] = "La nueva contraseña debe ser distinta de la actual"
+        problem = new_password_error(new, current)
+        if problem:
+            errors["new"] = problem
         if new != confirm:
             errors["confirm"] = "Las contraseñas no coinciden"
         if errors:
@@ -3297,6 +3443,94 @@ class App(BaseHTTPRequestHandler):
             profile_username(profile),
             version,
         )
+
+    # --- Recuperacion de contraseña por correo ------------------------------
+    def request_password_reset(self, body: dict) -> None:
+        if too_many_reset_attempts(f"request:{self.client_address[0]}", 5):
+            self.send_json({"ok": False, "message": "Demasiados intentos. Espera unos minutos e inténtalo de nuevo."}, status=429)
+            return
+        identifier = str(body.get("identifier", "")).strip()[:120]
+        profile = load_profile()
+        email = (profile["email"] or "").strip()
+        known = bool(identifier) and (
+            identifier == profile_username(profile) or (bool(email) and identifier.lower() == email.lower())
+        )
+        if known and EMAIL_RE.match(email):
+            base = reset_base_url(self.headers.get("Host", ""))
+            if not smtp_configured():
+                print("Recuperacion de contraseña pedida, pero el envio de correos no esta configurado.")
+            elif not base:
+                print("Recuperacion de contraseña pedida, pero falta FINANZAS_PUBLIC_URL.")
+            else:
+                with db_connection() as conn:
+                    token = create_reset_token(conn)
+                if token:
+                    name = profile["first_name"] or profile_username(profile)
+                    # En segundo plano para que la respuesta tarde igual exista o no el usuario.
+                    threading.Thread(
+                        target=deliver_reset_email, args=(email, name, f"{base}/#reset={token}"), daemon=True
+                    ).start()
+        # Misma respuesta siempre: no revela si el usuario o el correo existen.
+        self.send_json(
+            {
+                "ok": True,
+                "message": "Si los datos coinciden con tu cuenta y tiene un correo registrado, te enviamos un enlace para "
+                f"cambiar la contraseña. Revisa tu bandeja y el spam. Vence en {RESET_TOKEN_MINUTES} minutos.",
+            }
+        )
+
+    def check_password_reset(self, query: dict) -> None:
+        token = (query.get("token") or [""])[0]
+        with db_connection() as conn:
+            valid = find_reset_token(conn, token) is not None
+        self.send_json({"valid": valid})
+
+    def confirm_password_reset(self, body: dict) -> None:
+        if too_many_reset_attempts(f"confirm:{self.client_address[0]}", 20):
+            self.send_json({"ok": False, "message": "Demasiados intentos. Espera unos minutos e inténtalo de nuevo."}, status=429)
+            return
+        token = str(body.get("token", ""))
+        new = str(body.get("new", ""))
+        confirm = str(body.get("confirm", ""))
+        errors: dict[str, str] = {}
+        problem = new_password_error(new)
+        if problem:
+            errors["new"] = problem
+        if new != confirm:
+            errors["confirm"] = "Las contraseñas no coinciden"
+        if errors:
+            self.send_validation_error(errors)
+            return
+        profile = load_profile()
+        with db_connection() as conn:
+            row = find_reset_token(conn, token)
+            if not row:
+                self.send_json({"ok": False, "message": "El enlace no es válido o ya venció. Pide uno nuevo."}, status=400)
+                return
+            now = int(time.time())
+            conn.execute("UPDATE password_resets SET used_at=? WHERE used_at IS NULL", (now,))
+            # Nueva version de sesion: se cierran todas las sesiones abiertas.
+            conn.execute(
+                "UPDATE profile SET password_hash=?, session_version=?, updated_at=? WHERE id=1",
+                (hash_password(new), int(profile["session_version"]) + 1, datetime.now().isoformat(timespec="seconds")),
+            )
+        self.send_json({"ok": True, "message": "Contraseña actualizada. Ya puedes iniciar sesión."})
+
+    def send_test_email(self) -> None:
+        email = (load_profile()["email"] or "").strip()
+        if not EMAIL_RE.match(email):
+            self.send_json({"ok": False, "message": "Primero guarda tu correo en esta página."}, status=400)
+            return
+        try:
+            send_email(
+                email,
+                "Correo de prueba de Finanzas Local",
+                "Este es un correo de prueba. Si lo recibiste, la recuperación de contraseña por correo funciona.\n",
+            )
+        except Exception as error:
+            self.send_json({"ok": False, "message": f"No se pudo enviar el correo: {error}"}, status=400)
+            return
+        self.send_json({"ok": True, "message": "Correo de prueba enviado. Revisa tu bandeja y el spam."})
 
     # --- Logo y color -------------------------------------------------------
     def update_brand_color(self, body: dict) -> None:
@@ -3365,6 +3599,12 @@ class App(BaseHTTPRequestHandler):
             self.handle_logout()
         elif parsed.path == "/api/profile/photo":
             self.upload_profile_photo()
+        elif parsed.path == "/api/password-reset/request":
+            self.request_password_reset(self.read_json())
+        elif parsed.path == "/api/password-reset/confirm":
+            self.confirm_password_reset(self.read_json())
+        elif parsed.path == "/api/profile/test-email":
+            self.send_test_email()
         elif parsed.path == "/api/backup/create":
             self.create_backup()
         elif parsed.path == "/api/backup/restore":
@@ -3698,6 +3938,10 @@ class App(BaseHTTPRequestHandler):
             self.send_json(build_profile_state())
         elif path == "/api/profile/photo":
             self.serve_profile_file(load_profile()["photo"])
+        elif path == "/api/password-reset/status":
+            self.send_json({"enabled": smtp_configured()})
+        elif path == "/api/password-reset/check":
+            self.check_password_reset(query)
         elif path == "/api/backup/status":
             self.send_json(build_backup_state())
         elif path == "/api/backup/export":

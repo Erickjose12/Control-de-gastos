@@ -212,7 +212,28 @@ https://ejestrada26.pythonanywhere.com
 
 Importante: no subas `data/finanzas.db` ni PDFs reales a GitHub. Para pruebas publicas usa datos demo o datos falsos.
 
-### 6. Llevar tus datos de la PC al servidor (y respaldos)
+### 6. Recuperar la contraseña por correo (opcional)
+
+Con esto, en la pantalla de acceso aparece «¿Olvidaste tu contraseña?»: se pide el usuario o el correo y se envia un enlace (vence en 30 minutos y se usa una sola vez) **al correo guardado en Perfil**. Para que funcione:
+
+1. Guarda tu correo en **Perfil > Correo y usuario**.
+2. Agrega estas variables al archivo WSGI (en PythonAnywhere las cuentas gratis solo pueden conectarse a `smtp.gmail.com`):
+
+```python
+os.environ["FINANZAS_PUBLIC_URL"] = "https://ejestrada26.pythonanywhere.com"   # obligatorio: es la direccion del enlace
+os.environ["FINANZAS_SMTP_HOST"] = "smtp.gmail.com"
+os.environ["FINANZAS_SMTP_PORT"] = "587"
+os.environ["FINANZAS_SMTP_USER"] = "tu-correo@gmail.com"
+os.environ["FINANZAS_SMTP_PASSWORD"] = "contraseña-de-aplicacion"
+```
+
+La contraseña de Gmail debe ser una **contraseña de aplicacion** (https://myaccount.google.com/apppasswords, requiere la verificacion en dos pasos), no la contraseña normal. Otras variables: `FINANZAS_SMTP_FROM` (remitente, por defecto el usuario) y `FINANZAS_SMTP_SECURITY` (`starttls`, `ssl` o `none`).
+
+3. Recarga la Web App y, en **Perfil > Correo y usuario**, presiona **Enviar correo de prueba** para comprobar que llega.
+
+Mientras no este configurado el correo, «¿Olvidaste tu contraseña?» avisa que falta configurarlo. En todos los campos de contraseña hay un ojito para verla u ocultarla.
+
+### 7. Llevar tus datos de la PC al servidor (y respaldos)
 
 En la app, entra a **Perfil > Respaldo y restauracion**:
 

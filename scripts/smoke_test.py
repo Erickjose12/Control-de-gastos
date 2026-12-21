@@ -151,6 +151,18 @@ def main() -> None:
         assert (server.TRANSACTION_FILES / "recibo.txt").read_text(encoding="utf-8") == "comprobante"
         assert result["safetyBackup"].endswith("antes-de-restaurar.zip"), result
 
+        # Recuperacion de contrasena: token de un solo uso (solo se guarda su hash) y enlace solo a direcciones confiables.
+        assert server.new_password_error("corta") and server.new_password_error("sololetras1".replace("1", "")) and not server.new_password_error("Valida1234")
+        with server.db_connection() as conn:
+            token = server.create_reset_token(conn)
+            assert token and server.find_reset_token(conn, token) is not None
+            assert token not in str(conn.execute("SELECT * FROM password_resets").fetchall())
+            conn.execute("UPDATE password_resets SET used_at=1")
+            assert server.find_reset_token(conn, token) is None
+        assert server.reset_base_url("127.0.0.1:8765") == "http://127.0.0.1:8765"
+        assert server.reset_base_url("sitio-ajeno.example") is None
+        assert not server.smtp_configured()
+
         print(json.dumps({"ok": True, "dashboard": dashboard["month"]}))
 
 

@@ -30,7 +30,56 @@
           <input name="password" type="password" autocomplete="current-password" required />
         </label>
         <button class="primary" type="submit">Entrar</button>
-        <p id="loginStatus" class="status"></p>
+        <button id="forgotPasswordLink" class="login-link" type="button">¿Olvidaste tu contraseña?</button>
+        <p id="loginStatus" class="status" role="status"></p>
+      </form>
+
+      <form id="resetRequestForm" class="login-card" hidden novalidate>
+        <div class="login-brand">
+          <span>F</span>
+          <div>
+            <strong>Finanzas Local</strong>
+            <small>Control privado</small>
+          </div>
+        </div>
+        <div>
+          <h1>Recuperar contraseña</h1>
+          <p>Escribe tu usuario o tu correo y te enviaremos un enlace para elegir una contraseña nueva.</p>
+        </div>
+        <label>
+          Usuario o correo
+          <input name="identifier" type="text" autocomplete="username" maxlength="120" required />
+        </label>
+        <button class="primary" type="submit">Enviar enlace</button>
+        <button class="login-link" type="button" data-login-panel="login">Volver a iniciar sesión</button>
+        <p id="resetRequestStatus" class="status" role="status"></p>
+      </form>
+
+      <form id="resetConfirmForm" class="login-card" hidden novalidate>
+        <div class="login-brand">
+          <span>F</span>
+          <div>
+            <strong>Finanzas Local</strong>
+            <small>Control privado</small>
+          </div>
+        </div>
+        <div>
+          <h1>Nueva contraseña</h1>
+          <p>Mínimo 8 caracteres, con al menos una letra y un número.</p>
+        </div>
+        <label>
+          Nueva contraseña
+          <input name="new" type="password" autocomplete="new-password" required />
+          <small class="field-error" data-error-for="new"></small>
+        </label>
+        <label>
+          Confirmar nueva contraseña
+          <input name="confirm" type="password" autocomplete="new-password" required />
+          <small class="field-error" data-error-for="confirm"></small>
+        </label>
+        <button class="primary" type="submit">Guardar contraseña</button>
+        <button class="login-link" type="button" data-login-panel="login">Volver a iniciar sesión</button>
+        <p id="resetConfirmStatus" class="status" role="status"></p>
       </form>
     </section>
     <div class="shell">
@@ -1257,6 +1306,13 @@
                     <button class="primary" type="submit">Guardar acceso</button>
                   </div>
                 </form>
+                <div class="backup-block">
+                  <h3>Recuperar la contraseña por correo</h3>
+                  <p id="mailStatusText" class="backup-hint"></p>
+                  <div class="backup-actions">
+                    <button id="mailTestBtn" class="ghost" type="button">Enviar correo de prueba</button>
+                  </div>
+                </div>
               </div>
             </article>
 

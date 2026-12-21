@@ -446,14 +446,62 @@ async function api(path, options = {}) {
   return res.json();
 }
 
+// Enlace de recuperacion: llega como #reset=TOKEN (en el fragmento no viaja al servidor) y se quita de la barra.
+let resetToken = null;
+{
+  const match = location.hash.match(/^#reset=([\w-]{20,200})$/);
+  if (match) {
+    resetToken = match[1];
+    history.replaceState(null, "", location.pathname + location.search);
+  }
+}
+
+function showLoginPanel(name) {
+  const forms = { login: "loginForm", request: "resetRequestForm", confirm: "resetConfirmForm" };
+  Object.entries(forms).forEach(([key, id]) => {
+    $(id).hidden = key !== name;
+  });
+  setTimeout(() => $(forms[name]).querySelector("input:not([type=hidden])")?.focus(), 50);
+}
+
+let resetMailEnabled = true;
+
+async function loadResetAvailability() {
+  try {
+    resetMailEnabled = Boolean((await (await fetch("/api/password-reset/status")).json()).enabled);
+  } catch (error) {
+    resetMailEnabled = true; // sin conexion: el servidor responde al enviar
+  }
+}
+
+async function validateResetToken() {
+  try {
+    const result = await (await fetch(`/api/password-reset/check?token=${encodeURIComponent(resetToken)}`)).json();
+    if (result.valid) return;
+  } catch (error) {
+    // Sin conexion: se deja intentar y el servidor responde al guardar.
+    return;
+  }
+  resetToken = null;
+  showLoginPanel("request");
+  $("resetRequestStatus").textContent = "Ese enlace ya no es válido o venció. Pide uno nuevo.";
+  $("resetRequestStatus").className = "status error";
+}
+
 function showLogin() {
   if (AUTH_DISABLED) {
     hideLogin();
     return;
   }
+  const wasHidden = $("loginScreen").hidden;
   $("loginScreen").hidden = false;
   $("loginForm").elements.password.value = "";
+  resetPasswordToggles($("loginScreen"));
+  if (!wasHidden) return; // varias peticiones pueden devolver 401 a la vez: no se reinicia el panel
   $("loginStatus").textContent = "";
+  showLoginPanel(resetToken ? "confirm" : "login");
+  loadResetAvailability();
+  if (resetToken) validateResetToken();
 }
 
 function hideLogin() {
@@ -470,6 +518,7 @@ async function boot() {
   } catch (error) {
     console.error(error);
   }
+  if (resetToken) showLogin(); // abrio el enlace de recuperacion con una sesion ya iniciada
 }
 
 function readableError(error) {
@@ -2368,6 +2417,142 @@ $("loginForm").addEventListener("submit", async (event) => {
     await load();
   } catch (error) {
     $("loginStatus").textContent = readableError(error);
+  }
+});
+
+// --- Recuperar contraseña desde la pantalla de acceso ---
+$("forgotPasswordLink").addEventListener("click", () => {
+  $("resetRequestStatus").textContent = "";
+  $("resetRequestStatus").className = "status";
+  const typed = $("loginForm").elements.username.value.trim();
+  if (typed) $("resetRequestForm").elements.identifier.value = typed;
+  const submit = $("resetRequestForm").querySelector('button[type="submit"]');
+  submit.disabled = !resetMailEnabled;
+  if (!resetMailEnabled) {
+    $("resetRequestStatus").className = "status error";
+    $("resetRequestStatus").textContent =
+      "El envío de correos todavía no está configurado en este servidor. Quien administre el sistema debe agregar las variables FINANZAS_SMTP_* (ver el README).";
+  }
+  showLoginPanel("request");
+});
+
+document.querySelectorAll("[data-login-panel]").forEach((button) => {
+  button.addEventListener("click", () => {
+    if (button.dataset.loginPanel === "login") resetToken = null;
+    showLoginPanel(button.dataset.loginPanel);
+  });
+});
+
+$("resetRequestForm").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const status = $("resetRequestStatus");
+  const submit = form.querySelector('button[type="submit"]');
+  submit.disabled = true;
+  status.className = "status";
+  status.textContent = "Enviando...";
+  try {
+    const result = await profileRequest("/api/password-reset/request", jsonRequest("POST", { identifier: form.elements.identifier.value }));
+    status.className = "status ok";
+    status.textContent = result.message;
+  } catch (error) {
+    status.className = "status error";
+    status.textContent = readableError(error);
+  } finally {
+    submit.disabled = false;
+  }
+});
+
+$("resetConfirmForm").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const status = $("resetConfirmStatus");
+  const submit = form.querySelector('button[type="submit"]');
+  submit.disabled = true;
+  status.className = "status";
+  status.textContent = "Guardando...";
+  try {
+    await profileRequest(
+      "/api/password-reset/confirm",
+      jsonRequest("POST", { token: resetToken, new: form.elements.new.value, confirm: form.elements.confirm.value }),
+    );
+    showFieldErrors(form);
+    form.reset();
+    status.textContent = "";
+    resetToken = null;
+    showLoginPanel("login");
+    $("loginStatus").className = "status ok";
+    $("loginStatus").textContent = "Contraseña actualizada. Ya puedes iniciar sesión.";
+    toast("Contraseña actualizada. Ya puedes iniciar sesión.");
+  } catch (error) {
+    showFieldErrors(form, error.errors);
+    status.className = "status error";
+    status.textContent = Object.keys(error.errors || {}).length ? "" : readableError(error);
+  } finally {
+    submit.disabled = false;
+  }
+});
+
+// --- Ver / ocultar contraseña (ojito en todos los campos de contraseña) ---
+const EYE_SHOW = `<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>`;
+const EYE_HIDE = `<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3l18 18"/><path d="M10.6 5.1A10.7 10.7 0 0 1 12 5c6.4 0 10 7 10 7a17.6 17.6 0 0 1-3.2 4.2M6.6 6.6A17.4 17.4 0 0 0 2 12s3.6 7 10 7a10.4 10.4 0 0 0 4.4-1"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/></svg>`;
+
+function addPasswordToggle(input) {
+  if (input.closest(".password-field")) return;
+  const wrapper = document.createElement("span");
+  wrapper.className = "password-field";
+  input.parentNode.insertBefore(wrapper, input);
+  wrapper.appendChild(input);
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "password-toggle";
+  button.setAttribute("aria-label", "Mostrar contraseña");
+  button.setAttribute("aria-pressed", "false");
+  button.innerHTML = EYE_SHOW;
+  button.addEventListener("click", () => {
+    const show = input.type === "password";
+    input.type = show ? "text" : "password";
+    button.setAttribute("aria-pressed", String(show));
+    button.setAttribute("aria-label", show ? "Ocultar contraseña" : "Mostrar contraseña");
+    button.innerHTML = show ? EYE_HIDE : EYE_SHOW;
+  });
+  wrapper.appendChild(button);
+}
+
+function resetPasswordToggles(scope) {
+  scope.querySelectorAll(".password-field").forEach((wrapper) => {
+    const input = wrapper.querySelector("input");
+    const button = wrapper.querySelector(".password-toggle");
+    input.type = "password";
+    button.setAttribute("aria-pressed", "false");
+    button.setAttribute("aria-label", "Mostrar contraseña");
+    button.innerHTML = EYE_SHOW;
+  });
+}
+
+document.querySelectorAll('input[type="password"]').forEach(addPasswordToggle);
+// Al limpiar un formulario o volver a mostrar el acceso, la contraseña vuelve a quedar oculta.
+document.addEventListener("reset", (event) => resetPasswordToggles(event.target));
+
+// --- Correo de recuperación (Perfil) ---
+function renderMailStatus() {
+  const enabled = Boolean(state.profile?.mail?.enabled);
+  $("mailStatusText").textContent = enabled
+    ? "Activa: desde la pantalla de acceso, «¿Olvidaste tu contraseña?» envía un enlace al correo guardado arriba. Usa el botón para comprobar que el correo llega."
+    : "No está configurada en este servidor (faltan las variables FINANZAS_SMTP_*, ver el README). Hasta entonces, «¿Olvidaste tu contraseña?» en el acceso avisará que falta configurarla.";
+  $("mailTestBtn").disabled = !enabled;
+}
+
+$("mailTestBtn").addEventListener("click", async () => {
+  const button = $("mailTestBtn");
+  button.disabled = true;
+  try {
+    const result = await profileRequest("/api/profile/test-email", { method: "POST" });
+    toast(result.message);
+  } catch (error) {
+    toast(readableError(error), { type: "error" });
+  } finally {
+    button.disabled = !state.profile?.mail?.enabled;
   }
 });
 
@@ -4459,6 +4644,7 @@ function renderProfile() {
   $("profilePhotoSave").hidden = profileDraft.photoFile === null;
   $("profilePhotoRemove").hidden = !profile.hasPhoto || profileDraft.photoFile !== null;
   renderBrandSection();
+  renderMailStatus();
 }
 
 async function loadProfile() {
