@@ -5566,7 +5566,8 @@ function applyPreferences(profile) {
   const previousTheme = state.theme;
   const chosen = sessionStorage.getItem(THEME_CHOICE_KEY);
   sessionStorage.removeItem(THEME_CHOICE_KEY);
-  applyTheme(chosen || theme || (profile.isOwner ? state.theme : "dark"));
+  // Las cuentas nuevas empiezan en claro; el dueño sin tema guardado conserva el del navegador.
+  applyTheme(chosen || theme || (profile.isOwner ? state.theme : "light"));
   if (state.theme !== previousTheme) redrawCharts();
   const changes = {};
   if (legacyOrder) changes.navOrder = currentNavOrder();
