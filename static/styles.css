@@ -4476,9 +4476,11 @@ td.empty-cell {
 }
 
 .login-card .status {
+  font-weight: 700;
   margin: 0;
   min-height: 0;
   padding: 0;
+  text-align: center;
 }
 
 .login-card .status:empty {

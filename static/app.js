@@ -498,6 +498,7 @@ function showLogin() {
   $("loginForm").elements.password.value = "";
   resetPasswordToggles($("loginScreen"));
   if (!wasHidden) return; // varias peticiones pueden devolver 401 a la vez: no se reinicia el panel
+  $("loginStatus").className = "status";
   $("loginStatus").textContent = "";
   showLoginPanel(resetToken ? "confirm" : "login");
   loadResetAvailability();
@@ -522,7 +523,7 @@ async function boot() {
 }
 
 function readableError(error) {
-  const text = String(error?.message || error || "Ocurrio un error");
+  const text = String(error?.message || error || "Ocurrió un error");
   const match = text.match(/<p>Message:\s*([^<]+)<\/p>/i);
   if (match) return match[1].replaceAll("..", ".");
   // Las respuestas de error en JSON ({"ok": false, "message": "..."}) se muestran solo con el mensaje.
@@ -2432,6 +2433,7 @@ $("loginForm").addEventListener("submit", async (event) => {
   event.preventDefault();
   const form = event.currentTarget;
   const data = Object.fromEntries(new FormData(form).entries());
+  $("loginStatus").className = "status";
   $("loginStatus").textContent = "Validando acceso...";
   try {
     const result = await api("/api/login", {
@@ -2440,10 +2442,11 @@ $("loginForm").addEventListener("submit", async (event) => {
       body: JSON.stringify(data),
       skipAuthRedirect: true,
     });
-    if (!result.ok) throw new Error(result.message || "No se pudo iniciar sesion");
+    if (!result.ok) throw new Error(result.message || "No se pudo iniciar sesión");
     // Se recarga para no arrastrar en pantalla datos, colores ni logo de otra cuenta.
     location.reload();
   } catch (error) {
+    $("loginStatus").className = "status error";
     $("loginStatus").textContent = readableError(error);
   }
 });
@@ -4694,7 +4697,7 @@ async function profileRequest(path, options = {}) {
   const res = await fetch(path, options);
   if (res.status === 401 && !AUTH_DISABLED) {
     showLogin();
-    throw new Error("La sesion vencio. Inicia sesion de nuevo.");
+    throw new Error("La sesión venció. Inicia sesión de nuevo.");
   }
   let data = {};
   try {
@@ -4703,7 +4706,7 @@ async function profileRequest(path, options = {}) {
     // Respuesta sin cuerpo JSON.
   }
   if (!res.ok) {
-    const failure = new Error(data.message || "No se pudo completar la accion");
+    const failure = new Error(data.message || "No se pudo completar la acción");
     failure.errors = data.errors || {};
     throw failure;
   }
