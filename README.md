@@ -233,7 +233,18 @@ La contraseña de Gmail debe ser una **contraseña de aplicacion** (https://myac
 
 Mientras no este configurado el correo, «¿Olvidaste tu contraseña?» avisa que falta configurarlo. En todos los campos de contraseña hay un ojito para verla u ocultarla.
 
-### 7. Llevar tus datos de la PC al servidor (y respaldos)
+### 7. Cuentas para otras personas
+
+En la pantalla de acceso está **Crear cuenta**. Cada cuenta tiene sus propios movimientos, comprobantes, perfil, colores y respaldos; nadie ve los datos de otro. La cuenta original (la tuya) es la de **administrador** y en **Perfil > Usuarios** puedes:
+
+- Dejar el registro **abierto** (por defecto: cualquiera que entre al sitio puede crear su cuenta) o **cerrarlo**.
+- Ver las cuentas creadas y **desactivarlas** (sus datos se conservan).
+
+Como administrador del servidor podrías abrir los archivos de las otras cuentas: conviene que quien se registre lo sepa. Las cuentas y categorías siguen siendo las de tu banco (GYT, BAC, Banrural).
+
+Los datos de las demás cuentas quedan en `data/users/` y sus respaldos en `backups/users/` (7 copias por cuenta; `FINANZAS_BACKUP_KEEP_USERS`). Máximo 20 cuentas (`FINANZAS_MAX_ACCOUNTS`). Tras 10 intentos de contraseña fallidos, esa conexión espera 10 minutos. En PythonAnywhere agrega al WSGI `os.environ["FINANZAS_TRUST_PROXY"] = "1"` para que ese límite distinga a cada visitante.
+
+### 8. Llevar tus datos de la PC al servidor (y respaldos)
 
 En la app, entra a **Perfil > Respaldo y restauracion**:
 

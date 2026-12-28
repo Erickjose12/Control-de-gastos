@@ -24,4 +24,7 @@ os.environ["FINANZAS_SESSION_SECRET"] = "CAMBIA_ESTE_TEXTO_LARGO_ALEATORIO"
 # os.environ["FINANZAS_SMTP_USER"] = "tu-correo@gmail.com"
 # os.environ["FINANZAS_SMTP_PASSWORD"] = "contraseña-de-aplicacion"
 
+# Para que el limite de intentos de inicio de sesion distinga a cada visitante detras del proxy.
+os.environ["FINANZAS_TRUST_PROXY"] = "1"
+
 from wsgi import application  # noqa: E402

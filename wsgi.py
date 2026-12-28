@@ -11,10 +11,11 @@ ROOT = Path(__file__).parent
 os.environ.setdefault("FINANZAS_DATA_DIR", str(ROOT / "data"))
 os.environ.setdefault("FINANZAS_HOST", "0.0.0.0")
 
-from server import App, MAX_RESTORE_BYTES, MAX_UPLOAD_BYTES, init_db  # noqa: E402
+from server import App, MAX_RESTORE_BYTES, MAX_UPLOAD_BYTES, init_all_accounts, init_db  # noqa: E402
 
 
 init_db()
+init_all_accounts()
 
 
 class WsgiApp(App):

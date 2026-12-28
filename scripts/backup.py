@@ -28,8 +28,10 @@ def main() -> None:
     if not server.DATA.exists():
         print(f"No existe la carpeta de datos ({server.DATA}); nada que respaldar.")
         return
-    backup = server.create_backup_file()
-    print(f"Respaldo guardado en: {server.BACKUP_DIR / backup['name']} ({backup['size'] / 1024:.1f} KB)")
+    for account in server.list_accounts():
+        with server.use_account(account):
+            backup = server.create_backup_file()
+            print(f"Respaldo guardado en: {server.backup_dir() / backup['name']} ({backup['size'] / 1024:.1f} KB)")
 
 
 if __name__ == "__main__":

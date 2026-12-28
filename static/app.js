@@ -457,7 +457,7 @@ let resetToken = null;
 }
 
 function showLoginPanel(name) {
-  const forms = { login: "loginForm", request: "resetRequestForm", confirm: "resetConfirmForm" };
+  const forms = { login: "loginForm", request: "resetRequestForm", confirm: "resetConfirmForm", register: "registerForm" };
   Object.entries(forms).forEach(([key, id]) => {
     $(id).hidden = key !== name;
   });
@@ -1525,7 +1525,7 @@ function setProfileTab(tab, focus = false) {
 document.querySelectorAll("[data-profile-tab]").forEach((btn) => {
   btn.addEventListener("click", () => setProfileTab(btn.dataset.profileTab));
   btn.addEventListener("keydown", (event) => {
-    const tabs = [...document.querySelectorAll("[data-profile-tab]")];
+    const tabs = [...document.querySelectorAll("[data-profile-tab]:not([hidden])")];
     const index = tabs.indexOf(btn);
     const next = { ArrowRight: index + 1, ArrowLeft: index - 1, Home: 0, End: tabs.length - 1 }[event.key];
     if (next === undefined) return;
@@ -2441,9 +2441,8 @@ $("loginForm").addEventListener("submit", async (event) => {
       skipAuthRedirect: true,
     });
     if (!result.ok) throw new Error(result.message || "No se pudo iniciar sesion");
-    $("loginStatus").textContent = "";
-    hideLogin();
-    await load();
+    // Se recarga para no arrastrar en pantalla datos, colores ni logo de otra cuenta.
+    location.reload();
   } catch (error) {
     $("loginStatus").textContent = readableError(error);
   }
@@ -2520,6 +2519,185 @@ $("resetConfirmForm").addEventListener("submit", async (event) => {
   } finally {
     submit.disabled = false;
   }
+});
+
+// --- Validación de correo y contraseña ---
+// Deben coincidir con EMAIL_RE y new_password_error en server.py.
+const EMAIL_PATTERN =
+  /^(?=[^@]{1,64}@)[A-Za-z0-9_%+'-]+(?:\.[A-Za-z0-9_%+'-]+)*@(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,24}$/;
+const PASSWORD_RULES = [
+  { text: "9 caracteres o más", test: (value) => value.length >= 9 && value.length <= 128 },
+  { text: "Una letra mayúscula", test: (value) => /\p{Lu}/u.test(value) },
+  { text: "Una letra minúscula", test: (value) => /\p{Ll}/u.test(value) },
+  { text: "Un número", test: (value) => /\p{Nd}/u.test(value) },
+  { text: "Un carácter especial (! @ # $ % …)", test: (value) => /[^\p{L}\p{N}\s]/u.test(value) },
+  {
+    text: "Sin tu usuario, tu correo ni secuencias como 12345",
+    test: (value, personal) => {
+      const lowered = value.toLowerCase();
+      const own = personal.map((item) => (item || "").split("@")[0].toLowerCase()).filter((item) => item.length >= 3);
+      return Boolean(value) && ![...own, "12345", "qwerty", "password", "contraseña"].some((word) => lowered.includes(word));
+    },
+  },
+];
+
+const meetsPasswordRules = (value, personal) => PASSWORD_RULES.every((rule) => rule.test(value, personal));
+
+// Lista de requisitos debajo del campo, que se va marcando mientras se escribe.
+function attachPasswordRules(input, getPersonal) {
+  const label = input.closest("label");
+  const list = document.createElement("ul");
+  list.className = "password-rules";
+  list.id = `${input.form.id}-${input.name}-reglas`;
+  list.innerHTML = PASSWORD_RULES.map((rule) => `<li>${escapeHtml(rule.text)}</li>`).join("");
+  input.setAttribute("aria-label", label.firstChild.textContent.trim());
+  input.setAttribute("aria-describedby", list.id);
+  label.appendChild(list);
+  const update = () => {
+    const personal = getPersonal();
+    [...list.children].forEach((item, index) => item.classList.toggle("met", PASSWORD_RULES[index].test(input.value, personal)));
+  };
+  input.form.addEventListener("input", update);
+  input.form.addEventListener("reset", () => setTimeout(update));
+}
+
+const registerPersonal = () => {
+  const fields = $("registerForm").elements;
+  return [fields.username.value.trim(), fields.email.value.trim()];
+};
+attachPasswordRules($("registerForm").elements.password, registerPersonal);
+attachPasswordRules($("resetConfirmForm").elements.new, () => []);
+attachPasswordRules($("profilePasswordForm").elements.new, () => [state.profile?.username, state.profile?.email]);
+
+const REGISTER_CHECKS = {
+  firstName: (value) => (value.trim().length < 2 ? "Escribe tu nombre" : ""),
+  lastName: (value) => (value.trim().length < 2 ? "Escribe tu apellido" : ""),
+  email: (value) => (EMAIL_PATTERN.test(value.trim()) ? "" : "Escribe un correo válido, por ejemplo nombre@dominio.com"),
+  username: (value) =>
+    /^[A-Za-z0-9._-]{3,40}$/.test(value.trim()) ? "" : "Entre 3 y 40 caracteres: letras, números, punto, guion o guion bajo",
+  password: (value) => (meetsPasswordRules(value, registerPersonal()) ? "" : "La contraseña aún no cumple todos los requisitos"),
+  confirm: (value) => (value && value === $("registerForm").elements.password.value ? "" : "Las contraseñas no coinciden"),
+};
+
+function registerErrors(form) {
+  const errors = {};
+  Object.entries(REGISTER_CHECKS).forEach(([name, check]) => {
+    const message = check(form.elements[name].value);
+    if (message) errors[name] = message;
+  });
+  return errors;
+}
+
+function setRegisterError(input, message) {
+  const small = $("registerForm").querySelector(`[data-error-for="${input.name}"]`);
+  small.textContent = message;
+  input.setAttribute("aria-invalid", message ? "true" : "false");
+}
+
+// Cada campo se revisa al salir de él; al corregirlo desaparece el aviso.
+$("registerForm").addEventListener("focusout", (event) => {
+  const check = REGISTER_CHECKS[event.target.name];
+  if (check && event.target.value) setRegisterError(event.target, check(event.target.value));
+});
+$("registerForm").addEventListener("input", (event) => {
+  const check = REGISTER_CHECKS[event.target.name];
+  if (check && event.target.getAttribute("aria-invalid") === "true" && !check(event.target.value)) setRegisterError(event.target, "");
+});
+
+// --- Crear cuenta desde la pantalla de acceso ---
+$("registerLink").addEventListener("click", async () => {
+  const status = $("registerStatus");
+  const submit = $("registerForm").querySelector('button[type="submit"]');
+  status.className = "status";
+  status.textContent = "";
+  showFieldErrors($("registerForm"));
+  showLoginPanel("register");
+  let mode = "abierto";
+  try {
+    mode = (await (await fetch("/api/register/status")).json()).mode || mode;
+  } catch (error) {
+    // Sin conexion: el servidor respondera al enviar.
+  }
+  submit.disabled = mode === "cerrado";
+  if (mode === "cerrado") {
+    status.className = "status error";
+    status.textContent = "Por ahora no se pueden crear cuentas nuevas. Pide acceso al administrador.";
+  }
+});
+
+$("registerForm").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const status = $("registerStatus");
+  const submit = form.querySelector('button[type="submit"]');
+  const errors = registerErrors(form);
+  showFieldErrors(form, errors);
+  if (Object.keys(errors).length) {
+    status.className = "status error";
+    status.textContent = "Revisa los datos marcados.";
+    form.elements[Object.keys(errors)[0]].focus();
+    return;
+  }
+  submit.disabled = true;
+  status.className = "status";
+  status.textContent = "Creando tu cuenta...";
+  try {
+    await profileRequest("/api/register", jsonRequest("POST", Object.fromEntries(new FormData(form))));
+    location.reload();
+  } catch (error) {
+    showFieldErrors(form, error.errors);
+    status.className = "status error";
+    status.textContent = Object.keys(error.errors || {}).length ? "Revisa los datos marcados." : readableError(error);
+    submit.disabled = false;
+  }
+});
+
+// --- Usuarios (solo el administrador) ---
+function renderAccounts(data) {
+  $("signupMode").value = data.mode;
+  $("accountList").innerHTML = data.accounts.length
+    ? data.accounts
+        .map(
+          (account) => `
+          <li>
+            <div>
+              <strong>${escapeHtml(account.name || account.username)}</strong>
+              <small>${escapeHtml(account.username)} · ${escapeHtml(account.email)}${account.active ? "" : " · desactivada"}</small>
+            </div>
+            <button class="ghost" type="button" data-account="${escapeHtml(account.id)}" data-active="${account.active ? "0" : "1"}">${account.active ? "Desactivar" : "Activar"}</button>
+          </li>`,
+        )
+        .join("")
+    : '<li class="account-empty">Todavía no hay otras cuentas.</li>';
+}
+
+async function loadAccounts() {
+  try {
+    renderAccounts(await api("/api/accounts"));
+  } catch (error) {
+    // Sin permiso o sin sesion: la pestaña queda como esta.
+  }
+}
+
+async function accountsAction(path, body, message) {
+  try {
+    renderAccounts(await profileRequest(path, jsonRequest("POST", body)));
+    if (message) toast(message);
+  } catch (error) {
+    toast(readableError(error), { type: "error" });
+    loadAccounts();
+  }
+}
+
+$("signupMode").addEventListener("change", (event) =>
+  accountsAction("/api/accounts/settings", { mode: event.target.value }, "Registro actualizado."),
+);
+$("accountList").addEventListener("click", (event) => {
+  const button = event.target.closest("[data-account]");
+  if (!button) return;
+  const active = button.dataset.active === "1";
+  if (!active && !confirm("¿Desactivar esta cuenta? No podrá entrar, pero sus datos se conservan.")) return;
+  accountsAction("/api/accounts/status", { id: button.dataset.account, active }, active ? "Cuenta activada." : "Cuenta desactivada.");
 });
 
 // --- Ver / ocultar contraseña (ojito en todos los campos de contraseña) ---
@@ -4573,11 +4751,6 @@ function textOnColor(hex) {
   return contrastWhite >= contrastDark ? "#ffffff" : "#111318";
 }
 
-function formatDpi(value) {
-  const digits = String(value).replace(/\D/g, "").slice(0, 13);
-  return [digits.slice(0, 4), digits.slice(4, 9), digits.slice(9, 13)].filter(Boolean).join(" ");
-}
-
 function setProfileStatus(element, text, kind = "") {
   element.textContent = text || "";
   element.classList.toggle("ok", kind === "ok");
@@ -4600,7 +4773,8 @@ function fillProfileForms() {
   data.firstName.value = profile.firstName;
   data.lastName.value = profile.lastName;
   data.phone.value = profile.phone;
-  data.dpi.value = formatDpi(profile.dpi);
+  $("profileInfoEmail").value = profile.email;
+  $("profileInfoUsername").value = profile.username;
   const login = $("profileLoginForm").elements;
   login.email.value = profile.email;
   login.username.value = profile.username;
@@ -4674,6 +4848,15 @@ function renderProfile() {
   $("profilePhotoRemove").hidden = !profile.hasPhoto || profileDraft.photoFile !== null;
   renderBrandSection();
   renderMailStatus();
+  renderOwnerOptions(Boolean(profile.isOwner));
+}
+
+function renderOwnerOptions(isOwner) {
+  $("profileTab-usuarios").hidden = !isOwner;
+  // Solo el administrador puede traer el acceso de otro equipo al restaurar.
+  $("backupKeepProfile").closest("label").hidden = !isOwner;
+  if (isOwner) loadAccounts();
+  else if (sessionStorage.getItem("finanzas-profile-tab") === "usuarios") setProfileTab("datos");
 }
 
 async function loadProfile() {
@@ -4757,9 +4940,7 @@ $("profilePhotoRemove").addEventListener("click", async () => {
 });
 
 // --- Datos personales ---
-$("profileDataForm").elements.dpi.addEventListener("input", (event) => {
-  event.target.value = formatDpi(event.target.value);
-});
+$("profileGoAccess").addEventListener("click", () => setProfileTab("acceso"));
 
 $("profileDataForm").addEventListener("submit", async (event) => {
   event.preventDefault();

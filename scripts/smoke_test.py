@@ -152,7 +152,7 @@ def main() -> None:
         assert result["safetyBackup"].endswith("antes-de-restaurar.zip"), result
 
         # Recuperacion de contrasena: token de un solo uso (solo se guarda su hash) y enlace solo a direcciones confiables.
-        assert server.new_password_error("corta") and server.new_password_error("sololetras1".replace("1", "")) and not server.new_password_error("Valida1234")
+        assert server.new_password_error("corta") and server.new_password_error("sololetras1".replace("1", "")) and server.new_password_error("Valida1234") and not server.new_password_error("Valida#2468")
         with server.db_connection() as conn:
             token = server.create_reset_token(conn)
             assert token and server.find_reset_token(conn, token) is not None

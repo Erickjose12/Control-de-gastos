@@ -2684,6 +2684,70 @@ td select {
   flex-wrap: wrap;
 }
 
+.login-signup {
+  align-items: center;
+  color: var(--muted);
+  display: flex;
+  flex-wrap: wrap;
+  font-size: 14px;
+  gap: 4px;
+  justify-content: center;
+}
+
+.login-grid {
+  align-items: start;
+  display: grid;
+  gap: 12px;
+  grid-template-columns: 1fr 1fr;
+}
+
+.login-grid input {
+  min-width: 0;
+  width: 100%;
+}
+
+/* El formulario de registro es alto: la pantalla de acceso debe poder desplazarse. */
+.login-screen {
+  overflow-y: auto;
+}
+
+.login-screen .login-card {
+  margin: auto;
+}
+
+.login-card-wide {
+  gap: 14px;
+}
+
+.account-list {
+  display: grid;
+  gap: 10px;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.account-list li {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-content: space-between;
+}
+
+.account-list small,
+.account-empty {
+  color: var(--muted);
+  display: block;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 420px) {
+  .login-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
 .report-breakdown {
   display: grid;
   gap: 16px;
@@ -4432,6 +4496,58 @@ td.empty-cell {
 .login-card .field-error {
   color: var(--red);
   font-weight: 600;
+}
+
+.login-card input[aria-invalid="true"] {
+  border-color: var(--red);
+}
+
+.login-card .form-note {
+  font-size: 12px;
+  margin-top: 6px;
+}
+
+.profile-form input[readonly] {
+  color: var(--muted);
+  cursor: default;
+  opacity: 0.85;
+}
+
+.profile-note {
+  color: var(--muted);
+  font-size: 13px;
+  grid-column: 1 / -1;
+  margin: 0;
+}
+
+/* La lista alarga un campo: el de al lado no debe estirarse para igualarlo. */
+.profile-form > label {
+  align-content: start;
+}
+
+.password-rules {
+  color: var(--muted);
+  display: grid;
+  font-size: 12px;
+  font-weight: 500;
+  gap: 3px;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.password-rules li::before {
+  content: "○";
+  display: inline-block;
+  width: 1.4em;
+}
+
+.password-rules li.met {
+  color: var(--green);
+}
+
+.password-rules li.met::before {
+  content: "✓";
 }
 
 .password-field {

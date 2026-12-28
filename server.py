@@ -3,6 +3,8 @@ from __future__ import annotations
 import csv
 import base64
 import calendar
+import contextvars
+import functools
 import socket
 import hashlib
 import hmac
@@ -216,7 +218,7 @@ PDF_MONEY_RE = re.compile(r"-?\s*Q?\s*\d{1,3}(?:,\d{3})*(?:\.\d{2})|-?\s*Q?\s*\d
 
 
 def connect() -> sqlite3.Connection:
-    conn = sqlite3.connect(DB)
+    conn = sqlite3.connect(db_path())
     conn.row_factory = sqlite3.Row
     return conn
 
@@ -267,13 +269,9 @@ def finish_jobs_migration(conn: sqlite3.Connection) -> None:
 
 
 def init_db() -> None:
-    DATA.mkdir(parents=True, exist_ok=True)
-    WEDDING_FILES.mkdir(parents=True, exist_ok=True)
-    HOUSE_FILES.mkdir(parents=True, exist_ok=True)
-    TRANSACTION_FILES.mkdir(parents=True, exist_ok=True)
-    DEBT_FILES.mkdir(parents=True, exist_ok=True)
-    JOB_FILES.mkdir(parents=True, exist_ok=True)
-    PROFILE_FILES.mkdir(parents=True, exist_ok=True)
+    data_dir().mkdir(parents=True, exist_ok=True)
+    for folder in attachment_folders():
+        folder.mkdir(parents=True, exist_ok=True)
     with db_connection() as conn:
         migrate_jobs_schema_begin(conn)
         conn.executescript(
@@ -622,13 +620,13 @@ def init_db() -> None:
         ensure_column(conn, "wedding_payments", "transaction_id", "INTEGER")
         migrate_existing_data(conn)
         migrate_usd_amount_backfill(conn)
-        if not DEMO_MODE:
+        if not DEMO_MODE and account_id() is None:
             migrate_wedding_data(conn)
         migrate_recurring_accounts(conn)
         migrate_savings_and_funds(conn)
         migrate_fondos_into_ahorros(conn)
         migrate_attachment_paths(conn)
-        if DEMO_MODE:
+        if DEMO_MODE and account_id() is None:
             seed_recurring_expenses(conn)
             seed_demo_data(conn)
 
@@ -757,7 +755,7 @@ def migrate_savings_and_funds(conn: sqlite3.Connection) -> None:
         pending = conn.execute(
             "SELECT 1 FROM transactions WHERE account=? AND ahorro_id IS NULL LIMIT 1", (SAVINGS_ACCOUNT,)
         ).fetchone()
-        if DEMO_MODE or pending:
+        if (DEMO_MODE and account_id() is None) or pending:
             cur = conn.execute(
                 "INSERT INTO ahorros (type, name, bank, account, initial_balance, created_at) VALUES ('Ahorro', ?, ?, ?, 0, ?)",
                 ("Ahorro Banrural", "Banrural", SAVINGS_ACCOUNT, now),
@@ -778,7 +776,7 @@ def migrate_savings_and_funds(conn: sqlite3.Connection) -> None:
             "SELECT 1 FROM transactions WHERE account=? AND type='Transferencia' AND category=? AND ahorro_id IS NULL LIMIT 1",
             (FUND_ACCOUNT, FUND_CATEGORY),
         ).fetchone()
-        if DEMO_MODE or pending:
+        if (DEMO_MODE and account_id() is None) or pending:
             initial = DEMO_FUND_INITIAL_BALANCE if DEMO_MODE else FUND_INITIAL_BALANCE
             monthly = DEMO_FUND_MONTHLY_AMOUNT if DEMO_MODE else FUND_MONTHLY_AMOUNT
             cur = conn.execute(
@@ -2457,12 +2455,21 @@ def save_attachment(base_dir: Path, prefix: str, file: dict) -> tuple[str, Path,
 
 def stored_path(file_path: Path) -> str:
     """Ruta relativa a DATA para guardar en la base, siempre con "/" (funciona igual en Windows y Linux)."""
-    return file_path.relative_to(DATA).as_posix()
+    return file_path.relative_to(data_dir()).as_posix()
 
 
 def attachment_file(relative_path: str) -> Path:
     """Archivo real de una ruta guardada; acepta las rutas con "\\" que se guardaron en Windows."""
-    return DATA / relative_path.replace("\\", "/")
+    base = data_dir()
+    candidate = base / relative_path.replace("\\", "/")
+    try:
+        inside = candidate.resolve().relative_to(base.resolve())
+    except ValueError:
+        return base / "_ruta_no_permitida"
+    # La cuenta del dueño contiene las carpetas de las demas: tampoco puede entrar en ellas.
+    if account_id() is None and inside.parts and inside.parts[0].lower() == "users":
+        return base / "_ruta_no_permitida"
+    return candidate
 
 
 def delete_attachment(base_dir: Path, relative_path: str | None) -> None:
@@ -2477,47 +2484,47 @@ def delete_attachment(base_dir: Path, relative_path: str | None) -> None:
 
 
 def save_wedding_attachment(expense_id: int, file: dict) -> tuple[str, Path, str]:
-    return save_attachment(WEDDING_FILES, f"{expense_id}_", file)
+    return save_attachment(user_path(WEDDING_FILES), f"{expense_id}_", file)
 
 
 def save_wedding_payment_attachment(payment_id: int, file: dict) -> tuple[str, Path, str]:
-    return save_attachment(WEDDING_FILES, f"payment_{payment_id}_", file)
+    return save_attachment(user_path(WEDDING_FILES), f"payment_{payment_id}_", file)
 
 
 def save_house_attachment(payment_id: int, file: dict) -> tuple[str, Path, str]:
-    return save_attachment(HOUSE_FILES, f"{payment_id}_", file)
+    return save_attachment(user_path(HOUSE_FILES), f"{payment_id}_", file)
 
 
 def save_transaction_attachment(transaction_id: int, file: dict) -> tuple[str, Path, str]:
-    return save_attachment(TRANSACTION_FILES, f"{transaction_id}_", file)
+    return save_attachment(user_path(TRANSACTION_FILES), f"{transaction_id}_", file)
 
 
 def save_debt_payment_attachment(payment_id: int, file: dict) -> tuple[str, Path, str]:
-    return save_attachment(DEBT_FILES, f"payment_{payment_id}_", file)
+    return save_attachment(user_path(DEBT_FILES), f"payment_{payment_id}_", file)
 
 
 def save_job_payment_attachment(payment_id: int, file: dict) -> tuple[str, Path, str]:
-    return save_attachment(JOB_FILES, f"payment_{payment_id}_", file)
+    return save_attachment(user_path(JOB_FILES), f"payment_{payment_id}_", file)
 
 
 def delete_job_attachment(relative_path: str | None) -> None:
-    delete_attachment(JOB_FILES, relative_path)
+    delete_attachment(user_path(JOB_FILES), relative_path)
 
 
 def delete_wedding_attachment(relative_path: str | None) -> None:
-    delete_attachment(WEDDING_FILES, relative_path)
+    delete_attachment(user_path(WEDDING_FILES), relative_path)
 
 
 def delete_house_attachment(relative_path: str | None) -> None:
-    delete_attachment(HOUSE_FILES, relative_path)
+    delete_attachment(user_path(HOUSE_FILES), relative_path)
 
 
 def delete_transaction_attachment(relative_path: str | None) -> None:
-    delete_attachment(TRANSACTION_FILES, relative_path)
+    delete_attachment(user_path(TRANSACTION_FILES), relative_path)
 
 
 def delete_debt_attachment(relative_path: str | None) -> None:
-    delete_attachment(DEBT_FILES, relative_path)
+    delete_attachment(user_path(DEBT_FILES), relative_path)
 
 
 # ---------------------------------------------------------------------------
@@ -2541,7 +2548,11 @@ IMAGE_TYPES = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png",
 MAX_PHOTO_BYTES = 3 * 1024 * 1024
 MAX_LOGO_BYTES = 2 * 1024 * 1024
 USERNAME_RE = re.compile(r"^[A-Za-z0-9._-]{3,40}$")
-EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+# nombre@dominio.ext: sin espacios, sin puntos al inicio, al final o seguidos, y con extension de letras.
+EMAIL_RE = re.compile(
+    r"^(?=[^@]{1,64}@)[A-Za-z0-9_%+'-]+(?:\.[A-Za-z0-9_%+'-]+)*"
+    r"@(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,24}$"
+)
 PHONE_RE = re.compile(r"^\+?[\d\s()-]{8,20}$")
 HEX_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
 NAME_PARTICLES = {"de", "del", "la", "las", "los", "y", "san", "santa"}
@@ -2593,7 +2604,8 @@ def check_password(password: str, profile: dict) -> bool:
     stored = profile.get("password_hash")
     if stored:
         return verify_password_hash(password, stored)
-    return password_matches(password)
+    # La contraseña de las variables de entorno solo abre la cuenta del dueño.
+    return account_id() is None and password_matches(password)
 
 
 def short_name(first: str, last: str) -> str:
@@ -2621,16 +2633,13 @@ def validate_profile_data(body: dict) -> tuple[dict, dict]:
     first = str(body.get("firstName", "")).strip()
     last = str(body.get("lastName", "")).strip()
     phone = str(body.get("phone", "")).strip()
-    dpi = str(body.get("dpi", "")).strip()
     if not 2 <= len(first) <= 80:
         errors["firstName"] = "Escribe tu nombre"
     if not 2 <= len(last) <= 80:
         errors["lastName"] = "Escribe tu apellido"
     if phone and not PHONE_RE.match(phone):
         errors["phone"] = "Teléfono no válido (ej. 5555 1234 o +502 5555 1234)"
-    if dpi and len(digits_only(dpi)) != 13:
-        errors["dpi"] = "El DPI debe tener 13 dígitos (ej. 1234 56789 0101)"
-    clean = {"first_name": first, "last_name": last, "phone": phone or None, "dpi": digits_only(dpi) or None}
+    clean = {"first_name": first, "last_name": last, "phone": phone or None}
     return clean, errors
 
 
@@ -2657,9 +2666,9 @@ def save_profile_image(prefix: str, file: dict | None, max_bytes: int, label: st
         raise ValueError(f"{label} pesa más de {max_bytes // (1024 * 1024)} MB")
     if not image_matches_type(data, suffix):
         raise ValueError("El archivo no es una imagen válida")
-    PROFILE_FILES.mkdir(parents=True, exist_ok=True)
+    user_path(PROFILE_FILES).mkdir(parents=True, exist_ok=True)
     name = f"{prefix}_{secrets.token_hex(8)}{suffix}"
-    (PROFILE_FILES / name).write_bytes(data)
+    (user_path(PROFILE_FILES) / name).write_bytes(data)
     return f"{PROFILE_FILES.name}/{name}"
 
 
@@ -2784,13 +2793,13 @@ def build_profile_state() -> dict:
         "fullName": " ".join(part for part in (first, last) if part),
         "initials": profile_initials(profile),
         "phone": profile["phone"] or "",
-        "dpi": profile["dpi"] or "",
         "email": profile["email"] or "",
         "username": profile_username(profile),
         "hasPhoto": bool(profile["photo"]),
         "photoVersion": Path(profile["photo"]).name if profile["photo"] else "",
         "brand": build_brand_state(),
         "mail": {"enabled": smtp_configured(), "publicUrl": bool(PUBLIC_URL)},
+        "isOwner": account_id() is None,
     }
 
 
@@ -2840,6 +2849,27 @@ def send_email(to: str, subject: str, body: str) -> None:
         client.send_message(message)
 
 
+LOGIN_MAX_FAILURES = 10  # por IP cada 10 minutos
+TRUST_PROXY = os.environ.get("FINANZAS_TRUST_PROXY", "1" if "PYTHONANYWHERE_DOMAIN" in os.environ else "").lower() in {"1", "true", "yes"}
+
+
+def recent_attempts(key: str, window: int = 600) -> int:
+    now = time.time()
+    with _reset_hits_lock:
+        return sum(1 for moment in _reset_hits.get(key, []) if now - moment < window)
+
+
+def account_for_token(token: str) -> tuple[bool, str | None]:
+    """Cuenta a la que pertenece un enlace de recuperacion vigente."""
+    for account in list_accounts():
+        if not account_active(account):
+            continue
+        with use_account(account), db_connection() as conn:
+            if find_reset_token(conn, token) is not None:
+                return True, account
+    return False, None
+
+
 def too_many_reset_attempts(key: str, limit: int, window: int = 600) -> bool:
     now = time.time()
     with _reset_hits_lock:
@@ -2865,13 +2895,34 @@ def reset_base_url(host_header: str) -> str | None:
     return None
 
 
-def new_password_error(new: str, current: str | None = None) -> str | None:
-    if len(new) < 8:
-        return "Mínimo 8 caracteres"
-    if not re.search(r"[A-Za-z]", new):
-        return "Debe incluir al menos una letra"
-    if not re.search(r"\d", new):
+PASSWORD_MIN = 9
+PASSWORD_OBVIOUS = ("12345", "qwerty", "password", "contraseña")
+
+
+def new_password_error(new: str, current: str | None = None, personal: tuple[str, ...] = ()) -> str | None:
+    """Reglas de contraseña fuerte. Debe coincidir con PASSWORD_RULES en static/app.js.
+
+    Solo se aplican al crear o cambiar una contraseña: las que ya existen siguen sirviendo para entrar.
+    """
+    if len(new) < PASSWORD_MIN:
+        return f"Mínimo {PASSWORD_MIN} caracteres"
+    if len(new) > 128:
+        return "Máximo 128 caracteres"
+    if not any(char.islower() for char in new):
+        return "Debe incluir al menos una letra minúscula"
+    if not any(char.isupper() for char in new):
+        return "Debe incluir al menos una letra mayúscula"
+    if not any(char.isdigit() for char in new):
         return "Debe incluir al menos un número"
+    if not any(not char.isalnum() and not char.isspace() for char in new):
+        return "Debe incluir al menos un carácter especial (por ejemplo ! @ # $ %)"
+    lowered = new.lower()
+    # Del correo solo se compara lo que va antes de la arroba.
+    own = [value.split("@")[0].lower() for value in personal if value]
+    if any(len(value) >= 3 and value in lowered for value in own):
+        return "No uses tu usuario ni tu correo dentro de la contraseña"
+    if any(word in lowered for word in PASSWORD_OBVIOUS):
+        return "Evita secuencias fáciles de adivinar como 12345, qwerty o password"
     if current is not None and new == current:
         return "La nueva contraseña debe ser distinta de la actual"
     return None
@@ -2936,7 +2987,8 @@ MAX_RESTORE_FILES = 5000
 BACKUP_NAME_RE = re.compile(r"^finanzas-backup-\d{4}-\d{2}-\d{2}_\d{6}(-[a-z-]+)?\.zip$")
 
 _auto_backup_lock = threading.Lock()
-_auto_backup_checked = 0.0
+_auto_backup_checked: dict[str | None, float] = {}
+BACKUP_KEEP_USERS = int(os.environ.get("FINANZAS_BACKUP_KEEP_USERS", "7") or 7)
 _restore_lock = threading.Lock()
 
 
@@ -2945,14 +2997,14 @@ class RestoreError(Exception):
 
 
 def attachment_folders() -> list[Path]:
-    return [WEDDING_FILES, HOUSE_FILES, TRANSACTION_FILES, DEBT_FILES, JOB_FILES, PROFILE_FILES]
+    return [user_path(folder) for folder in (WEDDING_FILES, HOUSE_FILES, TRANSACTION_FILES, DEBT_FILES, JOB_FILES, PROFILE_FILES)]
 
 
 def snapshot_database(dest: Path) -> None:
-    if not DB.exists():
+    if not db_path().exists():
         sqlite3.connect(dest).close()
         return
-    source = sqlite3.connect(DB)
+    source = sqlite3.connect(db_path())
     try:
         target = sqlite3.connect(dest)
         try:
@@ -3000,10 +3052,10 @@ def write_backup_zip(target) -> dict:
 
 
 def list_backups() -> list[dict]:
-    if not BACKUP_DIR.is_dir():
+    if not backup_dir().is_dir():
         return []
     items = []
-    for path in BACKUP_DIR.glob("finanzas-backup-*.zip"):
+    for path in backup_dir().glob("finanzas-backup-*.zip"):
         if not BACKUP_NAME_RE.match(path.name):
             continue
         stat = path.stat()
@@ -3020,31 +3072,31 @@ def list_backups() -> list[dict]:
 
 
 def create_backup_file(label: str = "") -> dict:
-    BACKUP_DIR.mkdir(parents=True, exist_ok=True)
+    backup_dir().mkdir(parents=True, exist_ok=True)
     suffix = f"-{label}" if label else ""
     name = f"finanzas-backup-{datetime.now():%Y-%m-%d_%H%M%S}{suffix}.zip"
-    path = BACKUP_DIR / name
-    partial = BACKUP_DIR / (name + ".part")
+    path = backup_dir() / name
+    partial = backup_dir() / (name + ".part")
     try:
         write_backup_zip(partial)
         partial.replace(path)
     except Exception:
         partial.unlink(missing_ok=True)
         raise
-    for old in list_backups()[BACKUP_KEEP:]:
-        (BACKUP_DIR / old["name"]).unlink(missing_ok=True)
+    keep = BACKUP_KEEP if account_id() is None else BACKUP_KEEP_USERS
+    for old in list_backups()[keep:]:
+        (backup_dir() / old["name"]).unlink(missing_ok=True)
     return next(item for item in list_backups() if item["name"] == name)
 
 
 def maybe_auto_backup() -> None:
     """Crea un respaldo en segundo plano si el ultimo tiene mas de AUTO_BACKUP_HOURS horas."""
-    global _auto_backup_checked
     if not AUTO_BACKUP:
         return
     now = time.time()
-    if now - _auto_backup_checked < 600:
+    if now - _auto_backup_checked.get(account_id(), 0.0) < 600:
         return
-    _auto_backup_checked = now
+    _auto_backup_checked[account_id()] = now
     latest = list_backups()
     if latest and now - datetime.fromisoformat(latest[0]["createdAt"]).timestamp() < AUTO_BACKUP_HOURS * 3600:
         return
@@ -3059,7 +3111,8 @@ def maybe_auto_backup() -> None:
         finally:
             _auto_backup_lock.release()
 
-    threading.Thread(target=job, daemon=True).start()
+    # Los hilos no heredan la cuenta actual: se copia el contexto.
+    threading.Thread(target=contextvars.copy_context().run, args=(job,), daemon=True).start()
 
 
 def build_backup_state() -> dict:
@@ -3143,8 +3196,8 @@ def restore_from_zip(zip_path: Path, keep_profile: bool = True) -> dict:
     if not _restore_lock.acquire(blocking=False):
         raise RestoreError("Ya hay una restauracion en curso.")
     stamp = datetime.now().strftime("%Y%m%d%H%M%S%f")
-    staging = DATA / f"_restore_staging_{stamp}"
-    old_dir = DATA / f"_restore_old_{stamp}"
+    staging = data_dir() / f"_restore_staging_{stamp}"
+    old_dir = data_dir() / f"_restore_old_{stamp}"
     swapped: list[tuple[Path, Path | None]] = []  # (ruta nueva en su lugar, donde quedo lo anterior)
     try:
         if not zipfile.is_zipfile(zip_path):
@@ -3169,14 +3222,14 @@ def restore_from_zip(zip_path: Path, keep_profile: bool = True) -> dict:
         old_dir.mkdir(parents=True)
         try:
             for suffix in ("", "-wal", "-shm"):
-                current = DB.with_name(DB.name + suffix)
+                current = db_path().with_name(db_path().name + suffix)
                 if current.exists():
                     os.replace(current, old_dir / current.name)
                     swapped.append((current, old_dir / current.name))
-            os.replace(staged_db, DB)
-            swapped.append((DB, None))
+            os.replace(staged_db, db_path())
+            swapped.append((db_path(), None))
             for folder in attachment_folders():
-                if keep_profile and folder == PROFILE_FILES:
+                if keep_profile and folder == user_path(PROFILE_FILES):
                     continue
                 kept = None
                 if folder.exists():
@@ -3216,7 +3269,7 @@ def restore_from_zip(zip_path: Path, keep_profile: bool = True) -> dict:
             raise
         shutil.rmtree(old_dir, ignore_errors=True)
         return {
-            "tables": table_counts(DB),
+            "tables": table_counts(db_path()),
             "attachments": attachments,
             "safetyBackup": safety["name"],
             "keptProfile": keep_profile,
@@ -3224,6 +3277,171 @@ def restore_from_zip(zip_path: Path, keep_profile: bool = True) -> dict:
     finally:
         shutil.rmtree(staging, ignore_errors=True)
         _restore_lock.release()
+
+
+# ---------------------------------------------------------------------------
+# Cuentas de usuario
+# ---------------------------------------------------------------------------
+# Cada persona tiene su propia carpeta con su base y sus adjuntos. La cuenta original (la del
+# dueño del sistema) sigue en DATA; las demas viven en DATA/users/<id>. Cada peticion fija en
+# _current_account la cuenta de la cookie de sesion, y TODA ruta de datos se obtiene con las
+# funciones de abajo: nunca uses DB, DATA o *_FILES directamente para leer o escribir datos.
+_current_account: contextvars.ContextVar[str | None] = contextvars.ContextVar("finanzas_account", default=None)
+ACCOUNT_ID_RE = re.compile(r"^u[0-9a-f]{16}$")
+ACCOUNT_SEP = "\x1f"  # separa la cuenta del usuario dentro del token de sesion
+DISABLED_MARK = "desactivada"
+
+
+def account_id() -> str | None:
+    """None = cuenta del dueño."""
+    return _current_account.get()
+
+
+@contextmanager
+def use_account(account: str | None):
+    token = _current_account.set(account)
+    try:
+        yield
+    finally:
+        _current_account.reset(token)
+
+
+def accounts_root() -> Path:
+    return DATA / "users"
+
+
+def data_dir() -> Path:
+    account = account_id()
+    return DATA if account is None else accounts_root() / account
+
+
+def db_path() -> Path:
+    return DB if account_id() is None else data_dir() / "finanzas.db"
+
+
+def user_path(owner_path: Path) -> Path:
+    """Carpeta de adjuntos de la cuenta actual, a partir de la del dueño (WEDDING_FILES, etc.)."""
+    return owner_path if account_id() is None else data_dir() / owner_path.name
+
+
+def backup_dir() -> Path:
+    account = account_id()
+    return BACKUP_DIR if account is None else BACKUP_DIR / "users" / account
+
+
+def account_exists(account: str) -> bool:
+    return bool(ACCOUNT_ID_RE.match(account)) and (accounts_root() / account / "finanzas.db").is_file()
+
+
+def account_active(account: str | None) -> bool:
+    return account is None or (account_exists(account) and not (accounts_root() / account / DISABLED_MARK).exists())
+
+
+def list_accounts() -> list[str | None]:
+    found: list[str | None] = [None]
+    if accounts_root().is_dir():
+        found += sorted(path.name for path in accounts_root().iterdir() if account_exists(path.name))
+    return found
+
+
+def find_account(identifier: str) -> tuple[bool, str | None]:
+    """Cuenta activa cuyo usuario o correo es identifier. Devuelve (encontrada, cuenta)."""
+    if not identifier:
+        return False, None
+    for account in list_accounts():
+        if not account_active(account):
+            continue
+        with use_account(account):
+            profile = load_profile()
+            email = (profile["email"] or "").lower()
+            if identifier == profile_username(profile) or (email and identifier.lower() == email):
+                return True, account
+    return False, None
+
+
+def login_taken(username: str, email: str, exclude: str | None | bool = False) -> dict:
+    """Errores si el usuario o el correo ya son de otra cuenta (exclude = la cuenta que se edita)."""
+    errors: dict[str, str] = {}
+    for account in list_accounts():
+        if exclude is not False and account == exclude:
+            continue
+        with use_account(account):
+            profile = load_profile()
+            if username and username.lower() == profile_username(profile).lower():
+                errors["username"] = "Ese usuario ya existe"
+            if email and email.lower() == (profile["email"] or "").lower():
+                errors["email"] = "Ese correo ya tiene una cuenta"
+    return errors
+
+
+def init_all_accounts() -> None:
+    """Aplica las migraciones de esquema a las cuentas que ya existen."""
+    for account in list_accounts():
+        with use_account(account):
+            init_db()
+
+
+# --- Registro -----------------------------------------------------------------
+SIGNUP_MODES = ("abierto", "cerrado")
+MAX_ACCOUNTS = int(os.environ.get("FINANZAS_MAX_ACCOUNTS", "20") or 20)
+_signup_lock = threading.Lock()
+
+
+def signup_mode() -> str:
+    """"abierto" o "cerrado". Se guarda en la base del dueño."""
+    if not AUTH_ENABLED:
+        return "cerrado"
+    with use_account(None), db_connection() as conn:
+        mode = get_setting(conn, "signup_mode")
+    return mode if mode in SIGNUP_MODES else "abierto"
+
+
+def create_account(first_name: str, last_name: str, email: str, username: str, password: str) -> str:
+    account = "u" + secrets.token_hex(8)
+    with use_account(account):
+        try:
+            init_db()
+            with db_connection() as conn:
+                conn.execute(
+                    "UPDATE profile SET first_name=?, last_name=?, email=?, username=?, password_hash=?, updated_at=? WHERE id=1",
+                    (first_name, last_name, email, username, hash_password(password),
+                     datetime.now().isoformat(timespec="seconds")),
+                )
+        except Exception:
+            shutil.rmtree(data_dir(), ignore_errors=True)
+            raise
+    return account
+
+
+def build_accounts_state() -> dict:
+    accounts = []
+    for account in list_accounts():
+        if account is None:
+            continue
+        with use_account(account):
+            profile = load_profile()
+            accounts.append(
+                {
+                    "id": account,
+                    "name": f"{profile['first_name']} {profile['last_name']}".strip(),
+                    "username": profile_username(profile),
+                    "email": profile["email"] or "",
+                    "createdAt": datetime.fromtimestamp((data_dir()).stat().st_ctime).isoformat(timespec="seconds"),
+                    "active": account_active(account),
+                }
+            )
+    return {"mode": signup_mode(), "maxAccounts": MAX_ACCOUNTS, "accounts": accounts}
+
+
+def with_session_account(method):
+    """Cada peticion trabaja sobre la cuenta de su cookie (nunca hereda la de la peticion anterior)."""
+
+    @functools.wraps(method)
+    def wrapper(self):
+        with use_account(self.cookie_account()):
+            return method(self)
+
+    return wrapper
 
 
 class App(BaseHTTPRequestHandler):
@@ -3239,22 +3457,50 @@ class App(BaseHTTPRequestHandler):
         "/api/password-reset/check",
         "/api/password-reset/request",
         "/api/password-reset/confirm",
+        "/api/register",
+        "/api/register/status",
     }
 
-    def current_user(self) -> str | None:
-        profile = load_profile()
-        if not AUTH_ENABLED:
-            return profile_username(profile)
+    def read_session(self) -> tuple[str | None, str, int] | None:
+        """(cuenta, usuario, version) de la cookie, si su firma es valida y no vencio."""
         jar = cookies.SimpleCookie(self.headers.get("Cookie", ""))
         morsel = jar.get(SESSION_COOKIE)
         session = read_session_token(morsel.value if morsel else None)
         if not session:
             return None
-        username, version = session
+        subject, version = session
+        account, _, username = subject.rpartition(ACCOUNT_SEP)
+        return (account or None), username, version
+
+    def cookie_account(self) -> str | None:
+        session = self.read_session() if AUTH_ENABLED else None
+        if session and session[0] and account_active(session[0]):
+            return session[0]
+        return None
+
+    def current_user(self) -> str | None:
+        profile = load_profile()
+        if not AUTH_ENABLED:
+            return profile_username(profile)
+        session = self.read_session()
+        if not session:
+            return None
+        account, username, version = session
+        # Si la cuenta de la cookie ya no existe o esta desactivada, la sesion no vale.
+        if account != account_id():
+            return None
         # Cambiar la contraseña sube la version: las sesiones anteriores dejan de valer.
         if username != profile_username(profile) or version != int(profile["session_version"]):
             return None
         return username
+
+    def client_ip(self) -> str:
+        # Detras de un proxy (PythonAnywhere) la IP real llega en X-Real-IP; sin proxy no se confia en ella.
+        if TRUST_PROXY:
+            forwarded = self.headers.get("X-Real-IP", "").strip()
+            if forwarded:
+                return forwarded[:64]
+        return self.client_address[0]
 
     def require_auth(self, path: str) -> bool:
         if not AUTH_ENABLED or path in self.PUBLIC_API_PATHS:
@@ -3265,7 +3511,8 @@ class App(BaseHTTPRequestHandler):
         return False
 
     def send_auth_cookie(self, username: str, version: int = 1) -> None:
-        token = make_session_token(username, version)
+        account = account_id()
+        token = make_session_token(f"{account}{ACCOUNT_SEP}{username}" if account else username, version)
         cookie = cookies.SimpleCookie()
         cookie[SESSION_COOKIE] = token
         cookie[SESSION_COOKIE]["path"] = "/"
@@ -3291,16 +3538,20 @@ class App(BaseHTTPRequestHandler):
         body = self.read_json()
         identifier = str(body.get("username", "")).strip()
         password = str(body.get("password", ""))
-        profile = load_profile()
-        username = profile_username(profile)
-        email = (profile["email"] or "").lower()
-        # Se entra con el usuario o con el correo del perfil.
-        known = identifier == username or (bool(email) and identifier.lower() == email)
-        password_ok = check_password(password, profile)
-        if not known or not password_ok:
-            self.send_json({"ok": False, "message": "Usuario o contraseña incorrectos"}, status=401)
+        key = f"login:{self.client_ip()}"
+        if recent_attempts(key) >= LOGIN_MAX_FAILURES:
+            self.send_json({"ok": False, "message": "Demasiados intentos fallidos. Espera unos minutos."}, status=429)
             return
-        self.send_session_json({"ok": True, "user": username}, username, int(profile["session_version"]))
+        # Se entra con el usuario o con el correo del perfil.
+        found, account = find_account(identifier)
+        with use_account(account):
+            profile = load_profile()
+            username = profile_username(profile)
+            if not check_password(password, profile) or not found:
+                too_many_reset_attempts(key, LOGIN_MAX_FAILURES)  # anota el fallo
+                self.send_json({"ok": False, "message": "Usuario o contraseña incorrectos"}, status=401)
+                return
+            self.send_session_json({"ok": True, "user": username}, username, int(profile["session_version"]))
 
     def handle_logout(self) -> None:
         payload = json.dumps({"ok": True}, ensure_ascii=False).encode("utf-8")
@@ -3332,7 +3583,7 @@ class App(BaseHTTPRequestHandler):
             return
         file_path = attachment_file(relative_path).resolve()
         try:
-            file_path.relative_to(PROFILE_FILES.resolve())
+            file_path.relative_to(user_path(PROFILE_FILES).resolve())
         except ValueError:
             self.send_error(404, "Sin imagen")
             return
@@ -3355,8 +3606,8 @@ class App(BaseHTTPRequestHandler):
             return
         with db_connection() as conn:
             conn.execute(
-                "UPDATE profile SET first_name=?, last_name=?, phone=?, dpi=?, updated_at=? WHERE id=1",
-                (clean["first_name"], clean["last_name"], clean["phone"], clean["dpi"],
+                "UPDATE profile SET first_name=?, last_name=?, phone=?, updated_at=? WHERE id=1",
+                (clean["first_name"], clean["last_name"], clean["phone"],
                  datetime.now().isoformat(timespec="seconds")),
             )
         self.send_json({"ok": True, "message": "Datos guardados.", "profile": build_profile_state()})
@@ -3371,14 +3622,14 @@ class App(BaseHTTPRequestHandler):
         with db_connection() as conn:
             old = conn.execute("SELECT photo FROM profile WHERE id=1").fetchone()
             conn.execute("UPDATE profile SET photo=? WHERE id=1", (relative,))
-        delete_attachment(PROFILE_FILES, old["photo"] if old else None)
+        delete_attachment(user_path(PROFILE_FILES), old["photo"] if old else None)
         self.send_json({"ok": True, "message": "Foto actualizada.", "profile": build_profile_state()})
 
     def delete_profile_photo(self) -> None:
         with db_connection() as conn:
             old = conn.execute("SELECT photo FROM profile WHERE id=1").fetchone()
             conn.execute("UPDATE profile SET photo=NULL WHERE id=1")
-        delete_attachment(PROFILE_FILES, old["photo"] if old else None)
+        delete_attachment(user_path(PROFILE_FILES), old["photo"] if old else None)
         self.send_json({"ok": True, "message": "Foto quitada.", "profile": build_profile_state()})
 
     def update_profile_login(self, body: dict) -> None:
@@ -3398,6 +3649,8 @@ class App(BaseHTTPRequestHandler):
             errors["password"] = "Contraseña incorrecta"
         if not errors and username == profile_username(profile) and email == (profile["email"] or ""):
             errors["form"] = "No cambiaste ni el usuario ni el correo."
+        if not errors:
+            errors = login_taken(username, email, exclude=account_id())
         if errors:
             self.send_validation_error(errors)
             return
@@ -3423,7 +3676,7 @@ class App(BaseHTTPRequestHandler):
             errors["current"] = "Escribe tu contraseña actual"
         elif not check_password(current, profile):
             errors["current"] = "Contraseña incorrecta"
-        problem = new_password_error(new, current)
+        problem = new_password_error(new, current, (profile_username(profile), profile["email"] or ""))
         if problem:
             errors["new"] = problem
         if new != confirm:
@@ -3446,16 +3699,26 @@ class App(BaseHTTPRequestHandler):
 
     # --- Recuperacion de contraseña por correo ------------------------------
     def request_password_reset(self, body: dict) -> None:
-        if too_many_reset_attempts(f"request:{self.client_address[0]}", 5):
+        if too_many_reset_attempts(f"request:{self.client_ip()}", 5):
             self.send_json({"ok": False, "message": "Demasiados intentos. Espera unos minutos e inténtalo de nuevo."}, status=429)
             return
         identifier = str(body.get("identifier", "")).strip()[:120]
+        found, account = find_account(identifier)
+        with use_account(account):
+            self.send_reset_link(found)
+        # Misma respuesta siempre: no revela si el usuario o el correo existen.
+        self.send_json(
+            {
+                "ok": True,
+                "message": "Si los datos coinciden con tu cuenta y tiene un correo registrado, te enviamos un enlace para "
+                f"cambiar la contraseña. Revisa tu bandeja y el spam. Vence en {RESET_TOKEN_MINUTES} minutos.",
+            }
+        )
+
+    def send_reset_link(self, found: bool) -> None:
         profile = load_profile()
         email = (profile["email"] or "").strip()
-        known = bool(identifier) and (
-            identifier == profile_username(profile) or (bool(email) and identifier.lower() == email.lower())
-        )
-        if known and EMAIL_RE.match(email):
+        if found and EMAIL_RE.match(email):
             base = reset_base_url(self.headers.get("Host", ""))
             if not smtp_configured():
                 print("Recuperacion de contraseña pedida, pero el envio de correos no esta configurado.")
@@ -3470,37 +3733,36 @@ class App(BaseHTTPRequestHandler):
                     threading.Thread(
                         target=deliver_reset_email, args=(email, name, f"{base}/#reset={token}"), daemon=True
                     ).start()
-        # Misma respuesta siempre: no revela si el usuario o el correo existen.
-        self.send_json(
-            {
-                "ok": True,
-                "message": "Si los datos coinciden con tu cuenta y tiene un correo registrado, te enviamos un enlace para "
-                f"cambiar la contraseña. Revisa tu bandeja y el spam. Vence en {RESET_TOKEN_MINUTES} minutos.",
-            }
-        )
 
     def check_password_reset(self, query: dict) -> None:
         token = (query.get("token") or [""])[0]
-        with db_connection() as conn:
-            valid = find_reset_token(conn, token) is not None
-        self.send_json({"valid": valid})
+        self.send_json({"valid": account_for_token(token)[0]})
 
     def confirm_password_reset(self, body: dict) -> None:
-        if too_many_reset_attempts(f"confirm:{self.client_address[0]}", 20):
+        if too_many_reset_attempts(f"confirm:{self.client_ip()}", 20):
             self.send_json({"ok": False, "message": "Demasiados intentos. Espera unos minutos e inténtalo de nuevo."}, status=429)
             return
         token = str(body.get("token", ""))
         new = str(body.get("new", ""))
         confirm = str(body.get("confirm", ""))
         errors: dict[str, str] = {}
-        problem = new_password_error(new)
-        if problem:
-            errors["new"] = problem
-        if new != confirm:
-            errors["confirm"] = "Las contraseñas no coinciden"
-        if errors:
-            self.send_validation_error(errors)
-            return
+        found, account = account_for_token(token)
+        with use_account(account):
+            personal: tuple[str, ...] = ()
+            if found:
+                profile = load_profile()
+                personal = (profile_username(profile), profile["email"] or "")
+            problem = new_password_error(new, personal=personal)
+            if problem:
+                errors["new"] = problem
+            if new != confirm:
+                errors["confirm"] = "Las contraseñas no coinciden"
+            if errors:
+                self.send_validation_error(errors)
+                return
+            self.save_reset_password(token, new)
+
+    def save_reset_password(self, token: str, new: str) -> None:
         profile = load_profile()
         with db_connection() as conn:
             row = find_reset_token(conn, token)
@@ -3515,6 +3777,75 @@ class App(BaseHTTPRequestHandler):
                 (hash_password(new), int(profile["session_version"]) + 1, datetime.now().isoformat(timespec="seconds")),
             )
         self.send_json({"ok": True, "message": "Contraseña actualizada. Ya puedes iniciar sesión."})
+
+    # --- Cuentas -----------------------------------------------------------
+    def require_owner(self) -> bool:
+        if account_id() is None:
+            return True
+        self.send_json({"ok": False, "message": "Solo el administrador puede hacer esto."}, status=403)
+        return False
+
+    def register_account(self, body: dict) -> None:
+        if signup_mode() == "cerrado":
+            self.send_json({"ok": False, "message": "El registro de cuentas está cerrado."}, status=403)
+            return
+        if too_many_reset_attempts(f"register:{self.client_ip()}", 8):
+            self.send_json({"ok": False, "message": "Demasiados intentos. Espera unos minutos e inténtalo de nuevo."}, status=429)
+            return
+        first = " ".join(str(body.get("firstName", "")).split())[:60]
+        last = " ".join(str(body.get("lastName", "")).split())[:60]
+        email = str(body.get("email", "")).strip().lower()
+        username = str(body.get("username", "")).strip()
+        password = str(body.get("password", ""))
+        errors: dict[str, str] = {}
+        # Mismas reglas que "Mis datos": nombre y apellido son obligatorios.
+        if len(first) < 2:
+            errors["firstName"] = "Escribe tu nombre"
+        if len(last) < 2:
+            errors["lastName"] = "Escribe tu apellido"
+        if len(email) > 120 or not EMAIL_RE.match(email):
+            errors["email"] = "Escribe un correo válido, por ejemplo nombre@dominio.com"
+        if not USERNAME_RE.match(username):
+            errors["username"] = "Entre 3 y 40 caracteres: letras, números, punto, guion o guion bajo"
+        problem = new_password_error(password, personal=(username, email))
+        if problem:
+            errors["password"] = problem
+        if password != str(body.get("confirm", "")):
+            errors["confirm"] = "Las contraseñas no coinciden"
+        with _signup_lock:
+            if not errors:
+                errors = login_taken(username, email)
+            if errors:
+                self.send_validation_error(errors)
+                return
+            if len(list_accounts()) - 1 >= MAX_ACCOUNTS:
+                self.send_json({"ok": False, "message": "Ya no hay cupo para más cuentas."}, status=403)
+                return
+            account = create_account(first, last, email, username, password)
+        with use_account(account):
+            self.send_session_json({"ok": True, "message": "Cuenta creada."}, username, 1)
+
+    def update_signup_settings(self, body: dict) -> None:
+        mode = body.get("mode")
+        with db_connection() as conn:
+            if mode is not None:
+                if mode not in SIGNUP_MODES:
+                    self.send_validation_error({"mode": "Opción no válida"})
+                    return
+                set_setting(conn, "signup_mode", mode)
+        self.send_json({"ok": True, **build_accounts_state()})
+
+    def update_account_status(self, body: dict) -> None:
+        account = str(body.get("id", ""))
+        if not account_exists(account):
+            self.send_json({"ok": False, "message": "Esa cuenta no existe."}, status=404)
+            return
+        mark = accounts_root() / account / DISABLED_MARK
+        if body.get("active"):
+            mark.unlink(missing_ok=True)
+        else:
+            mark.write_text("", encoding="utf-8")
+        self.send_json({"ok": True, **build_accounts_state()})
 
     def send_test_email(self) -> None:
         email = (load_profile()["email"] or "").strip()
@@ -3552,16 +3883,17 @@ class App(BaseHTTPRequestHandler):
         with db_connection() as conn:
             old = get_setting(conn, BRAND_LOGO_KEY)
             set_setting(conn, BRAND_LOGO_KEY, relative)
-        delete_attachment(PROFILE_FILES, old)
+        delete_attachment(user_path(PROFILE_FILES), old)
         self.send_json({"ok": True, "message": "Logo guardado.", "brand": build_brand_state()})
 
     def delete_brand_logo(self) -> None:
         with db_connection() as conn:
             old = get_setting(conn, BRAND_LOGO_KEY)
             set_setting(conn, BRAND_LOGO_KEY, None)
-        delete_attachment(PROFILE_FILES, old)
+        delete_attachment(user_path(PROFILE_FILES), old)
         self.send_json({"ok": True, "message": "Logo quitado.", "brand": build_brand_state()})
 
+    @with_session_account
     def do_GET(self) -> None:
         parsed = urlparse(self.path)
         if parsed.path.startswith("/api/"):
@@ -3587,6 +3919,7 @@ class App(BaseHTTPRequestHandler):
             return True
         return False
 
+    @with_session_account
     def do_POST(self) -> None:
         parsed = urlparse(self.path)
         if not self.require_auth(parsed.path):
@@ -3597,6 +3930,14 @@ class App(BaseHTTPRequestHandler):
             self.handle_login()
         elif parsed.path == "/api/logout":
             self.handle_logout()
+        elif parsed.path == "/api/register":
+            self.register_account(self.read_json())
+        elif parsed.path == "/api/accounts/settings":
+            if self.require_owner():
+                self.update_signup_settings(self.read_json())
+        elif parsed.path == "/api/accounts/status":
+            if self.require_owner():
+                self.update_account_status(self.read_json())
         elif parsed.path == "/api/profile/photo":
             self.upload_profile_photo()
         elif parsed.path == "/api/password-reset/request":
@@ -3745,6 +4086,7 @@ class App(BaseHTTPRequestHandler):
         else:
             self.send_error(404)
 
+    @with_session_account
     def do_PUT(self) -> None:
         parsed = urlparse(self.path)
         if not self.require_auth(parsed.path):
@@ -3819,6 +4161,7 @@ class App(BaseHTTPRequestHandler):
         else:
             self.send_error(404)
 
+    @with_session_account
     def do_DELETE(self) -> None:
         parsed = urlparse(self.path)
         if not self.require_auth(parsed.path):
@@ -3938,6 +4281,11 @@ class App(BaseHTTPRequestHandler):
             self.send_json(build_profile_state())
         elif path == "/api/profile/photo":
             self.serve_profile_file(load_profile()["photo"])
+        elif path == "/api/register/status":
+            self.send_json({"mode": signup_mode()})
+        elif path == "/api/accounts":
+            if self.require_owner():
+                self.send_json(build_accounts_state())
         elif path == "/api/password-reset/status":
             self.send_json({"enabled": smtp_configured()})
         elif path == "/api/password-reset/check":
@@ -6733,7 +7081,7 @@ class App(BaseHTTPRequestHandler):
 
     def backup_name_from(self, query: dict) -> str | None:
         name = (query.get("name") or [""])[0]
-        if not BACKUP_NAME_RE.match(name) or not (BACKUP_DIR / name).is_file():
+        if not BACKUP_NAME_RE.match(name) or not (backup_dir() / name).is_file():
             return None
         return name
 
@@ -6742,7 +7090,7 @@ class App(BaseHTTPRequestHandler):
         if not name:
             self.send_error(404, "Respaldo no encontrado")
             return
-        self.send_file_bytes((BACKUP_DIR / name).read_bytes(), "application/zip", name)
+        self.send_file_bytes((backup_dir() / name).read_bytes(), "application/zip", name)
 
     def create_backup(self) -> None:
         try:
@@ -6757,7 +7105,7 @@ class App(BaseHTTPRequestHandler):
         if not name:
             self.send_json({"ok": False, "message": "Respaldo no encontrado."}, status=404)
             return
-        (BACKUP_DIR / name).unlink(missing_ok=True)
+        (backup_dir() / name).unlink(missing_ok=True)
         self.send_json({"ok": True, "message": "Respaldo eliminado.", **build_backup_state()})
 
     def restore_backup(self, query: dict) -> None:
@@ -6772,9 +7120,10 @@ class App(BaseHTTPRequestHandler):
         if length <= 0:
             self.send_json({"ok": False, "message": "No se recibio ningun archivo."}, status=400)
             return
-        keep_profile = (query.get("keepProfile") or ["1"])[0] != "0"
-        DATA.mkdir(parents=True, exist_ok=True)
-        upload = DATA / f"_restore_upload_{secrets.token_hex(6)}.zip"
+        # Solo el dueño puede traer el acceso de otro equipo; las demas cuentas conservan siempre el suyo.
+        keep_profile = account_id() is not None or (query.get("keepProfile") or ["1"])[0] != "0"
+        data_dir().mkdir(parents=True, exist_ok=True)
+        upload = data_dir() / f"_restore_upload_{secrets.token_hex(6)}.zip"
         try:
             remaining = length
             with open(upload, "wb") as out:
@@ -8214,6 +8563,7 @@ class SingleInstanceHTTPServer(ThreadingHTTPServer):
 
 if __name__ == "__main__":
     init_db()
+    init_all_accounts()
     server = SingleInstanceHTTPServer((APP_HOST, APP_PORT), App)
     display_host = "127.0.0.1" if APP_HOST in {"0.0.0.0", "::"} else APP_HOST
     print(f"Finanzas Local en http://{display_host}:{APP_PORT}")

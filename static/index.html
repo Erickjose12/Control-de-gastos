@@ -32,6 +32,60 @@
         <button class="primary" type="submit">Entrar</button>
         <button id="forgotPasswordLink" class="login-link" type="button">¿Olvidaste tu contraseña?</button>
         <p id="loginStatus" class="status" role="status"></p>
+        <div class="login-signup">
+          <span>¿No tienes cuenta?</span>
+          <button id="registerLink" class="login-link" type="button">Crear cuenta</button>
+        </div>
+      </form>
+
+      <form id="registerForm" class="login-card login-card-wide" hidden novalidate>
+        <div class="login-brand">
+          <span>F</span>
+          <div>
+            <strong>Finanzas Local</strong>
+            <small>Control privado</small>
+          </div>
+        </div>
+        <div>
+          <h1>Crear cuenta</h1>
+          <p>Tendrás tus propios datos, separados de los demás.</p>
+          <p class="form-note">Todos los campos marcados con * son obligatorios.</p>
+        </div>
+        <div class="login-grid">
+          <label>
+            Nombre *
+            <input name="firstName" type="text" autocomplete="given-name" maxlength="60" required />
+            <small class="field-error" data-error-for="firstName"></small>
+          </label>
+          <label>
+            Apellido *
+            <input name="lastName" type="text" autocomplete="family-name" maxlength="60" required />
+            <small class="field-error" data-error-for="lastName"></small>
+          </label>
+        </div>
+        <label>
+          Correo *
+          <input name="email" type="email" autocomplete="email" maxlength="120" placeholder="nombre@dominio.com" required />
+          <small class="field-error" data-error-for="email"></small>
+        </label>
+        <label>
+          Usuario *
+          <input name="username" type="text" autocomplete="username" maxlength="40" required />
+          <small class="field-error" data-error-for="username"></small>
+        </label>
+        <label>
+          Contraseña *
+          <input name="password" type="password" autocomplete="new-password" required />
+          <small class="field-error" data-error-for="password"></small>
+        </label>
+        <label>
+          Confirmar contraseña *
+          <input name="confirm" type="password" autocomplete="new-password" required />
+          <small class="field-error" data-error-for="confirm"></small>
+        </label>
+        <button class="primary" type="submit">Crear cuenta</button>
+        <button class="login-link" type="button" data-login-panel="login">Ya tengo cuenta</button>
+        <p id="registerStatus" class="status" role="status"></p>
       </form>
 
       <form id="resetRequestForm" class="login-card" hidden novalidate>
@@ -65,15 +119,15 @@
         </div>
         <div>
           <h1>Nueva contraseña</h1>
-          <p>Mínimo 8 caracteres, con al menos una letra y un número.</p>
+          <p>Ambos campos son obligatorios (*).</p>
         </div>
         <label>
-          Nueva contraseña
+          Nueva contraseña *
           <input name="new" type="password" autocomplete="new-password" required />
           <small class="field-error" data-error-for="new"></small>
         </label>
         <label>
-          Confirmar nueva contraseña
+          Confirmar nueva contraseña *
           <input name="confirm" type="password" autocomplete="new-password" required />
           <small class="field-error" data-error-for="confirm"></small>
         </label>
@@ -1187,6 +1241,7 @@
             <button type="button" class="report-tab" role="tab" id="profileTab-apariencia" aria-selected="false" tabindex="-1" data-profile-tab="apariencia">Apariencia</button>
             <button type="button" class="report-tab" role="tab" id="profileTab-acceso" aria-selected="false" tabindex="-1" data-profile-tab="acceso">Acceso y seguridad</button>
             <button type="button" class="report-tab" role="tab" id="profileTab-respaldo" aria-selected="false" tabindex="-1" data-profile-tab="respaldo">Respaldo</button>
+            <button type="button" class="report-tab" role="tab" id="profileTab-usuarios" aria-selected="false" tabindex="-1" data-profile-tab="usuarios" hidden>Usuarios</button>
           </div>
           <div class="profile-sections">
             <article class="panel profile-section" data-profile-tab-panel="datos" role="tabpanel">
@@ -1212,7 +1267,7 @@
             <article class="panel profile-section" data-profile-tab-panel="datos" role="tabpanel">
               <div class="profile-section-info">
                 <h2>Datos personales</h2>
-                <p>Tu nombre aparece arriba, junto a tu foto. El teléfono y el DPI son opcionales y solo se guardan en este sistema.</p>
+                <p>Los datos de tu cuenta. Tu nombre aparece arriba, junto a tu foto.</p>
               </div>
               <div class="profile-section-body">
                 <form id="profileDataForm" class="profile-form" novalidate>
@@ -1227,15 +1282,22 @@
                     <small class="field-error" data-error-for="lastName"></small>
                   </label>
                   <label>
-                    Teléfono
+                    Correo
+                    <input id="profileInfoEmail" type="email" placeholder="Sin correo registrado" readonly />
+                  </label>
+                  <label>
+                    Usuario
+                    <input id="profileInfoUsername" readonly />
+                  </label>
+                  <label class="profile-half">
+                    Teléfono (opcional)
                     <input name="phone" type="tel" autocomplete="tel" placeholder="5555 1234" maxlength="20" />
                     <small class="field-error" data-error-for="phone"></small>
                   </label>
-                  <label>
-                    DPI (CUI)
-                    <input name="dpi" inputmode="numeric" placeholder="1234 56789 0101" maxlength="15" />
-                    <small class="field-error" data-error-for="dpi"></small>
-                  </label>
+                  <p class="profile-note">
+                    El correo y el usuario son los que usas para entrar.
+                    <button id="profileGoAccess" class="login-link" type="button">Cambiarlos</button>
+                  </p>
                   <div class="profile-actions">
                     <p class="profile-status" data-status role="status"></p>
                     <button class="primary" type="submit">Guardar datos</button>
@@ -1325,7 +1387,7 @@
             <article class="panel profile-section" data-profile-tab-panel="acceso" role="tabpanel">
               <div class="profile-section-info">
                 <h2>Contraseña</h2>
-                <p>Mínimo 8 caracteres, con al menos una letra y un número. Al cambiarla se cierran las sesiones abiertas en otros equipos.</p>
+                <p>Los requisitos se marcan conforme la escribes. Al cambiarla se cierran las sesiones abiertas en otros equipos.</p>
               </div>
               <div class="profile-section-body">
                 <form id="profilePasswordForm" class="profile-form" novalidate>
@@ -1337,7 +1399,7 @@
                   <span class="profile-spacer" aria-hidden="true"></span>
                   <label>
                     Nueva contraseña *
-                    <input name="new" type="password" autocomplete="new-password" minlength="8" required />
+                    <input name="new" type="password" autocomplete="new-password" required />
                     <small class="field-error" data-error-for="new"></small>
                   </label>
                   <label>
@@ -1350,6 +1412,28 @@
                     <button class="primary" type="submit">Cambiar contraseña</button>
                   </div>
                 </form>
+              </div>
+            </article>
+
+            <article class="panel profile-section" data-profile-tab-panel="usuarios" role="tabpanel" hidden>
+              <div class="profile-section-info">
+                <h2>Usuarios</h2>
+                <p>Quién puede crear una cuenta desde la pantalla de inicio de sesión. Cada persona tiene sus propios datos; aquí solo ves su nombre y correo.</p>
+              </div>
+              <div class="profile-section-body">
+                <div class="profile-form">
+                  <label class="profile-half">
+                    Registro de cuentas
+                    <select id="signupMode">
+                      <option value="abierto">Abierto (cualquiera que entre al sitio puede crear su cuenta)</option>
+                      <option value="cerrado">Cerrado</option>
+                    </select>
+                  </label>
+                </div>
+                <div class="backup-block">
+                  <h3>Cuentas creadas</h3>
+                  <ul id="accountList" class="account-list"></ul>
+                </div>
               </div>
             </article>
 
