@@ -618,12 +618,14 @@ def init_db() -> None:
         ensure_column(conn, "house_payments", "transaction_id", "INTEGER")
         ensure_column(conn, "wedding_payments", "origin_account", "TEXT")
         ensure_column(conn, "wedding_payments", "transaction_id", "INTEGER")
-        migrate_existing_data(conn)
+        if account_id() is None:
+            migrate_existing_data(conn)
         migrate_usd_amount_backfill(conn)
         if not DEMO_MODE and account_id() is None:
             migrate_wedding_data(conn)
         migrate_recurring_accounts(conn)
-        migrate_savings_and_funds(conn)
+        if account_id() is None:
+            migrate_savings_and_funds(conn)
         migrate_fondos_into_ahorros(conn)
         migrate_attachment_paths(conn)
         if DEMO_MODE and account_id() is None:
@@ -1103,10 +1105,10 @@ def optional_day(value) -> int | None:
 
 
 def infer_product(account: str) -> str:
-    account_upper = account.upper()
+    account_upper = account.upper().replace("É", "E")
     if "TARJETA CREDITO" in account_upper:
         return "Tarjeta de credito"
-    if "USD" in account_upper or "BAC" in account_upper:
+    if "USD" in account_upper or ("BAC" in account_upper and account_id() is None):
         return "Cuenta ahorro USD"
     if "BANRURAL" in account_upper:
         return "Cuenta ahorro Banrural"
@@ -1117,6 +1119,9 @@ def infer_product(account: str) -> str:
 
 def account_for_bank(bank: str, fallback: str = "GYT - Cuenta ahorro sueldo") -> str:
     bank_upper = bank.upper()
+    if account_id() is not None:
+        accounts = load_catalog()["accounts"]
+        return next((name for name in accounts if name.upper().startswith(f"{bank_upper} - ")), fallback)
     if "BANRURAL" in bank_upper:
         return "Banrural - Cuenta ahorro"
     if "INDUSTRIAL" in bank_upper or bank_upper == "BI":
@@ -1190,14 +1195,16 @@ def default_category_for_type(tx_type: str, account: str = "") -> str:
     if tx_type == "Venta USD":
         return "Venta USD"
     if tx_type == "Ahorro":
-        return "Ahorro Banrural" if "Banrural" in account else "Ahorro extra"
+        return "Ahorro Banrural" if "Banrural" in account and account_id() is None else "Ahorro extra"
     if tx_type == "Transferencia":
         return "Transferencia entre cuentas"
     if tx_type == "Ingreso":
-        if "BAC" in account:
-            return "Sueldo BAC USD"
-        if "GYT" in account:
-            return "Sueldo GYT"
+        catalog = load_catalog()
+        salary = "Sueldo BAC USD" if "BAC" in account else "Sueldo GYT" if "GYT" in account else None
+        if salary in catalog["income"]:
+            return salary
+        if "Sueldo" in catalog["income"] and account == catalog["roles"]["main"]:
+            return "Sueldo"
         return "Otros ingresos"
     return "Otros gastos"
 
@@ -1521,6 +1528,19 @@ def parse_generic_pdf(path: Path, source_name: str, bank: str, product: str, acc
     return rows
 
 
+def own_account_rows(rows: list[dict], chosen: str) -> list[dict]:
+    """El lector de GYT trae los nombres de cuenta del dueño; a los demas se les pone la suya."""
+    if account_id() is None:
+        return rows
+    accounts = load_catalog()["accounts"]
+    for row in rows:
+        if row["account"] not in accounts:
+            card = "Tarjeta cr" in row["account"]
+            same_bank = [name for name in accounts if name.upper().startswith(f"{str(row['bank']).upper()} - ")]
+            row["account"] = next((name for name in same_bank if ("Tarjeta cr" in name) == card), chosen)
+    return rows
+
+
 def parse_pdf_upload(
     path: Path,
     source_name: str,
@@ -1530,7 +1550,10 @@ def parse_pdf_upload(
     exchange_rate: float = DEFAULT_USD_GTQ_RATE,
 ) -> list[dict]:
     detected_bank = detect_pdf_bank(path, source_name) or bank
-    detected_account = account_for_bank(detected_bank, account)
+    if account_id() is not None and account.upper().startswith(f"{detected_bank.upper()} - "):
+        detected_account = account
+    else:
+        detected_account = account_for_bank(detected_bank, account)
     detected_product = infer_product(detected_account) if detected_account != account else product
 
     if detected_bank.upper() == "BANRURAL":
@@ -1540,7 +1563,7 @@ def parse_pdf_upload(
     if detected_bank.upper() == "GYT":
         rows = parse_gyt_pdf(path, source_name, exchange_rate)
         if rows:
-            return rows
+            return own_account_rows(rows, detected_account)
     return parse_generic_pdf(path, source_name, detected_bank, detected_product, detected_account)
 
 
@@ -1843,7 +1866,10 @@ def job_income_category(concept: str, account: str) -> str:
     # El sueldo usa la misma categoria que ya se asigna a un ingreso segun la cuenta
     # (Sueldo GYT / Sueldo BAC USD); aguinaldo y bono 14 llevan su propio nombre.
     if concept == "Sueldo mensual":
-        return default_category_for_type("Ingreso", account)
+        category = default_category_for_type("Ingreso", account)
+        if category == "Otros ingresos" and "Sueldo" in load_catalog()["income"]:
+            return "Sueldo"
+        return category
     if concept in ("Aguinaldo", "Bono 14"):
         return concept
     return "Otros ingresos"
@@ -1932,10 +1958,10 @@ def build_jobs_state(month: str) -> dict:
         "months": months,
         "concepts": JOB_CONCEPTS,
         "currencies": JOB_CURRENCIES,
-        "accounts": ACCOUNTS,
+        "accounts": load_catalog()["accounts"],
         "ahorros": [{"id": r["id"], "name": r["name"], "account": r["account"]} for r in ahorro_rows],
         # El ahorro de la cuenta de Banrural es el destino habitual: se ofrece preseleccionado.
-        "defaultAhorroId": next((r["id"] for r in ahorro_rows if r["account"] == SAVINGS_ACCOUNT), None),
+        "defaultAhorroId": next((r["id"] for r in ahorro_rows if r["account"] == role_account("savings")), None),
         "jobs": jobs,
         "payments": ledger,
         "count": len(jobs),
@@ -2082,8 +2108,8 @@ def build_debts_state(month: str) -> dict:
     min_payment_total = sum(debt["min_payment"] or 0 for debt in debts if debt["type"] == "Tarjeta de credito")
     return {
         "types": DEBT_TYPES,
-        "banks": DEBT_BANKS,
-        "accounts": ACCOUNTS,
+        "banks": user_banks(),
+        "accounts": load_catalog()["accounts"],
         "debts": debts,
         "totalDebt": total_debt,
         "totalAvailable": total_available,
@@ -2136,8 +2162,8 @@ def build_ahorros_state() -> dict:
         ahorro["movements"] = movements_by_ahorro.get(ahorro["id"], [])
     return {
         "types": AHORRO_TYPES,
-        "banks": DEBT_BANKS,
-        "accounts": ACCOUNTS,
+        "banks": user_banks(),
+        "accounts": load_catalog()["accounts"],
         "ahorros": ahorros,
         "totalBalance": sum(ahorro["current_balance"] for ahorro in ahorros),
         "count": len(ahorros),
@@ -2531,10 +2557,10 @@ def delete_debt_attachment(relative_path: str | None) -> None:
 # Perfil del usuario, marca (logo y color) y credenciales de acceso
 # ---------------------------------------------------------------------------
 PASSWORD_ITERATIONS = 240_000
-DEFAULT_BRAND_COLOR = "#4f46e5"
+DEFAULT_BRAND_COLOR = "#1d5bbf"
 BRAND_COLORS = [
+    {"name": "Azul bancario", "hex": "#1d5bbf"},
     {"name": "Violeta", "hex": "#4f46e5"},
-    {"name": "Azul", "hex": "#2563eb"},
     {"name": "Verde", "hex": "#15803d"},
     {"name": "Petróleo", "hex": "#0f766e"},
     {"name": "Vino", "hex": "#9f1239"},
@@ -2707,7 +2733,7 @@ def accent_for_dark(hex_color: str) -> str:
     """Se aclara hasta destacar sobre los paneles del modo oscuro."""
     for step in range(21):
         candidate = _mix(hex_color, 255, step * 0.05)
-        if _contrast(candidate, "#10192d") >= 4:
+        if _contrast(candidate, "#19263c") >= 4:
             return candidate
     return "#ffffff"
 
@@ -2783,6 +2809,225 @@ def build_brand_state() -> dict:
     }
 
 
+# ---------------------------------------------------------------------------
+# Cuentas y categorias de cada usuario
+# ---------------------------------------------------------------------------
+# Cada cuenta guarda su lista en app_settings ("catalog"). Los movimientos guardan el nombre como texto:
+# quitar algo de la lista no los toca, y renombrar los actualiza. El dueño parte de las listas de
+# arriba (ACCOUNTS, *_CATEGORIES); los demas eligen sus bancos la primera vez.
+CASH_ACCOUNT = "Efectivo"
+BANK_CHOICES = [
+    "Banco Industrial", "Banrural", "GYT", "BAC", "BAM", "Banco Promerica", "Bantrab", "Ficohsa", "CHN",
+]
+OTHER_BANK = "Otro banco"
+ACCOUNT_KINDS = {
+    "ahorro": "Cuenta ahorro",
+    "monetaria": "Cuenta monetaria",
+    "debito": "Tarjeta débito",
+    "credito": "Tarjeta crédito",
+    "usd": "Cuenta ahorro USD",
+}
+CATALOG_KINDS = ("accounts", "income", "expense")
+ROLE_KEYS = ("main", "savings", "usd")
+# El sistema depende de estos nombres: no se pueden quitar ni renombrar.
+FIXED_NAMES = (CASH_ACCOUNT, "Venta USD", "Otros ingresos", "Otros gastos")
+STARTER_INCOME = ["Sueldo", "Venta USD", "Trabajo extra", "Otros ingresos"]
+ACCOUNT_COLUMNS = (
+    ("transactions", "account"), ("transactions_trash", "account"), ("ahorros", "account"),
+    ("ahorros_trash", "account"), ("fondos", "account"), ("debt_payments", "origin_account"),
+    ("debt_payments_trash", "origin_account"), ("house_payments", "account"), ("imports", "account"),
+    ("job_payments", "account"), ("recurring_expenses", "account"), ("wedding_payments", "origin_account"),
+)
+CATEGORY_COLUMNS = (("transactions", "category"), ("transactions_trash", "category"), ("imports", "suggested_category"))
+
+
+def unique_names(names) -> list[str]:
+    return list(dict.fromkeys(name for name in names if name))
+
+
+def pick_roles(accounts: list[str], wanted: dict | None = None) -> dict:
+    """Cuenta del sueldo, de ahorro y en dolares: la elegida si sigue en la lista, o la mas parecida."""
+    wanted = wanted or {}
+    banks = [name for name in accounts if name != CASH_ACCOUNT]
+
+    def first(test, fallback: str) -> str:
+        return next((name for name in banks if test(name)), fallback)
+
+    main = first(lambda n: "Cuenta monetaria" in n, first(lambda n: "Cuenta ahorro" in n and "USD" not in n, banks[0] if banks else CASH_ACCOUNT))
+    guess = {
+        "main": main,
+        "savings": first(lambda n: "Cuenta ahorro" in n and "USD" not in n, main),
+        "usd": first(lambda n: "USD" in n, main),
+    }
+    return {role: wanted.get(role) if wanted.get(role) in accounts else guess[role] for role in ROLE_KEYS}
+
+
+def read_catalog(conn: sqlite3.Connection) -> dict:
+    raw = get_setting(conn, "catalog")
+    try:
+        data = json.loads(raw) if raw else None
+    except ValueError:
+        data = None
+    if not data:
+        if account_id() is None:
+            data = {
+                "accounts": list(ACCOUNTS),
+                "income": list(INCOME_CATEGORIES),
+                "expense": list(EXPENSE_CATEGORIES),
+                "roles": {"main": FUND_ACCOUNT, "savings": SAVINGS_ACCOUNT, "usd": "BAC - Cuenta ahorro USD"},
+                "setupDone": True,
+            }
+        else:
+            # Si ya registro movimientos antes de elegir sus bancos, esas cuentas no se pierden de la lista.
+            used = [
+                row[0]
+                for table in ("transactions", "ahorros")
+                for row in conn.execute(f"SELECT DISTINCT account FROM {table}").fetchall()
+            ]
+            data = {
+                "accounts": unique_names([CASH_ACCOUNT, *used]),
+                "income": list(STARTER_INCOME),
+                "expense": list(EXPENSE_CATEGORIES),
+                "roles": {},
+                "setupDone": False,
+            }
+    data["roles"] = pick_roles(data["accounts"], data.get("roles"))
+    return data
+
+
+def load_catalog() -> dict:
+    with db_connection() as conn:
+        return read_catalog(conn)
+
+
+def role_account(role: str) -> str:
+    return load_catalog()["roles"][role]
+
+
+def user_banks(catalog: dict | None = None) -> list[str]:
+    """Bancos para deudas y ahorros: primero los de las cuentas del usuario."""
+    catalog = catalog or load_catalog()
+    own = [name.split(" - ")[0] for name in catalog["accounts"] if " - " in name]
+    if account_id() is None:
+        return unique_names([*DEBT_BANKS, *own])
+    return unique_names([*own, *BANK_CHOICES, OTHER_BANK])
+
+
+def savings_categories() -> list[str]:
+    # "Ahorro Banrural" es del banco del dueño; los demas no la ven.
+    return [name for name in SAVINGS_CATEGORIES if account_id() is None or name != "Ahorro Banrural"]
+
+
+def build_catalog_state() -> dict:
+    catalog = load_catalog()
+    return {
+        **{key: catalog[key] for key in ("accounts", "income", "expense", "roles", "setupDone")},
+        "fixed": list(FIXED_NAMES),
+        "banks": BANK_CHOICES,
+        "kinds": ACCOUNT_KINDS,
+    }
+
+
+def clean_catalog_name(value: object) -> str:
+    name = " ".join(str(value or "").split())
+    if not 2 <= len(name) <= 60 or any(char in name for char in "<>") or not name.isprintable():
+        raise ValueError("Escribe un nombre de 2 a 60 caracteres, sin los signos < >")
+    return name
+
+
+def name_taken(catalog: dict, kind: str, name: str, ignore: str = "") -> bool:
+    if kind == "accounts":
+        others = catalog["accounts"]
+    else:
+        # Una categoria no puede repetirse entre ingresos y gastos ni usar las del sistema.
+        others = [*catalog["income"], *catalog["expense"], *SAVINGS_CATEGORIES, *TRANSFER_CATEGORIES,
+                  DEBT_PAYMENT_CATEGORY, HOUSE_PAYMENT_CATEGORY, WEDDING_PAYMENT_CATEGORY]
+    return any(other.casefold() == name.casefold() for other in others if other != ignore)
+
+
+def rename_everywhere(conn: sqlite3.Connection, columns, old: str, new: str) -> None:
+    for table, column in columns:
+        if column in {row["name"] for row in conn.execute(f"PRAGMA table_info({table})")}:
+            conn.execute(f"UPDATE {table} SET {column}=? WHERE {column}=?", (new, old))
+
+
+def change_catalog(body: dict) -> None:
+    """Aplica un cambio a la lista del usuario. Lanza ValueError con el mensaje para mostrar."""
+    action = body.get("action")
+    kind = body.get("kind")
+    with db_connection() as conn:
+        catalog = read_catalog(conn)
+        if action in {"add", "rename", "remove"}:
+            if kind not in CATALOG_KINDS:
+                raise ValueError("Lista no válida")
+            names = catalog[kind]
+        if action == "add":
+            name = clean_catalog_name(body.get("name"))
+            if name_taken(catalog, kind, name):
+                raise ValueError("Ese nombre ya existe")
+            if len(names) >= 60:
+                raise ValueError("La lista ya está llena")
+            names.append(name)
+        elif action in {"rename", "remove"}:
+            old = body.get("name")
+            if old not in names:
+                raise ValueError("Eso ya no está en la lista")
+            if old in FIXED_NAMES:
+                raise ValueError(f"«{old}» lo usa el sistema y no se puede cambiar")
+            if action == "remove":
+                names.remove(old)
+            else:
+                new = clean_catalog_name(body.get("newName"))
+                if name_taken(catalog, kind, new, ignore=old):
+                    raise ValueError("Ese nombre ya existe")
+                names[names.index(old)] = new
+                if kind == "accounts":
+                    catalog["roles"] = {role: new if value == old else value for role, value in catalog["roles"].items()}
+                rename_everywhere(conn, ACCOUNT_COLUMNS if kind == "accounts" else CATEGORY_COLUMNS, old, new)
+        elif action == "roles":
+            roles = body.get("roles")
+            if not isinstance(roles, dict) or any(roles.get(role) not in catalog["accounts"] for role in ROLE_KEYS):
+                raise ValueError("Elige una cuenta de tu lista")
+            catalog["roles"] = roles
+        elif action == "setup":
+            chosen = body.get("accounts")
+            if not isinstance(chosen, list) or len(chosen) > 40:
+                raise ValueError("Selección no válida")
+            chosen = [clean_catalog_name(name) for name in chosen]
+            catalog["accounts"] = unique_names([*catalog["accounts"], *chosen])
+            catalog["roles"] = {}
+            catalog["setupDone"] = True
+        else:
+            raise ValueError("Acción no válida")
+        catalog["roles"] = pick_roles(catalog["accounts"], catalog["roles"])
+        set_setting(conn, "catalog", json.dumps(catalog, ensure_ascii=False))
+
+
+UI_THEMES = ("dark", "light")
+NAV_VIEW_RE = re.compile(r"^[A-Za-z]{1,40}$")
+
+
+def valid_nav_order(order: object) -> bool:
+    return (
+        isinstance(order, list)
+        and len(order) <= 30
+        and all(isinstance(view, str) and NAV_VIEW_RE.match(view) for view in order)
+        and len(set(order)) == len(order)
+    )
+
+
+def build_preferences() -> dict:
+    """Tema y orden del menu de la cuenta actual; None = sin elegir (se usa el normal)."""
+    with db_connection() as conn:
+        theme = get_setting(conn, "ui_theme")
+        saved = get_setting(conn, "ui_nav_order")
+    try:
+        order = json.loads(saved) if saved else None
+    except ValueError:
+        order = None
+    return {"theme": theme if theme in UI_THEMES else None, "navOrder": order if valid_nav_order(order) else None}
+
+
 def build_profile_state() -> dict:
     profile = load_profile()
     first, last = profile["first_name"] or "", profile["last_name"] or ""
@@ -2800,6 +3045,7 @@ def build_profile_state() -> dict:
         "brand": build_brand_state(),
         "mail": {"enabled": smtp_configured(), "publicUrl": bool(PUBLIC_URL)},
         "isOwner": account_id() is None,
+        "preferences": build_preferences(),
     }
 
 
@@ -3249,8 +3495,12 @@ def restore_from_zip(zip_path: Path, keep_profile: bool = True) -> dict:
                     if values:
                         assignments = ", ".join(f'"{key}"=?' for key in values)
                         conn.execute(f"UPDATE profile SET {assignments} WHERE id=1", list(values.values()))
+                    # La lista de cuentas y categorias va con los movimientos: si el respaldo la trae, manda esa.
+                    restored_catalog = get_setting(conn, "catalog")
                     conn.execute("DELETE FROM app_settings")
                     conn.executemany("INSERT INTO app_settings (key, value) VALUES (?, ?)", saved_settings)
+                    if restored_catalog:
+                        set_setting(conn, "catalog", restored_catalog)
         except Exception:
             try:
                 for placed, previous in reversed(swapped):
@@ -3632,6 +3882,31 @@ class App(BaseHTTPRequestHandler):
         delete_attachment(user_path(PROFILE_FILES), old["photo"] if old else None)
         self.send_json({"ok": True, "message": "Foto quitada.", "profile": build_profile_state()})
 
+    def update_catalog(self, body: dict) -> None:
+        try:
+            change_catalog(body)
+        except ValueError as error:
+            self.send_validation_error({"form": str(error)}, str(error))
+            return
+        self.send_json({"ok": True, **build_catalog_state()})
+
+    def update_preferences(self, body: dict) -> None:
+        """Cambia solo lo que venga. navOrder vacio o null vuelve al orden normal."""
+        theme = body.get("theme")
+        order = body.get("navOrder")
+        if "theme" in body and theme not in UI_THEMES:
+            self.send_validation_error({"theme": "Tema no válido"})
+            return
+        if "navOrder" in body and order and not valid_nav_order(order):
+            self.send_validation_error({"navOrder": "Orden del menú no válido"})
+            return
+        with db_connection() as conn:
+            if "theme" in body:
+                set_setting(conn, "ui_theme", theme)
+            if "navOrder" in body:
+                set_setting(conn, "ui_nav_order", json.dumps(order) if order else None)
+        self.send_json({"ok": True, "preferences": build_preferences()})
+
     def update_profile_login(self, body: dict) -> None:
         """Usuario y correo de inicio de sesion; se confirma con la contraseña actual."""
         profile = load_profile()
@@ -3932,6 +4207,8 @@ class App(BaseHTTPRequestHandler):
             self.handle_logout()
         elif parsed.path == "/api/register":
             self.register_account(self.read_json())
+        elif parsed.path == "/api/catalog":
+            self.update_catalog(self.read_json())
         elif parsed.path == "/api/accounts/settings":
             if self.require_owner():
                 self.update_signup_settings(self.read_json())
@@ -4095,6 +4372,8 @@ class App(BaseHTTPRequestHandler):
             return
         if parsed.path == "/api/profile":
             self.update_profile(self.read_json())
+        elif parsed.path == "/api/preferences":
+            self.update_preferences(self.read_json())
         elif parsed.path == "/api/profile/login":
             self.update_profile_login(self.read_json())
         elif parsed.path == "/api/profile/password":
@@ -4281,6 +4560,8 @@ class App(BaseHTTPRequestHandler):
             self.send_json(build_profile_state())
         elif path == "/api/profile/photo":
             self.serve_profile_file(load_profile()["photo"])
+        elif path == "/api/catalog":
+            self.send_json(build_catalog_state())
         elif path == "/api/register/status":
             self.send_json({"mode": signup_mode()})
         elif path == "/api/accounts":
@@ -4302,12 +4583,16 @@ class App(BaseHTTPRequestHandler):
             with db_connection() as conn:
                 self.serve_profile_file(get_setting(conn, BRAND_LOGO_KEY))
         elif path == "/api/meta":
+            catalog = load_catalog()
             self.send_json(
                 {
-                    "accounts": ACCOUNTS,
-                    "incomeCategories": INCOME_CATEGORIES,
-                    "expenseCategories": EXPENSE_CATEGORIES,
-                    "savingsCategories": SAVINGS_CATEGORIES,
+                    "accounts": catalog["accounts"],
+                    "roles": catalog["roles"],
+                    "banks": user_banks(catalog),
+                    "setupDone": catalog["setupDone"],
+                    "incomeCategories": catalog["income"],
+                    "expenseCategories": catalog["expense"],
+                    "savingsCategories": savings_categories(),
                     "transferCategories": TRANSFER_CATEGORIES,
                     "categories": CATEGORIES,
                     "transactionTypes": TRANSACTION_TYPES,
@@ -4441,7 +4726,7 @@ class App(BaseHTTPRequestHandler):
     def handle_import(self) -> None:
         fields, files = parse_multipart(self)
         bank = fields.get("bank", "GYT")
-        account = fields.get("account", "GYT - Cuenta ahorro sueldo")
+        account = fields.get("account") or role_account("main")
         product = fields.get("product") or infer_product(account)
         debt_id_raw = fields.get("debtId") or fields.get("debt_id")
         try:
@@ -5262,7 +5547,7 @@ class App(BaseHTTPRequestHandler):
                 # que cuenta de venta se haya elegido, para que build_dashboard/build_reports
                 # la excluyan de los totales y quede junto al resto de savingsTransactions.
                 ahorro = conn.execute(
-                    "SELECT id FROM ahorros WHERE type='Ahorro' AND account=?", (SAVINGS_ACCOUNT,)
+                    "SELECT id FROM ahorros WHERE type='Ahorro' AND account=?", (role_account("savings"),)
                 ).fetchone()
                 if ahorro:
                     ahorro_id = ahorro["id"]
@@ -5654,7 +5939,7 @@ class App(BaseHTTPRequestHandler):
                         return
                     exchange_rate = float(rate_info["rate"])
                 gtq_amount = round(amount * exchange_rate, 2)
-            account = body.get("account") or ("BAC - Cuenta ahorro USD" if is_usd else ACCOUNTS[0])
+            account = body.get("account") or role_account("usd" if is_usd else "main")
             try:
                 ahorro = self._resolve_job_ahorro(conn, body.get("ahorroId"))
             except ValueError as exc:
@@ -5740,7 +6025,7 @@ class App(BaseHTTPRequestHandler):
                         return
                     exchange_rate = float(rate_info["rate"])
                 gtq_amount = round(amount * exchange_rate, 2)
-            account = body.get("account") or payment["account"] or ("BAC - Cuenta ahorro USD" if is_usd else ACCOUNTS[0])
+            account = body.get("account") or payment["account"] or role_account("usd" if is_usd else "main")
             try:
                 if "ahorroId" in body:
                     ahorro = self._resolve_job_ahorro(conn, body.get("ahorroId"))
@@ -5922,7 +6207,7 @@ class App(BaseHTTPRequestHandler):
             return
         description = (body.get("description", "").strip() or "Pago de la casa")[:90]
         payment_date = normalize_date(body.get("paymentDate") or body.get("date") or datetime.now().strftime("%Y-%m-%d"))
-        account = body.get("account") or SAVINGS_ACCOUNT
+        account = body.get("account") or role_account("savings")
         now = datetime.now().isoformat(timespec="seconds")
         with db_connection() as conn:
             cursor = conn.execute(
@@ -6041,7 +6326,7 @@ class App(BaseHTTPRequestHandler):
         vendor = (body.get("vendor", "").strip())[:90]
         date = normalize_date(body.get("date") or datetime.now().strftime("%Y-%m-%d"))
         payment_date = normalize_date(body.get("paymentDate") or date)
-        origin_account = body.get("originAccount") or SAVINGS_ACCOUNT
+        origin_account = body.get("originAccount") or role_account("savings")
         now = datetime.now().isoformat(timespec="seconds")
         with db_connection() as conn:
             cursor = conn.execute(
@@ -6168,7 +6453,7 @@ class App(BaseHTTPRequestHandler):
             return
         date = normalize_date(body.get("date", datetime.now().strftime("%Y-%m-%d")))
         note = (body.get("note", "").strip())[:90]
-        origin_account = body.get("originAccount") or SAVINGS_ACCOUNT
+        origin_account = body.get("originAccount") or role_account("savings")
         now = datetime.now().isoformat(timespec="seconds")
         with db_connection() as conn:
             expense = conn.execute(
@@ -6261,7 +6546,7 @@ class App(BaseHTTPRequestHandler):
             if amount > allowed:
                 self.send_error(400, f"El abono excede el monto pendiente (Q{max(allowed, 0):.2f})")
                 return
-            origin_account = body.get("originAccount") or payment["origin_account"] or SAVINGS_ACCOUNT
+            origin_account = body.get("originAccount") or payment["origin_account"] or role_account("savings")
             conn.execute(
                 "UPDATE wedding_payments SET date=?, amount=?, note=?, origin_account=? WHERE id=?",
                 (date, amount, note, origin_account, payment_id),
@@ -6423,7 +6708,7 @@ class App(BaseHTTPRequestHandler):
         is_card = debt_type == "Tarjeta de credito"
         is_loan = debt_type == "Prestamo"
         is_other = debt_type == "Otro pago"
-        bank = (body.get("bank") or DEBT_BANKS[0]) if (is_card or is_loan) else ""
+        bank = (body.get("bank") or user_banks()[0]) if (is_card or is_loan) else ""
         start_date_raw = body.get("startDate")
         end_date_raw = body.get("endDate")
         return {
@@ -6653,8 +6938,8 @@ class App(BaseHTTPRequestHandler):
         if ahorro_type not in AHORRO_TYPES:
             ahorro_type = AHORRO_TYPES[0]
         name = (body.get("name", "").strip() or "Ahorro")[:90]
-        bank = body.get("bank") or DEBT_BANKS[0]
-        account = body.get("account") or ACCOUNTS[0]
+        bank = body.get("bank") or user_banks()[0]
+        account = body.get("account") or role_account("main")
         initial_balance = optional_float(body.get("initialBalance")) or 0
         monthly_target = optional_float(body.get("monthlyTarget")) or 0
         return {
@@ -7245,11 +7530,12 @@ class App(BaseHTTPRequestHandler):
         if not file_path.exists() or not file_path.is_file():
             self.send_error(404)
             return
-        content_type = "text/html"
-        if file_path.suffix == ".css":
-            content_type = "text/css"
-        elif file_path.suffix == ".js":
-            content_type = "application/javascript"
+        content_type = {
+            ".css": "text/css; charset=utf-8",
+            ".js": "application/javascript; charset=utf-8",
+            ".png": "image/png",
+            ".ico": "image/x-icon",
+        }.get(file_path.suffix, "text/html; charset=utf-8")
         payload = file_path.read_bytes()
         if file_path.name == "index.html":
             try:
@@ -7258,7 +7544,7 @@ class App(BaseHTTPRequestHandler):
                 css = ""
             payload = payload.replace(b"<!--BRAND_CSS-->", f'<style id="brandStyle">{css}</style>'.encode("utf-8"))
         self.send_response(200)
-        self.send_header("Content-Type", f"{content_type}; charset=utf-8")
+        self.send_header("Content-Type", content_type)
         self.send_header("Cache-Control", "no-cache, no-store, must-revalidate")
         self.send_header("Content-Length", str(len(payload)))
         self.end_headers()

@@ -17,7 +17,7 @@ La app corre en tu computadora y guarda los datos en SQLite dentro de `data/fina
 
 ## Modelo De Uso
 
-La app esta pensada para este flujo mensual:
+Cada usuario define sus cuentas y categorias en **Perfil > Cuentas y categorías**. La cuenta original viene con este flujo mensual:
 
 - `GYT - Cuenta ahorro sueldo`: recibe el primer sueldo y desde ahi se paga tarjeta, debito/efectivo y ahorro.
 - `GYT - Tarjeta credito`: registra consumos reales de tarjeta.
@@ -240,7 +240,7 @@ En la pantalla de acceso está **Crear cuenta**. Cada cuenta tiene sus propios m
 - Dejar el registro **abierto** (por defecto: cualquiera que entre al sitio puede crear su cuenta) o **cerrarlo**.
 - Ver las cuentas creadas y **desactivarlas** (sus datos se conservan).
 
-Como administrador del servidor podrías abrir los archivos de las otras cuentas: conviene que quien se registre lo sepa. Las cuentas y categorías siguen siendo las de tu banco (GYT, BAC, Banrural).
+Como administrador del servidor podrías abrir los archivos de las otras cuentas: conviene que quien se registre lo sepa. Cada persona elige sus bancos la primera vez que entra y puede agregar, renombrar o quitar cuentas y categorías en **Perfil > Cuentas y categorías** (el orden del menú y el tema también son de cada quien).
 
 Los datos de las demás cuentas quedan en `data/users/` y sus respaldos en `backups/users/` (7 copias por cuenta; `FINANZAS_BACKUP_KEEP_USERS`). Máximo 20 cuentas (`FINANZAS_MAX_ACCOUNTS`). Tras 10 intentos de contraseña fallidos, esa conexión espera 10 minutos. En PythonAnywhere agrega al WSGI `os.environ["FINANZAS_TRUST_PROXY"] = "1"` para que ese límite distinga a cada visitante.
 

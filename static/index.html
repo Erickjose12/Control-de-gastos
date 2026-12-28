@@ -9,6 +9,7 @@
   </head>
   <body>
     <section id="loginScreen" class="login-screen" aria-label="Acceso al sistema" hidden>
+      <button class="ghost screen-theme login-theme" type="button" data-screen-theme></button>
       <form id="loginForm" class="login-card">
         <div class="login-brand">
           <span>F</span>
@@ -134,6 +135,27 @@
         <button class="primary" type="submit">Guardar contraseña</button>
         <button class="login-link" type="button" data-login-panel="login">Volver a iniciar sesión</button>
         <p id="resetConfirmStatus" class="status" role="status"></p>
+      </form>
+    </section>
+    <section id="bankSetup" class="login-screen bank-setup" aria-label="Elige tus bancos" hidden>
+      <form id="bankSetupForm" class="login-card bank-setup-card">
+        <header>
+          <button class="ghost screen-theme" type="button" data-screen-theme></button>
+          <h1>¿Qué bancos usas?</h1>
+          <p>Toca tus bancos y marca qué tienes en cada uno. Puedes cambiarlo después en tu Perfil.</p>
+        </header>
+        <div class="bank-setup-body">
+          <div id="bankSetupBanks" class="bank-grid" role="group" aria-label="Bancos"></div>
+          <p id="bankSetupHint" class="bank-hint">Aún no has elegido ningún banco.</p>
+          <div id="bankSetupList" class="bank-list"></div>
+        </div>
+        <footer>
+          <p id="bankSetupStatus" class="status error" role="status"></p>
+          <span id="bankSetupCount"></span>
+          <button id="bankSetupBack" class="ghost bank-back" type="button">← Regresar al inicio de sesión</button>
+          <button id="bankSetupSkip" class="login-link" type="button">Lo hago después</button>
+          <button class="primary" type="submit">Guardar y empezar</button>
+        </footer>
       </form>
     </section>
     <div class="shell">
@@ -409,7 +431,7 @@
               </label>
               <label>
                 Nombre
-                <input name="name" type="text" maxlength="90" placeholder="Ej. GYT Visa" required />
+                <input name="name" type="text" maxlength="90" placeholder="Ej. Visa de mi banco" required />
               </label>
               <label class="debt-card-loan-only">
                 Banco
@@ -559,7 +581,7 @@
               </label>
               <label>
                 Nombre
-                <input name="name" type="text" maxlength="90" placeholder="Ej. Ahorro Banrural" required />
+                <input name="name" type="text" maxlength="90" placeholder="Ej. Fondo de emergencia" required />
               </label>
               <label>
                 Banco
@@ -1240,6 +1262,7 @@
             <button type="button" class="report-tab active" role="tab" id="profileTab-datos" aria-selected="true" data-profile-tab="datos">Mis datos</button>
             <button type="button" class="report-tab" role="tab" id="profileTab-apariencia" aria-selected="false" tabindex="-1" data-profile-tab="apariencia">Apariencia</button>
             <button type="button" class="report-tab" role="tab" id="profileTab-acceso" aria-selected="false" tabindex="-1" data-profile-tab="acceso">Acceso y seguridad</button>
+            <button type="button" class="report-tab" role="tab" id="profileTab-cuentas" aria-selected="false" tabindex="-1" data-profile-tab="cuentas">Cuentas y categorías</button>
             <button type="button" class="report-tab" role="tab" id="profileTab-respaldo" aria-selected="false" tabindex="-1" data-profile-tab="respaldo">Respaldo</button>
             <button type="button" class="report-tab" role="tab" id="profileTab-usuarios" aria-selected="false" tabindex="-1" data-profile-tab="usuarios" hidden>Usuarios</button>
           </div>
@@ -1340,7 +1363,7 @@
                 </div>
                 <div class="profile-actions">
                   <p id="brandStatus" class="profile-status" role="status"></p>
-                  <button id="brandReset" class="ghost" type="button" hidden>Volver al violeta original</button>
+                  <button id="brandReset" class="ghost" type="button" hidden>Volver al color original</button>
                   <button id="brandUndo" class="ghost" type="button" hidden>Deshacer</button>
                   <button id="brandSave" class="primary" type="button" disabled>Guardar</button>
                 </div>
@@ -1414,6 +1437,59 @@
                 </form>
               </div>
             </article>
+
+            <div id="catalogPanel" class="catalog-panel">
+              <article class="panel profile-section" data-profile-tab-panel="cuentas" role="tabpanel" hidden>
+                <div class="profile-section-info">
+                  <h2>Mis cuentas</h2>
+                  <p>Las que aparecen al registrar movimientos. Quitar una no borra lo ya registrado; renombrarla actualiza tus movimientos.</p>
+                </div>
+                <div class="profile-section-body">
+                  <ul id="catalogAccounts" class="catalog-list"></ul>
+                  <form class="catalog-add" data-catalog-add="accounts">
+                    <label>Banco<select id="newAccountBank" name="bank"></select></label>
+                    <label>Tipo<select id="newAccountKind" name="kind"></select></label>
+                    <label id="newAccountNameField" hidden>Nombre<input name="name" maxlength="40" placeholder="Ej. Cooperativa" /></label>
+                    <button class="primary" type="submit">Agregar cuenta</button>
+                  </form>
+                  <div class="backup-block">
+                    <h3>Cuentas principales</h3>
+                    <p class="backup-hint">Se ofrecen ya seleccionadas al registrar un sueldo, un ahorro o dólares.</p>
+                    <div class="profile-form catalog-roles">
+                      <label>Sueldo<select id="roleMain"></select></label>
+                      <label>Ahorro<select id="roleSavings"></select></label>
+                      <label>Dólares<select id="roleUsd"></select></label>
+                    </div>
+                  </div>
+                </div>
+              </article>
+
+              <article class="panel profile-section" data-profile-tab-panel="cuentas" role="tabpanel" hidden>
+                <div class="profile-section-info">
+                  <h2>Categorías de ingresos</h2>
+                </div>
+                <div class="profile-section-body">
+                  <ul id="catalogIncome" class="catalog-list"></ul>
+                  <form class="catalog-add" data-catalog-add="income">
+                    <label>Nueva categoría<input name="name" maxlength="60" placeholder="Ej. Comisiones" /></label>
+                    <button class="primary" type="submit">Agregar</button>
+                  </form>
+                </div>
+              </article>
+
+              <article class="panel profile-section" data-profile-tab-panel="cuentas" role="tabpanel" hidden>
+                <div class="profile-section-info">
+                  <h2>Categorías de gastos</h2>
+                </div>
+                <div class="profile-section-body">
+                  <ul id="catalogExpense" class="catalog-list"></ul>
+                  <form class="catalog-add" data-catalog-add="expense">
+                    <label>Nueva categoría<input name="name" maxlength="60" placeholder="Ej. Mascotas" /></label>
+                    <button class="primary" type="submit">Agregar</button>
+                  </form>
+                </div>
+              </article>
+            </div>
 
             <article class="panel profile-section" data-profile-tab-panel="usuarios" role="tabpanel" hidden>
               <div class="profile-section-info">
@@ -1643,6 +1719,26 @@
         </div>
       </section>
     </div>
+
+    <dialog id="askDialog" class="ask-dialog" aria-labelledby="askTitle" aria-describedby="askMessage">
+      <form id="askForm">
+        <div class="ask-body">
+          <span class="ask-icon" aria-hidden="true">
+            <svg class="ask-icon-edit" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
+            <svg class="ask-icon-warn" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z"/><path d="M12 9v4M12 17h.01"/></svg>
+          </span>
+          <div>
+            <h2 id="askTitle"></h2>
+            <p id="askMessage"></p>
+          </div>
+          <label id="askField">Nuevo nombre<input id="askInput" maxlength="60" autocomplete="off" /></label>
+        </div>
+        <div class="modal-actions">
+          <button id="askCancel" class="ghost" type="button">Cancelar</button>
+          <button id="askOk" class="primary" type="submit">Aceptar</button>
+        </div>
+      </form>
+    </dialog>
 
     <div id="jobDepositModal" class="modal" hidden>
       <div class="modal-backdrop" data-close-modal></div>

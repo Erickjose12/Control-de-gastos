@@ -84,6 +84,16 @@ with server.use_account(mid):
 assert {k for k, v in counts.items() if v} <= {"profile", "app_settings", "wedding_settings"}, counts
 for path in ("/api/wedding", "/api/dashboard?month=2026-12", "/api/dashboard/due-soon", "/api/transactions/export", "/api/ahorros", "/api/debts", "/api/reports?month=2026-12"):
     st, body = maria.req("GET", path); assert "SECRETO" not in str(body) and "123.45" not in str(body), (path, body)
+assert prof["preferences"] == {"theme": None, "navOrder": None}, prof["preferences"]
+order = ["jobsView", "dashboardView"]
+assert owner.req("PUT", "/api/preferences", {"theme": "light", "navOrder": order})[0] == 200
+assert maria.req("PUT", "/api/preferences", {"theme": "dark"})[0] == 200
+assert owner.req("GET", "/api/profile")[1]["preferences"] == {"theme": "light", "navOrder": order}
+assert maria.req("GET", "/api/profile")[1]["preferences"] == {"theme": "dark", "navOrder": None}
+for bad_prefs in ({"theme": "azul"}, {"theme": None}, {"navOrder": ["<script>"]}, {"navOrder": ["a", "a"]}, {"navOrder": "x"}):
+    assert owner.req("PUT", "/api/preferences", bad_prefs)[0] == 400, bad_prefs
+assert owner.req("PUT", "/api/preferences", {"navOrder": None})[1]["preferences"] == {"theme": "light", "navOrder": None}
+assert Client("10.0.0.50").req("PUT", "/api/preferences", {"theme": "light"})[0] == 401
 print("2) cuenta nueva vacia: nada del dueño (ni datos viejos de boda) OK")
 
 for p in ("/api/transactions/1/attachment", "/api/accounts", "/api/backup/file?name=x"):
@@ -179,5 +189,76 @@ def hammer(client, want):
 ts = [threading.Thread(target=hammer, args=p) for p in ((owner, "erick"), (maria, "maria"), (owner, "erick"), (maria, "maria"))]
 [t.start() for t in ts]; [t.join() for t in ts]; assert not errors, errors[:3]
 print("11) 160 peticiones en paralelo sin cruces OK")
+# --- Cuentas y categorias propias ---
+mine = owner.req("GET", "/api/meta")[1]
+assert mine["accounts"] == server.ACCOUNTS and mine["incomeCategories"] == server.INCOME_CATEGORIES and mine["setupDone"], mine
+assert mine["roles"] == {"main": server.FUND_ACCOUNT, "savings": server.SAVINGS_ACCOUNT, "usd": "BAC - Cuenta ahorro USD"}
+sofia = Client("10.0.3.1")
+assert sofia.req("POST", "/api/register", {**good, "firstName": "Sofia", "username": "sofia", "email": "sofia@example.com"})[0] == 200
+start = sofia.req("GET", "/api/meta")[1]
+assert start["accounts"] == ["Efectivo"] and not start["setupDone"] and start["incomeCategories"] == server.STARTER_INCOME, start
+assert "GYT" not in str(start["accounts"]) and "Ahorro Banrural" not in start["savingsCategories"]
+chosen = ["BAM - Cuenta monetaria", "BAM - Cuenta ahorro", "BAC - Cuenta ahorro USD"]
+st, state = sofia.req("POST", "/api/catalog", {"action": "setup", "accounts": chosen}); assert st == 200, state
+assert state["accounts"] == ["Efectivo", *chosen] and state["setupDone"], state
+assert state["roles"] == {"main": chosen[0], "savings": chosen[1], "usd": chosen[2]}, state["roles"]
+assert sofia.req("GET", "/api/meta")[1]["banks"][:2] == ["BAM", "BAC"]
+print("12) el dueño conserva sus listas; una cuenta nueva elige sus bancos OK")
+
+assert sofia.req("POST", "/api/transactions", {"type": "Gasto", "account": chosen[0], "category": "Supermercado", "description": "compra BAM", "amount": 50, "date": "2026-12-01"})[0] == 200
+def mine_tx(): return [(t["account"], t["category"], t["description"]) for t in sofia.req("GET", "/api/transactions")[1]]
+# Reiniciar el servidor no debe aplicarle las migraciones viejas del dueño (renombraban BAM a BAC).
+server.init_db(); server.init_all_accounts()
+assert mine_tx() == [(chosen[0], "Supermercado", "compra BAM")], mine_tx()
+assert sofia.req("GET", "/api/ahorros/state")[1]["ahorros"] == []
+print("13) reiniciar no toca los datos de otras cuentas OK")
+
+owner_before = owner.req("GET", "/api/transactions")[1]
+assert sofia.req("POST", "/api/catalog", {"action": "rename", "kind": "accounts", "name": chosen[0], "newName": "BAM - Planilla"})[1]["roles"]["main"] == "BAM - Planilla"
+assert sofia.req("POST", "/api/catalog", {"action": "rename", "kind": "expense", "name": "Supermercado", "newName": "Despensa"})[0] == 200
+assert mine_tx() == [("BAM - Planilla", "Despensa", "compra BAM")], mine_tx()
+st, state = sofia.req("POST", "/api/catalog", {"action": "remove", "kind": "accounts", "name": "BAM - Planilla"}); assert st == 200 and "BAM - Planilla" not in state["accounts"]
+assert state["roles"]["main"] in state["accounts"] and mine_tx()[0][0] == "BAM - Planilla", "quitar no borra movimientos"
+assert sofia.req("POST", "/api/catalog", {"action": "add", "kind": "income", "name": "Comisiones"})[0] == 200
+for bad_change in ({"action": "add", "kind": "accounts", "name": "efectivo"}, {"action": "add", "kind": "expense", "name": "Pago tarjeta"},
+                   {"action": "add", "kind": "expense", "name": "comisiones"}, {"action": "add", "kind": "expense", "name": "<b>x</b>"},
+                   {"action": "remove", "kind": "accounts", "name": "Efectivo"}, {"action": "rename", "kind": "income", "name": "Venta USD", "newName": "Otra"},
+                   {"action": "roles", "roles": {"main": "GYT - Cuenta ahorro sueldo", "savings": "Efectivo", "usd": "Efectivo"}},
+                   {"action": "borrar_todo"}, {"action": "add", "kind": "users", "name": "xx"}):
+    assert sofia.req("POST", "/api/catalog", bad_change)[0] == 400, bad_change
+assert Client("10.0.3.9").req("GET", "/api/catalog")[0] == 401
+assert owner.req("GET", "/api/meta")[1] == mine and owner.req("GET", "/api/transactions")[1] == owner_before
+print("14) renombrar actualiza, quitar conserva y no afecta a nadie mas OK")
+
+new_savings = "Banrural - Mi ahorro"
+assert owner.req("POST", "/api/catalog", {"action": "rename", "kind": "accounts", "name": server.SAVINGS_ACCOUNT, "newName": new_savings})[1]["roles"]["savings"] == new_savings
+count = lambda: len(owner.req("GET", "/api/ahorros/state")[1]["ahorros"])
+before = count(); server.init_db(); assert count() == before, "renombrar no debe duplicar ahorros al reiniciar"
+assert owner.req("GET", "/api/meta")[1]["accounts"].count(new_savings) == 1
+print("15) el dueño puede renombrar sus cuentas OK")
+
+def with_account(username, call):
+    found, account = server.find_account(username)
+    assert found, username
+    with server.use_account(account):
+        return call()
+sofia.req("POST", "/api/catalog", {"action": "add", "kind": "accounts", "name": "GYT - Cuenta monetaria"})
+sofia.req("POST", "/api/catalog", {"action": "add", "kind": "accounts", "name": "GYT - Tarjeta crédito"})
+fake = [{"bank": "GYT", "account": "GYT - Cuenta ahorro sueldo"}, {"bank": "GYT", "account": "GYT - Tarjeta credito"}]
+fixed = with_account("sofia", lambda: server.own_account_rows(fake, "Efectivo"))
+assert [r["account"] for r in fixed] == ["GYT - Cuenta monetaria", "GYT - Tarjeta crédito"], fixed
+assert with_account("sofia", lambda: server.infer_product("GYT - Tarjeta crédito")) == "Tarjeta de credito"
+print("16) importar estados usa las cuentas de cada quien OK")
+
+# El respaldo se lleva la lista aunque se conserve el perfil del equipo destino.
+with_list = owner.req("GET", "/api/meta")[1]["accounts"]
+name = with_account("sofia", lambda: server.create_backup_file("prueba"))["name"]
+backup = with_account("sofia", lambda: server.backup_dir() / name)
+sofia.req("POST", "/api/catalog", {"action": "add", "kind": "accounts", "name": "CHN - Cuenta ahorro"})
+with_account("sofia", lambda: server.restore_from_zip(backup, keep_profile=True))
+accounts = sofia.req("GET", "/api/meta")[1]["accounts"]
+assert "CHN - Cuenta ahorro" not in accounts and "Cooperativa" not in str(accounts) and "GYT - Cuenta monetaria" in accounts, accounts
+assert owner.req("GET", "/api/meta")[1]["accounts"] == with_list
+print("17) restaurar trae la lista del respaldo y no toca la de otros OK")
 httpd.shutdown(); shutil.rmtree(tmp, ignore_errors=True)
 print("TODO OK")

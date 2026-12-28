@@ -1,62 +1,66 @@
 ﻿:root {
   color-scheme: dark;
-  --ink: #f4f7ff;
-  --muted: #8292b5;
-  --line: #25314a;
-  --page: #050a19;
-  --panel: #10192d;
-  --panel-raised: #162239;
-  --field: #172238;
-  --field-strong: #253452;
-  --sidebar-bg: #0e172a;
-  --topbar-bg: rgba(5, 10, 25, 0.88);
-  --soft-hover: rgba(255, 255, 255, 0.035);
-  --table-head: #172238;
-  --scroll-track: #0b1324;
-  --scroll-thumb: #34435f;
-  --navy: #0d1629;
+  --ink: #eef3fb;
+  --muted: #9aabc6;
+  --line: #2a3a57;
+  --page: #111b2c;
+  --panel: #19263c;
+  --panel-raised: #213150;
+  --field: #1f2e49;
+  --field-strong: #2c3f61;
+  --sidebar-bg: #15213a;
+  --topbar-bg: rgba(17, 27, 44, 0.88);
+  --soft-hover: rgba(255, 255, 255, 0.045);
+  --table-head: #1f2e49;
+  --scroll-track: #142035;
+  --scroll-thumb: #40547a;
+  --navy: #142035;
   --teal: #16c79a;
-  --red: #ff5f68;
-  --green: #1ed59b;
+  --red: #ff6b73;
+  --green: #2fd39a;
   --amber: #f5a524;
-  --blue: #5b6cff;
-  --violet: #6759ff;
-  --violet-soft: rgba(103, 89, 255, 0.2);
+  --blue: #38c6e0;
+  /* "violet" es el nombre historico del color principal: hoy es azul. */
+  --violet: #2f74d6;
+  --violet-soft: rgba(47, 116, 214, 0.24);
   /* Tonos derivados del color principal; el perfil (Logo y color) los reemplaza si se elige otro. */
-  --accent-1: #7c70ff;
-  --accent-2: #6759ff;
-  --accent-3: #4f46e5;
-  --accent-4: #3326a8;
-  --accent-ring: #8b80ff;
-  --accent-hover: #786cff;
-  --accent-active-text: #8f93ff;
+  --accent-1: #4a8fe8;
+  --accent-2: #2f74d6;
+  --accent-3: #1d5bbf;
+  --accent-4: #0f2f63;
+  --accent-ring: #7fb0f5;
+  --accent-hover: #3f83e3;
+  --accent-active-text: #93c0fa;
   --accent-contrast: #ffffff;
 }
 
 [data-theme="light"] {
   color-scheme: light;
-  --ink: #0f172a;
-  --muted: #64748b;
-  --line: #d6dfec;
-  --page: #f3f6fb;
+  --ink: #14213d;
+  --muted: #5b6880;
+  --line: #dde3ec;
+  --page: #f4f6f9;
   --panel: #ffffff;
-  --panel-raised: #eef4ff;
+  --panel-raised: #ecf1f9;
   --field: #ffffff;
-  --field-strong: #eef4ff;
+  --field-strong: #e7eefa;
   --sidebar-bg: #ffffff;
-  --topbar-bg: rgba(243, 246, 251, 0.9);
-  --soft-hover: rgba(37, 99, 235, 0.08);
-  --table-head: #e9f0fb;
+  --topbar-bg: rgba(244, 246, 249, 0.9);
+  --soft-hover: rgba(29, 91, 191, 0.07);
+  --table-head: #e9eff8;
   --scroll-track: #e5eaf3;
   --scroll-thumb: #a9b7cc;
   --teal: #0f766e;
-  --red: #dc2626;
-  --green: #15803d;
-  --amber: #b7791f;
-  --blue: #2563eb;
-  --violet: #4f46e5;
-  --accent-active-text: #4338ca;
-  --violet-soft: rgba(79, 70, 229, 0.12);
+  --red: #c92a35;
+  --green: #137a52;
+  --amber: #a86d12;
+  --blue: #0e7490;
+  --violet: #1d5bbf;
+  --violet-soft: rgba(29, 91, 191, 0.12);
+  --accent-2: #1d5bbf;
+  --accent-3: #17499b;
+  --accent-hover: #2a6bd0;
+  --accent-active-text: #17499b;
 }
 
 * {
@@ -76,9 +80,7 @@ body {
 
 .login-screen {
   align-items: center;
-  background:
-    radial-gradient(circle at top left, var(--accent-1) 0, var(--accent-2) 22rem, transparent 38rem),
-    linear-gradient(135deg, var(--accent-2) 0%, var(--accent-3) 58%, var(--accent-4) 100%);
+  background: var(--page);
   display: flex;
   inset: 0;
   justify-content: center;
@@ -87,22 +89,20 @@ body {
   z-index: 50;
 }
 
-[data-theme="light"] .login-screen {
-  background:
-    radial-gradient(circle at top left, var(--accent-ring) 0, var(--accent-2) 24rem, transparent 40rem),
-    linear-gradient(135deg, var(--accent-2) 0%, var(--accent-3) 58%, var(--accent-4) 100%);
-}
-
 .login-card {
   background: var(--panel);
   border: 1px solid var(--line);
   border-radius: 14px;
-  box-shadow: 0 28px 80px rgba(0, 0, 0, 0.34);
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.22);
   display: grid;
   gap: 18px;
   max-width: 420px;
   padding: 28px;
   width: min(100%, 420px);
+}
+
+[data-theme="light"] .login-card {
+  box-shadow: 0 12px 32px rgba(20, 33, 61, 0.1);
 }
 
 .login-brand {
@@ -148,6 +148,21 @@ body {
 
 .login-card input {
   min-height: 44px;
+}
+
+/* Sin esto el navegador los pinta de gris, que no combina con el tema. */
+.login-card input:not([type="checkbox"]),
+.catalog-add input {
+  background: var(--field);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  color: var(--ink);
+  padding: 8px 12px;
+}
+
+.login-card input:not([type="checkbox"]):focus,
+.catalog-add input:focus {
+  border-color: var(--accent-2);
 }
 
 button,
@@ -459,7 +474,7 @@ select {
 
 .nav-item.active {
   background: var(--violet-soft);
-  border-color: rgba(115, 103, 255, 0.55);
+  border-color: color-mix(in srgb, var(--accent-2) 55%, transparent);
   color: var(--accent-active-text);
 }
 
@@ -608,7 +623,7 @@ input[type="file"] {
 }
 
 .kpi.balance {
-  box-shadow: inset 0 3px 0 rgba(91, 108, 255, 0.72);
+  box-shadow: inset 0 3px 0 var(--blue);
 }
 
 .kpi-initial {
@@ -1407,8 +1422,8 @@ select:focus {
 }
 
 .pill.partial {
-  background: rgba(91, 108, 255, 0.15);
-  color: #8b97ff;
+  background: color-mix(in srgb, var(--blue) 15%, transparent);
+  color: var(--blue);
 }
 
 .pill.pending {
@@ -2096,6 +2111,88 @@ td select {
   z-index: 30;
 }
 
+/* Ventana propia para confirmar o pedir un nombre (askDialog). */
+.ask-dialog {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.35);
+  color: var(--ink);
+  max-width: min(440px, calc(100vw - 32px));
+  padding: 0;
+  width: 100%;
+}
+
+.ask-dialog::backdrop {
+  background: rgba(8, 14, 28, 0.6);
+}
+
+.ask-body {
+  column-gap: 14px;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  padding: 22px 22px 20px;
+}
+
+.ask-icon {
+  align-items: center;
+  background: var(--violet-soft);
+  border-radius: 50%;
+  color: var(--accent-active-text);
+  display: inline-flex;
+  height: 42px;
+  justify-content: center;
+  width: 42px;
+}
+
+.ask-dialog.is-danger .ask-icon {
+  background: color-mix(in srgb, var(--red) 14%, transparent);
+  color: var(--red);
+}
+
+.ask-dialog:not(.is-danger) .ask-icon-warn,
+.ask-dialog.is-danger .ask-icon-edit {
+  display: none;
+}
+
+.ask-body h2 {
+  font-size: 18px;
+  margin: 0 0 6px;
+}
+
+.ask-body p {
+  color: var(--muted);
+  font-size: 14px;
+  line-height: 1.5;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.ask-body label {
+  color: var(--muted);
+  display: grid;
+  font-size: 13px;
+  font-weight: 700;
+  gap: 6px;
+  grid-column: 1 / -1;
+  margin-top: 16px;
+}
+
+.ask-body input {
+  background: var(--field);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  color: var(--ink);
+  min-height: 42px;
+  padding: 8px 12px;
+  width: 100%;
+}
+
+.ask-body input:focus {
+  border-color: var(--accent-2);
+  outline: 2px solid var(--violet-soft);
+}
+
 .modal-backdrop {
   background: rgba(0, 4, 14, 0.76);
   inset: 0;
@@ -2413,7 +2510,7 @@ td select {
 }
 
 .file-viewer {
-  background: #080f20;
+  background: #0d1626;
   min-height: 520px;
   padding: 12px;
 }
@@ -2717,6 +2814,346 @@ td select {
 
 .login-card-wide {
   gap: 14px;
+}
+
+.screen-theme {
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+.login-theme {
+  position: absolute;
+  right: 16px;
+  top: 16px;
+}
+
+.login-screen:not(.bank-setup) {
+  padding-top: 68px;
+}
+
+.bank-setup-card header .screen-theme {
+  float: right;
+  margin: 0 0 8px 12px;
+}
+
+/* Pantalla "¿Que bancos usas?": va encima de la app, debajo del login. Solo se desplaza el centro. */
+.login-screen.bank-setup {
+  z-index: 49;
+}
+
+body:has(#bankSetup:not([hidden])),
+body:has(#loginScreen:not([hidden])) {
+  overflow: hidden;
+}
+
+.login-screen .bank-setup-card {
+  gap: 0;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  max-height: calc(100dvh - 48px);
+  max-width: 680px;
+  overflow: hidden;
+  padding: 0;
+  width: min(100%, 680px);
+}
+
+.bank-setup-card header {
+  padding: 24px 28px 16px;
+}
+
+.bank-setup-card header p {
+  margin: 0;
+}
+
+.bank-setup-body {
+  align-content: start;
+  display: grid;
+  gap: 14px;
+  overflow-y: auto;
+  padding: 4px 28px 20px;
+}
+
+.bank-grid {
+  display: grid;
+  gap: 10px;
+  grid-template-columns: repeat(auto-fill, minmax(112px, 1fr));
+}
+
+.bank-tile {
+  align-content: start;
+  background: var(--field);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  color: var(--ink);
+  cursor: pointer;
+  display: grid;
+  font-size: 13px;
+  font-weight: 700;
+  gap: 8px;
+  justify-items: center;
+  line-height: 1.25;
+  padding: 14px 8px 12px;
+  position: relative;
+}
+
+.bank-tile:hover {
+  border-color: var(--violet);
+}
+
+.bank-tile > span {
+  align-items: center;
+  background: color-mix(in srgb, var(--violet) 18%, transparent);
+  border-radius: 10px;
+  display: inline-flex;
+  font-size: 12px;
+  font-weight: 900;
+  height: 44px;
+  justify-content: center;
+  overflow: hidden;
+  position: relative;
+  width: 58px;
+}
+
+/* El icono va sobre fondo blanco para que se vea igual en tema claro y oscuro. */
+.bank-tile > span img {
+  box-sizing: border-box;
+  height: 100%;
+  inset: 0;
+  object-fit: contain;
+  opacity: 0;
+  padding: 6px;
+  position: absolute;
+  width: 100%;
+}
+
+.bank-tile > span.has-icon img {
+  opacity: 1;
+}
+
+/* Estos logos traen mucho margen propio: se agrandan para que se lean. */
+.bank-tile > span img[src$="bac.png"],
+.bank-tile > span img[src$="bam.png"] {
+  object-fit: cover;
+  padding: 0;
+}
+
+.bank-tile[aria-pressed] > span.has-icon {
+  background: #fff;
+  box-shadow: inset 0 0 0 1px var(--line);
+  font-size: 0;
+}
+
+.bank-tile[aria-pressed="true"] {
+  border-color: var(--violet);
+  box-shadow: inset 0 0 0 1px var(--violet);
+}
+
+.bank-tile[aria-pressed="true"] > span {
+  background: var(--violet);
+  color: var(--accent-contrast);
+}
+
+.bank-tile[aria-pressed="true"]::after {
+  color: var(--violet);
+  content: "✓";
+  font-size: 15px;
+  font-weight: 900;
+  position: absolute;
+  right: 9px;
+  top: 6px;
+}
+
+.bank-hint {
+  border: 1px dashed var(--line);
+  border-radius: 10px;
+  margin: 0;
+  padding: 14px;
+  text-align: center;
+}
+
+.bank-hint[hidden],
+.bank-row[hidden] {
+  display: none;
+}
+
+.bank-list {
+  display: grid;
+  gap: 10px;
+}
+
+.bank-row {
+  background: var(--panel-raised);
+  border: 0;
+  border-radius: 12px;
+  display: grid;
+  gap: 10px;
+  margin: 0;
+  min-width: 0;
+  padding: 12px 14px 14px;
+}
+
+/* float: el nombre del banco queda dentro de la caja y no montado sobre el borde. */
+.bank-row legend {
+  float: left;
+  font-size: 14px;
+  font-weight: 800;
+  padding: 0;
+  width: 100%;
+}
+
+.bank-kinds {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.login-card .bank-kinds label {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  color: var(--ink);
+  cursor: pointer;
+  display: inline-flex;
+  font-weight: 600;
+  padding: 7px 13px;
+  position: relative;
+}
+
+.login-card .bank-kinds input {
+  cursor: pointer;
+  inset: 0;
+  margin: 0;
+  min-height: 0;
+  opacity: 0;
+  position: absolute;
+}
+
+.login-card .bank-kinds label:has(input:checked) {
+  background: var(--violet);
+  border-color: var(--violet);
+  color: var(--accent-contrast);
+}
+
+.login-card .bank-kinds label:has(input:checked) span::before {
+  content: "✓ ";
+}
+
+.login-card .bank-kinds label:has(input:focus-visible) {
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
+}
+
+.bank-setup-card footer {
+  align-items: center;
+  border-top: 1px solid var(--line);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+  justify-content: flex-end;
+  padding: 14px 28px;
+}
+
+.bank-setup-card footer .status {
+  flex-basis: 100%;
+  margin: 0;
+  min-height: 0;
+  padding: 0;
+}
+
+.bank-setup-card footer .status:empty {
+  display: none;
+}
+
+.bank-setup-card footer > span {
+  color: var(--muted);
+  flex-basis: 100%;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.bank-setup-card footer .bank-back {
+  margin-right: auto;
+}
+
+@media (max-width: 520px) {
+  .login-screen.bank-setup {
+    padding: 10px;
+  }
+
+  .login-screen .bank-setup-card {
+    max-height: calc(100dvh - 20px);
+  }
+
+  .bank-setup-card header,
+  .bank-setup-body,
+  .bank-setup-card footer {
+    padding-left: 16px;
+    padding-right: 16px;
+  }
+
+  .bank-setup-card footer .primary {
+    width: 100%;
+  }
+}
+
+.catalog-panel {
+  display: contents;
+}
+
+.catalog-list {
+  display: grid;
+  gap: 6px;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.catalog-list li {
+  align-items: center;
+  border-bottom: 1px solid var(--line);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-content: space-between;
+  padding-bottom: 6px;
+}
+
+.catalog-list li > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.catalog-list li > div {
+  display: flex;
+  gap: 6px;
+}
+
+.catalog-list small {
+  color: var(--muted);
+}
+
+/* Los nombres de cuenta son largos: un selector por fila. */
+.profile-form.catalog-roles {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.catalog-add {
+  align-items: end;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.catalog-add label {
+  color: var(--muted);
+  display: grid;
+  flex: 1 1 160px;
+  font-size: 13px;
+  font-weight: 700;
+  gap: 6px;
+}
+
+.catalog-add label[hidden] {
+  display: none;
 }
 
 .account-list {

@@ -230,9 +230,8 @@ function setClearFiltersButton(id, active) {
   if (button) button.hidden = !active;
 }
 
-const DOLLAR_SALE_ACCOUNT = "BAC - Cuenta ahorro USD";
-const SAVINGS_ACCOUNT = "Banrural - Cuenta ahorro";
-const FUND_ACCOUNT = "GYT - Cuenta ahorro sueldo";
+// Cuenta del sueldo, de ahorro y en dolares de este usuario (Perfil > Cuentas y categorias).
+const roleAccount = (role) => state.meta?.roles?.[role] || "";
 const AHORRO_TYPES = ["Ahorro", "Fondo"];
 
 // Modo privacidad: con el ojo del encabezado activo, todo monto (tablas, tarjetas, graficos) se pinta
@@ -432,6 +431,10 @@ function applyTheme(theme) {
   toggle.setAttribute("aria-label", state.theme === "light" ? "Cambiar a modo oscuro" : "Cambiar a modo claro");
   toggle.setAttribute("aria-checked", String(state.theme === "dark"));
   toggle.dataset.mode = state.theme;
+  // Botones de la pantalla de acceso y de la de bancos: dicen a que modo se cambia.
+  document.querySelectorAll("[data-screen-theme]").forEach((button) => {
+    button.textContent = state.theme === "light" ? "☾ Modo oscuro" : "☀ Modo claro";
+  });
 }
 
 async function api(path, options = {}) {
@@ -537,9 +540,16 @@ function readableError(error) {
 }
 
 function optionList(values, selected) {
-  return values
+  const all = selected && !values.includes(selected) ? [...values, selected] : values;
+  return all
     .map((value) => `<option ${value === selected ? "selected" : ""}>${escapeHtml(value)}</option>`)
     .join("");
+}
+
+function setSelectValue(select, value) {
+  const text = value ?? "";
+  if (text && ![...select.options].some((option) => option.value === text)) select.add(new Option(text, text));
+  select.value = text;
 }
 
 // "Hoy" segun la hora de esta computadora (no UTC): pasadas las 6 pm en Guatemala, toISOString()
@@ -636,19 +646,30 @@ function renderImportTotals() {
   $("importNetCard").classList.toggle("negative", net < 0);
 }
 
+function fillMetaSelects() {
+  const { accounts, expenseCategories } = state.meta;
+  $("accountSelect").innerHTML = optionList(accounts, roleAccount("main"));
+  $("manualAccount").innerHTML = optionList(accounts, roleAccount("usd"));
+  $("housePaymentAccount").innerHTML = optionList(accounts, roleAccount("savings"));
+  $("weddingPaymentAccount").innerHTML = optionList(accounts, roleAccount("savings"));
+  $("weddingInitialPaymentAccount").innerHTML = optionList(accounts, roleAccount("savings"));
+  $("cashExpenseCategory").innerHTML = optionList(expenseCategories, "Otros gastos");
+  // Importar: primero los bancos del usuario y luego los que se saben leer.
+  const own = accounts.filter((name) => name.includes(" - ")).map((name) => name.split(" - ")[0]);
+  const banks = [...new Set([...own, "GYT", "BAC", "Banrural", "Banco Industrial"])];
+  $("bankSelect").innerHTML = optionList(banks, banks[0]);
+}
+
 async function load() {
   applyTheme(state.theme);
   state.meta = await api("/api/meta");
   loadProfile();
+  if (state.meta.setupDone === false) openBankSetup();
+  if (state.meta.roles) loadCatalog();
   if (state.meta.latestMonth) {
     $("monthInput").value = state.meta.latestMonth;
   }
-  $("accountSelect").innerHTML = optionList(state.meta.accounts, "GYT - Cuenta ahorro sueldo");
-  $("manualAccount").innerHTML = optionList(state.meta.accounts, DOLLAR_SALE_ACCOUNT);
-  $("housePaymentAccount").innerHTML = optionList(state.meta.accounts, SAVINGS_ACCOUNT);
-  $("weddingPaymentAccount").innerHTML = optionList(state.meta.accounts, SAVINGS_ACCOUNT);
-  $("weddingInitialPaymentAccount").innerHTML = optionList(state.meta.accounts, SAVINGS_ACCOUNT);
-  $("cashExpenseCategory").innerHTML = optionList(state.meta.expenseCategories, "Otros gastos");
+  fillMetaSelects();
   $("manualForm").elements.date.value = defaultDateForSelectedMonth();
   $("cashExpenseDate").value = defaultDateForSelectedMonth();
   setWeddingDefaultDates();
@@ -1521,7 +1542,238 @@ function setProfileTab(tab, focus = false) {
     if (!panel.hidden) panel.setAttribute("aria-labelledby", `profileTab-${tab}`);
   });
   sessionStorage.setItem("finanzas-profile-tab", tab);
+  if (tab === "cuentas" && state.meta.roles) loadCatalog();
 }
+
+// --- Cuentas y categorías propias ---
+const CATALOG_LISTS = { accounts: "catalogAccounts", income: "catalogIncome", expense: "catalogExpense" };
+const ROLE_SELECTS = { main: "roleMain", savings: "roleSavings", usd: "roleUsd" };
+
+function renderCatalog(data) {
+  state.catalog = data;
+  Object.entries(CATALOG_LISTS).forEach(([kind, id]) => {
+    $(id).innerHTML = data[kind]
+      .map((name) => {
+        const fixed = data.fixed.includes(name);
+        const actions = fixed
+          ? "<small>Fija</small>"
+          : `<button class="ghost" type="button" data-catalog="rename">Renombrar</button>
+             <button class="ghost" type="button" data-catalog="remove">Quitar</button>`;
+        return `<li data-kind="${kind}" data-name="${escapeHtml(name)}"><span>${escapeHtml(name)}</span><div>${actions}</div></li>`;
+      })
+      .join("");
+  });
+  Object.entries(ROLE_SELECTS).forEach(([role, id]) => {
+    $(id).innerHTML = optionList(data.accounts, data.roles[role]);
+  });
+  const bank = $("newAccountBank").value;
+  $("newAccountBank").innerHTML = optionList([...data.banks, "Otro"], bank || data.banks[0]);
+  $("newAccountKind").innerHTML = Object.entries(data.kinds)
+    .map(([key, label]) => `<option value="${key}">${escapeHtml(label)}</option>`)
+    .join("");
+}
+
+async function loadCatalog() {
+  try {
+    renderCatalog(await api("/api/catalog"));
+  } catch (error) {
+    console.error(error);
+  }
+}
+
+// Los formularios, tablas y reportes usan las listas: se refrescan despues de cada cambio.
+async function refreshAfterCatalog() {
+  state.meta = await api("/api/meta");
+  fillMetaSelects();
+  await refreshAll();
+}
+
+async function changeCatalog(body, message) {
+  try {
+    renderCatalog(await profileRequest("/api/catalog", jsonRequest("POST", body)));
+    await refreshAfterCatalog();
+    if (message) toast(message);
+    return true;
+  } catch (error) {
+    toast(error.errors?.form || readableError(error), { type: "error" });
+    loadCatalog();
+    return false;
+  }
+}
+
+$("catalogPanel").addEventListener("click", async (event) => {
+  const button = event.target.closest("[data-catalog]");
+  if (!button) return;
+  const { kind, name } = button.closest("li").dataset;
+  const what = kind === "accounts" ? "cuenta" : "categoría";
+  if (button.dataset.catalog === "rename") {
+    const newName = await askDialog({
+      title: `Renombrar ${what}`,
+      message: `«${name}». Tus movimientos también se actualizan.`,
+      confirmLabel: "Guardar",
+      input: name,
+    });
+    if (newName && newName !== name) changeCatalog({ action: "rename", kind, name, newName }, "Nombre actualizado.");
+    return;
+  }
+  const accepted = await askDialog({
+    title: `Quitar ${what}`,
+    message: `¿Quitar «${name}» de tu lista? Los movimientos ya registrados no se borran.`,
+    confirmLabel: "Quitar",
+    danger: true,
+  });
+  if (accepted) changeCatalog({ action: "remove", kind, name }, "Quitado de la lista.");
+});
+
+document.querySelectorAll("form[data-catalog-add]").forEach((form) => {
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const kind = form.dataset.catalogAdd;
+    let name = form.elements.name?.value.trim() || "";
+    if (kind === "accounts") {
+      const bank = form.elements.bank.value === "Otro" ? "" : form.elements.bank.value;
+      const label = state.catalog.kinds[form.elements.kind.value];
+      // Con banco "Otro" se escribe el nombre completo o el del banco.
+      name = bank ? `${bank} - ${label}` : name && !name.includes(" - ") ? `${name} - ${label}` : name;
+    }
+    if (!name) {
+      toast("Escribe un nombre.", { type: "error" });
+      return;
+    }
+    if (await changeCatalog({ action: "add", kind, name }, "Agregado.")) form.reset();
+    if (kind === "accounts") syncNewAccountName();
+  });
+});
+
+function syncNewAccountName() {
+  $("newAccountNameField").hidden = $("newAccountBank").value !== "Otro";
+}
+$("newAccountBank").addEventListener("change", syncNewAccountName);
+
+Object.values(ROLE_SELECTS).forEach((id) => {
+  $(id).addEventListener("change", () => {
+    const roles = Object.fromEntries(Object.entries(ROLE_SELECTS).map(([role, select]) => [role, $(select).value]));
+    changeCatalog({ action: "roles", roles }, "Cuentas principales actualizadas.");
+  });
+});
+
+// Primera entrada de una cuenta nueva: elegir los bancos que usa.
+const BANK_INITIALS = {
+  "Banco Industrial": "BI",
+  Banrural: "BR",
+  GYT: "GYT",
+  BAC: "BAC",
+  BAM: "BAM",
+  "Banco Promerica": "PR",
+  Bantrab: "BT",
+  Ficohsa: "FC",
+  CHN: "CHN",
+};
+// Iconos en static/bancos. Si un archivo no esta, la tarjeta se queda con las iniciales.
+const BANK_ICONS = {
+  "Banco Industrial": "banco-industrial.png",
+  Banrural: "banrural.ico",
+  GYT: "gyt.png",
+  BAC: "bac.png",
+  BAM: "bam.png",
+  "Banco Promerica": "promerica.ico",
+  Bantrab: "bantrab.png",
+  Ficohsa: "ficohsa.ico",
+  CHN: "chn.png",
+};
+
+async function openBankSetup() {
+  if (!$("bankSetup").hidden) return;
+  const data = await api("/api/catalog");
+  const banks = [...data.banks, ""];
+  $("bankSetupBanks").innerHTML = banks
+    .map(
+      (bank) => `
+      <button class="bank-tile" type="button" data-bank="${escapeHtml(bank)}" aria-pressed="false">
+        <span aria-hidden="true">${BANK_INITIALS[bank] || "+"}${BANK_ICONS[bank] ? `<img src="/bancos/${BANK_ICONS[bank]}" alt="" />` : ""}</span>
+        ${escapeHtml(bank || "Otro banco")}
+      </button>`,
+    )
+    .join("");
+  $("bankSetupList").innerHTML = banks
+    .map(
+      (bank) => `
+      <fieldset class="bank-row" data-bank="${escapeHtml(bank)}" hidden>
+        <legend>${escapeHtml(bank || "Otro banco")}</legend>
+        ${bank ? "" : '<input type="text" maxlength="30" placeholder="Nombre del banco" aria-label="Nombre de otro banco" />'}
+        <div class="bank-kinds">
+          ${Object.entries(data.kinds)
+            .map(([key, label]) => `<label><input type="checkbox" value="${key}" /><span>${escapeHtml(label)}</span></label>`)
+            .join("")}
+        </div>
+      </fieldset>`,
+    )
+    .join("");
+  updateBankSetupSummary();
+  $("bankSetup").hidden = false;
+}
+
+function updateBankSetupSummary() {
+  const open = [...$("bankSetupList").querySelectorAll(".bank-row:not([hidden])")];
+  const total = open.reduce((sum, row) => sum + row.querySelectorAll("input:checked").length, 0);
+  $("bankSetupHint").hidden = open.length > 0;
+  $("bankSetupCount").textContent = total ? `${total} ${total === 1 ? "cuenta" : "cuentas"} + Efectivo` : "Efectivo ya está incluido";
+  $("bankSetupStatus").textContent = "";
+}
+
+$("bankSetupBanks").addEventListener("click", (event) => {
+  const tile = event.target.closest(".bank-tile");
+  if (!tile) return;
+  const list = $("bankSetupList");
+  const row = [...list.children].find((item) => item.dataset.bank === tile.dataset.bank);
+  const selected = tile.getAttribute("aria-pressed") !== "true";
+  tile.setAttribute("aria-pressed", String(selected));
+  row.hidden = !selected;
+  // Cada banco elegido pasa al final: aparecen en el orden en que se tocan.
+  if (selected) list.append(row);
+  updateBankSetupSummary();
+  if (selected) {
+    row.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    row.querySelector("input[type=text]")?.focus({ preventScroll: true });
+  }
+});
+$("bankSetupList").addEventListener("change", updateBankSetupSummary);
+// load/error no burbujean: se escuchan en la fase de captura.
+$("bankSetupBanks").addEventListener("load", (event) => event.target.parentElement.classList.add("has-icon"), true);
+$("bankSetupBanks").addEventListener("error", (event) => event.target.remove(), true);
+
+async function saveBankSetup(skip) {
+  const kinds = state.catalog?.kinds || (await api("/api/catalog")).kinds;
+  const accounts = [];
+  if (!skip) {
+    for (const row of $("bankSetupList").querySelectorAll(".bank-row:not([hidden])")) {
+      const checked = [...row.querySelectorAll("input[type=checkbox]:checked")];
+      const bank = row.dataset.bank || row.querySelector("input[type=text]").value.trim();
+      if (!bank) {
+        $("bankSetupStatus").textContent = "Escribe el nombre del otro banco.";
+        return;
+      }
+      if (!checked.length) {
+        $("bankSetupStatus").textContent = `Marca qué tienes en ${bank}, o toca el banco otra vez para quitarlo.`;
+        return;
+      }
+      checked.forEach((box) => accounts.push(`${bank} - ${kinds[box.value]}`));
+    }
+    if (!accounts.length) {
+      $("bankSetupStatus").textContent = "Elige al menos un banco, o usa «Lo hago después».";
+      return;
+    }
+  }
+  if (await changeCatalog({ action: "setup", accounts }, skip ? "" : "Tus cuentas quedaron listas.")) $("bankSetup").hidden = true;
+}
+
+$("bankSetupForm").addEventListener("submit", (event) => {
+  event.preventDefault();
+  saveBankSetup(false);
+});
+$("bankSetupSkip").addEventListener("click", () => saveBankSetup(true));
+// Salir sin elegir: cierra la sesion; la pantalla vuelve a salir la proxima vez que entre.
+$("bankSetupBack").addEventListener("click", () => $("logoutBtn").click());
 
 document.querySelectorAll("[data-profile-tab]").forEach((btn) => {
   btn.addEventListener("click", () => setProfileTab(btn.dataset.profileTab));
@@ -1594,7 +1846,7 @@ function renderAhorros() {
   $("ahorroCountKpi").textContent = data.count || 0;
   $("ahorroType").innerHTML = optionList(data.types || AHORRO_TYPES, (data.types || AHORRO_TYPES)[0]);
   $("ahorroBank").innerHTML = optionList(data.banks || [], (data.banks || [])[0]);
-  $("ahorroAccount").innerHTML = optionList(data.accounts || [], SAVINGS_ACCOUNT);
+  $("ahorroAccount").innerHTML = optionList(data.accounts || [], roleAccount("savings"));
   updateAhorroFormFields();
   $("ahorroCount").textContent =
     ahorros.length === 0 ? "Sin ahorros registrados." : `${ahorros.length} registrado${ahorros.length === 1 ? "" : "s"}.`;
@@ -2072,7 +2324,7 @@ function statusClass(status) {
 }
 
 function updateManualDefaults() {
-  $("manualAccount").innerHTML = optionList(state.meta.accounts, DOLLAR_SALE_ACCOUNT);
+  $("manualAccount").innerHTML = optionList(state.meta.accounts, roleAccount("usd"));
   $("cashExpenseCategory").innerHTML = optionList(state.meta.expenseCategories, "Otros gastos");
 }
 
@@ -2140,12 +2392,9 @@ function guessBankFromFileName(fileName) {
 
 function updateImportAccountForBank() {
   const bank = $("bankSelect").value;
-  const preferred = {
-    Banrural: "Banrural - Cuenta ahorro",
-    BAC: "BAC - Cuenta ahorro USD",
-    "Banco Industrial": "Banco Industrial - Cuenta ahorro",
-    GYT: "GYT - Cuenta ahorro sueldo",
-  }[bank];
+  // La primera cuenta del usuario en ese banco (prefiere la de ahorro).
+  const own = state.meta.accounts.filter((account) => account.startsWith(`${bank} - `));
+  const preferred = own.find((account) => account.includes("Cuenta ahorro")) || own[0];
   if (preferred) {
     $("accountSelect").innerHTML = optionList(state.meta.accounts, preferred);
   }
@@ -2190,6 +2439,40 @@ function bindImportUploader() {
     fileInput.dispatchEvent(new Event("change", { bubbles: true }));
   });
 }
+
+// Reemplaza a confirm() y prompt() del navegador. Devuelve el texto escrito (o true) al aceptar y null al cancelar.
+function askDialog({ title, message, confirmLabel = "Aceptar", danger = false, input = null }) {
+  const dialog = $("askDialog");
+  const asksText = input !== null;
+  $("askTitle").textContent = title;
+  $("askMessage").textContent = message;
+  $("askOk").textContent = confirmLabel;
+  $("askOk").className = danger ? "danger" : "primary";
+  dialog.classList.toggle("is-danger", danger);
+  $("askField").hidden = !asksText;
+  $("askInput").required = asksText;
+  $("askInput").value = input ?? "";
+  dialog.returnValue = ""; // Escape cierra sin valor: cuenta como cancelar
+  dialog.showModal();
+  if (asksText) $("askInput").select();
+  else $("askCancel").focus();
+  return new Promise((resolve) => {
+    dialog.addEventListener(
+      "close",
+      () => resolve(dialog.returnValue !== "ok" ? null : asksText ? $("askInput").value.trim() : true),
+      { once: true },
+    );
+  });
+}
+$("askForm").addEventListener("submit", (event) => {
+  event.preventDefault();
+  $("askDialog").close("ok");
+});
+$("askCancel").addEventListener("click", () => $("askDialog").close());
+// Un clic fuera de la ventana (sobre el fondo oscuro) tambien cancela.
+$("askDialog").addEventListener("mousedown", (event) => {
+  if (event.target === event.currentTarget) event.currentTarget.close();
+});
 
 function openModal(id) {
   $(id).hidden = false;
@@ -2385,7 +2668,7 @@ $("importForm").addEventListener("submit", async (event) => {
     const result = await api("/api/import", { method: "POST", body: data });
     done("importStatus", `${result.count} movimientos cargados a revisión.`);
     form.reset();
-    $("accountSelect").innerHTML = optionList(state.meta.accounts, "GYT - Cuenta ahorro sueldo");
+    $("accountSelect").innerHTML = optionList(state.meta.accounts, roleAccount("main"));
     syncSelectedFileName();
     await loadImports();
   } catch (error) {
@@ -2413,20 +2696,39 @@ async function clearImportDraft(message = "Carga cancelada.") {
   await api(`/api/imports${query}`, { method: "DELETE" });
   const form = $("importForm");
   form.reset();
-  $("accountSelect").innerHTML = optionList(state.meta.accounts, "GYT - Cuenta ahorro sueldo");
+  $("accountSelect").innerHTML = optionList(state.meta.accounts, roleAccount("main"));
   syncSelectedFileName();
   done("importStatus", message);
   await loadImports();
 }
 
+function redrawCharts() {
+  if (!state.reports) return;
+  renderDashboardCategoryChart();
+  renderDashboardTrendChart();
+  renderReportsTrendChart();
+  renderReportsCategoryChart();
+}
+
 $("themeToggle").addEventListener("click", () => {
   applyTheme(state.theme === "light" ? "dark" : "light");
-  if (state.reports) {
-    renderDashboardCategoryChart();
-    renderDashboardTrendChart();
-    renderReportsTrendChart();
-    renderReportsCategoryChart();
-  }
+  savePreferences({ theme: state.theme });
+  redrawCharts();
+});
+
+// Tema elegido antes de entrar: se guarda en la cuenta con la que se inicie sesion.
+const THEME_CHOICE_KEY = "finanzas-theme-chosen";
+
+document.querySelectorAll("[data-screen-theme]").forEach((button) => {
+  button.addEventListener("click", () => {
+    applyTheme(state.theme === "light" ? "dark" : "light");
+    if (button.closest("#bankSetup")) {
+      savePreferences({ theme: state.theme });
+      redrawCharts();
+    } else {
+      sessionStorage.setItem(THEME_CHOICE_KEY, state.theme);
+    }
+  });
 });
 
 $("loginForm").addEventListener("submit", async (event) => {
@@ -2695,11 +2997,21 @@ async function accountsAction(path, body, message) {
 $("signupMode").addEventListener("change", (event) =>
   accountsAction("/api/accounts/settings", { mode: event.target.value }, "Registro actualizado."),
 );
-$("accountList").addEventListener("click", (event) => {
+$("accountList").addEventListener("click", async (event) => {
   const button = event.target.closest("[data-account]");
   if (!button) return;
   const active = button.dataset.active === "1";
-  if (!active && !confirm("¿Desactivar esta cuenta? No podrá entrar, pero sus datos se conservan.")) return;
+  if (
+    !active &&
+    !(await askDialog({
+      title: "Desactivar cuenta",
+      message: "¿Desactivar esta cuenta? No podrá entrar, pero sus datos se conservan.",
+      confirmLabel: "Desactivar",
+      danger: true,
+    }))
+  ) {
+    return;
+  }
   accountsAction("/api/accounts/status", { id: button.dataset.account, active }, active ? "Cuenta activada." : "Cuenta desactivada.");
 });
 
@@ -2884,8 +3196,8 @@ function openAhorroEditForm(ahorro) {
   form.elements.id.value = ahorro.id;
   form.elements.type.value = ahorro.type;
   form.elements.name.value = ahorro.name;
-  form.elements.bank.value = ahorro.bank;
-  form.elements.account.value = ahorro.account;
+  setSelectValue(form.elements.bank, ahorro.bank);
+  setSelectValue(form.elements.account, ahorro.account);
   form.elements.initialBalance.value = ahorro.initial_balance;
   form.elements.monthlyTarget.value = ahorro.monthly_target;
   form.elements.type.disabled = (ahorro.movements || []).length > 0;
@@ -3397,7 +3709,7 @@ function openWeddingPaymentForm(expenseId, payment = null) {
   if (editing) {
     form.elements.amount.value = payment.amount;
     form.elements.note.value = payment.note || "";
-    if (payment.originAccount) form.elements.originAccount.value = payment.originAccount;
+    if (payment.originAccount) setSelectValue(form.elements.originAccount, payment.originAccount);
   }
   $("weddingPaymentTitle").textContent = editing ? "Editar abono" : "Registrar abono";
   $("weddingPaymentSaveBtn").textContent = editing ? "Guardar cambios" : "Guardar abono";
@@ -3513,7 +3825,7 @@ function openDebtImport(debtId) {
   $("debtImportTitle").textContent = debt ? `Importar estado de cuenta · ${debt.name}` : "Importar estado de cuenta";
   $("importForm").reset();
   $("importExchangeRate").value = "7.8000";
-  $("accountSelect").innerHTML = optionList(state.meta.accounts, "GYT - Cuenta ahorro sueldo");
+  $("accountSelect").innerHTML = optionList(state.meta.accounts, roleAccount("main"));
   $("importStatus").textContent = "";
   syncSelectedFileName();
   // Pre-selecciona el banco de la tarjeta si coincide con las opciones del importador.
@@ -3620,7 +3932,7 @@ function openDebtEditForm(debt) {
   form.elements.id.value = debt.id;
   form.elements.type.value = debt.type;
   form.elements.name.value = debt.name;
-  form.elements.bank.value = debt.bank ?? "";
+  setSelectValue(form.elements.bank, debt.bank);
   form.elements.creditLimit.value = debt.credit_limit ?? "";
   form.elements.creditLimitUsd.value = debt.credit_limit_usd ?? "";
   form.elements.originalAmount.value = debt.original_amount ?? "";
@@ -4422,14 +4734,14 @@ function openJobPaymentForm(jobId, payment = null) {
   if (usd && editing && payment.exchangeRate) form.elements.exchangeRate.value = payment.exchangeRate;
   $("jobPaymentAccount").innerHTML = optionList(
     state.jobs.accounts || [],
-    editing && payment.account ? payment.account : usd ? "BAC - Cuenta ahorro USD" : (state.jobs.accounts || [])[0],
+    editing && payment.account ? payment.account : usd ? roleAccount("usd") : roleAccount("main"),
   );
   form.elements.note.value = editing ? payment.note || "" : "";
   // "Depositar en un ahorro": suma el pago al saldo del ahorro elegido (ademas del ingreso).
   // Al registrar uno nuevo se ofrece el ahorro de Banrural; al editar, el que ya tenia.
   // La lista sale del modulo de Ahorros (siempre al dia), solo cuentas de ahorro, no fondos.
   const ahorroOptions = jobAhorroOptions();
-  const defaultAhorro = ahorroOptions.find((ahorro) => ahorro.account === SAVINGS_ACCOUNT);
+  const defaultAhorro = ahorroOptions.find((ahorro) => ahorro.account === roleAccount("savings"));
   const ahorroChoice = editing ? payment.ahorroId : defaultAhorro?.id;
   $("jobPaymentAhorro").innerHTML =
     `<option value="">No depositar en ahorro</option>` +
@@ -4446,7 +4758,7 @@ function openJobDepositForm(paymentId) {
   const payment = findJobPayment(paymentId);
   if (!payment) return;
   const options = jobAhorroOptions();
-  const preferred = options.find((ahorro) => ahorro.account === SAVINGS_ACCOUNT) || options[0];
+  const preferred = options.find((ahorro) => ahorro.account === roleAccount("savings")) || options[0];
   $("jobDepositInfo").textContent =
     `${payment.concept} de ${payment.jobName} por ${fmtJobMoney(payment.amount, payment.currency)}` +
     (payment.currency === "USD" ? ` (se deposita el equivalente: ${fmtMoney.format(payment.gtqAmount)})` : "") +
@@ -4866,6 +5178,7 @@ async function loadProfile() {
   try {
     state.profile = await profileRequest("/api/profile");
     applyBrand(state.profile.brand);
+    applyPreferences(state.profile);
     if (!$("brandSwatches").children.length) buildBrandSwatches();
     fillProfileForms();
     renderProfile();
@@ -4930,7 +5243,8 @@ $("profilePhotoSave").addEventListener("click", async () => {
 });
 
 $("profilePhotoRemove").addEventListener("click", async () => {
-  if (!window.confirm("¿Quitar tu foto de perfil? Se mostrarán tus iniciales.")) return;
+  const accepted = await askDialog({ title: "Quitar foto", message: "¿Quitar tu foto de perfil? Se mostrarán tus iniciales.", confirmLabel: "Quitar", danger: true });
+  if (!accepted) return;
   const status = $("profilePhotoStatus");
   try {
     const result = await profileRequest("/api/profile/photo", { method: "DELETE" });
@@ -5027,7 +5341,8 @@ $("brandSave").addEventListener("click", () => saveBrand(profileDraft.color));
 $("brandReset").addEventListener("click", () => saveBrand(state.profile.brand.defaultColor));
 
 $("brandLogoRemove").addEventListener("click", async () => {
-  if (!window.confirm("¿Quitar el logo? Volverá a mostrarse la letra F.")) return;
+  const accepted = await askDialog({ title: "Quitar logo", message: "¿Quitar el logo? Volverá a mostrarse la letra F.", confirmLabel: "Quitar", danger: true });
+  if (!accepted) return;
   try {
     const result = await profileRequest("/api/brand/logo", { method: "DELETE" });
     state.profile.brand = result.brand;
@@ -5140,7 +5455,9 @@ $("backupCreateBtn").addEventListener("click", async () => {
 
 $("backupList").addEventListener("click", async (event) => {
   const button = event.target.closest("[data-backup-delete]");
-  if (!button || !window.confirm("¿Eliminar esta copia guardada en el servidor? No se puede deshacer.")) return;
+  if (!button) return;
+  const accepted = await askDialog({ title: "Eliminar copia", message: "¿Eliminar esta copia guardada en el servidor? No se puede deshacer.", confirmLabel: "Eliminar", danger: true });
+  if (!accepted) return;
   try {
     state.backups = await api(`/api/backup/file?name=${encodeURIComponent(button.dataset.backupDelete)}`, { method: "DELETE" });
     renderBackups();
@@ -5189,7 +5506,7 @@ $("backupRestoreForm").addEventListener("submit", async (event) => {
 
 $("profileChip").addEventListener("click", () => setActiveView("profileView"));
 
-// Orden del menu lateral: el usuario arrastra las opciones (o usa Alt + flechas) y se recuerda en este navegador.
+// Orden del menu lateral: el usuario arrastra las opciones (o usa Alt + flechas) y se recuerda en su cuenta.
 const NAV_ORDER_KEY = "finanzas-nav-order";
 const navMenuEl = document.querySelector(".nav-menu");
 const navButtons = () => [...navMenuEl.querySelectorAll(".nav-item")];
@@ -5216,12 +5533,46 @@ function syncNavOrderReset() {
 
 function saveNavOrder() {
   syncNavOrderReset();
+  const isDefault = currentNavOrder().join() === DEFAULT_NAV_ORDER.join();
+  savePreferences({ navOrder: isDefault ? null : currentNavOrder() });
+}
+
+async function savePreferences(changes) {
   try {
-    if (currentNavOrder().join() === DEFAULT_NAV_ORDER.join()) localStorage.removeItem(NAV_ORDER_KEY);
-    else localStorage.setItem(NAV_ORDER_KEY, JSON.stringify(currentNavOrder()));
+    const result = await profileRequest("/api/preferences", jsonRequest("PUT", changes));
+    if (state.profile) state.profile.preferences = result.preferences;
   } catch (error) {
-    // Sin almacenamiento local el orden vale solo mientras la pagina siga abierta.
+    toast("No se pudo guardar tu preferencia. " + readableError(error), { type: "error" });
   }
+}
+
+// Orden que quedo guardado en el navegador antes de que las preferencias fueran por cuenta.
+function legacyNavOrder() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(NAV_ORDER_KEY) || "null");
+    return Array.isArray(saved) ? saved : null;
+  } catch (error) {
+    return null;
+  }
+}
+
+// Cada cuenta ve su tema y su menu. Lo que habia en el navegador pasa a la cuenta del dueño una sola vez.
+function applyPreferences(profile) {
+  if (!profile.preferences) return;
+  const { theme, navOrder } = profile.preferences;
+  const legacyOrder = profile.isOwner && !navOrder ? legacyNavOrder() : null;
+  applyNavOrder(navOrder || legacyOrder || DEFAULT_NAV_ORDER);
+  syncNavOrderReset();
+  const previousTheme = state.theme;
+  const chosen = sessionStorage.getItem(THEME_CHOICE_KEY);
+  sessionStorage.removeItem(THEME_CHOICE_KEY);
+  applyTheme(chosen || theme || (profile.isOwner ? state.theme : "dark"));
+  if (state.theme !== previousTheme) redrawCharts();
+  const changes = {};
+  if (legacyOrder) changes.navOrder = currentNavOrder();
+  if (chosen ? chosen !== theme : !theme && profile.isOwner) changes.theme = state.theme;
+  if (Object.keys(changes).length) savePreferences(changes);
+  localStorage.removeItem(NAV_ORDER_KEY);
 }
 
 function visibleNavButtons() {
@@ -5279,12 +5630,6 @@ $("navOrderReset").addEventListener("click", () => {
   saveNavOrder();
 });
 
-try {
-  const savedNavOrder = JSON.parse(localStorage.getItem(NAV_ORDER_KEY) || "null");
-  if (Array.isArray(savedNavOrder)) applyNavOrder(savedNavOrder);
-} catch (error) {
-  // Un orden guardado danado se ignora y se usa el normal.
-}
 syncNavOrderReset();
 
 // Boton de hamburguesa: oculta o muestra el menu lateral y recuerda la eleccion.
