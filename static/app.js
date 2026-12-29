@@ -169,7 +169,7 @@ function paginate(key, items, anchorEl, rerender, sig = pagerSignature()) {
         </label>
         <span>${from}-${to} de ${total}</span>
         <button class="table-action" type="button" data-pager-dir="-1" ${entry.page <= 1 ? "disabled" : ""}>&lsaquo; Anterior</button>
-        <span>Pagina ${entry.page} de ${pages}</span>
+        <span>Página ${entry.page} de ${pages}</span>
         <button class="table-action" type="button" data-pager-dir="1" ${entry.page >= pages ? "disabled" : ""}>Siguiente &rsaquo;</button>`;
     }
   }
@@ -759,7 +759,7 @@ function renderPapelera() {
   const pagedRows = paginate("papelera", rows, $("papeleraList"), renderPapelera);
   $("papeleraList").innerHTML = rows.length
     ? pagedRows.join("")
-    : `<p class="wedding-payment-history-empty">La papelera esta vacia.</p>`;
+    : `<p class="wedding-payment-history-empty">La papelera está vacía.</p>`;
   const total = data.counts?.total || 0;
   $("openPapeleraBtn").textContent = total > 0 ? `Papelera (${total})` : "Papelera";
   $("papeleraEmptyBtn").hidden = total === 0;
@@ -778,15 +778,19 @@ async function loadImportExchangeRate() {
     input.value = data.rate.toFixed(4);
     note.innerHTML = `<strong>Tipo de cambio USD-GTQ actualizado: ${data.rate.toFixed(4)}</strong>`;
   } catch (error) {
-    note.innerHTML = `<strong>Tipo de cambio USD-GTQ: ${Number(input.value).toFixed(4)} (sin conexion, valor de referencia)</strong>`;
+    note.innerHTML = `<strong>Tipo de cambio USD-GTQ: ${Number(input.value).toFixed(4)} (sin conexión, valor de referencia)</strong>`;
     console.error(error);
   }
   if (state.debts?.debts?.length) renderDebts();
 }
 
+// Sin tarjeta, la bandeja es la de las cuentas ("none"), para no mezclarla con la de las tarjetas.
+function importQuery() {
+  return `?debtId=${encodeURIComponent(state.importDebtId || "none")}`;
+}
+
 async function loadImports() {
-  const query = state.importDebtId ? `?debtId=${encodeURIComponent(state.importDebtId)}` : "";
-  state.imports = await api(`/api/imports${query}`);
+  state.imports = await api(`/api/imports${importQuery()}`);
   renderImports();
 }
 
@@ -1365,7 +1369,7 @@ function renderReports() {
   $("reportComparisonLabel").textContent =
     comparison.previousMonth && comparison.currentMonth
       ? `${reportMonthLabel(comparison.previousMonth)} vs. ${reportMonthLabel(comparison.currentMonth)}`
-      : "Sin comparacion";
+      : "Sin comparación";
   $("reportComparison").innerHTML = `
     ${renderComparisonCard("Ingresos", comparison.income, "positive")}
     ${renderComparisonCard("Gastos", comparison.expenses, "negative")}
@@ -1833,7 +1837,7 @@ function renderAhorroCard(ahorro) {
         <div class="debt-rowline"><span>${isFondo ? "Aportes registrados" : "Movimientos"}</span><strong>${ahorro.movements.length}</strong></div>
       </div>
       <div class="goal-actions">
-        <button class="table-action" type="button" data-ahorro-action="detail">Ver informacion</button>
+        <button class="table-action" type="button" data-ahorro-action="detail">Ver información</button>
         <button class="table-action success-text" type="button" data-ahorro-action="movement">${isFondo ? "Registrar aporte" : "Registrar movimiento"}</button>
       </div>
     </div>`;
@@ -1872,7 +1876,7 @@ function savingSaleRows() {
     ...(state.dashboard?.transactions || []),
     ...(state.dashboard?.savingsTransactions || []),
   ];
-  return transactions.filter((tx) => !tx.source_import_id && tx.type === "Venta USD");
+  return transactions.filter((tx) => tx.type === "Venta USD");
 }
 
 function renderSavingSales() {
@@ -1935,6 +1939,28 @@ function renderSavingSales() {
           .join("");
 }
 
+const IMPORT_TYPES = ["Ingreso", "Gasto", "Transferencia"];
+
+// Una venta de dolares solo tiene sentido en la cuenta, con un monto en dolares.
+function importTypes(row) {
+  return !state.importDebtId && row.usd_amount ? [...IMPORT_TYPES, "Venta USD"] : IMPORT_TYPES;
+}
+
+function duplicateNote(row) {
+  if (!row.duplicate) return "";
+  // La descripcion de lo ya registrado puede traer montos: no se muestra en modo privacidad.
+  const name = privacy.on ? row.duplicate.category : row.duplicate.description;
+  return `<small class="import-duplicate">Posible duplicado de «${escapeHtml(name)}» (${escapeHtml(row.duplicate.type)})</small>`;
+}
+
+function importCategories(type) {
+  const { incomeCategories, expenseCategories, transferCategories } = state.meta;
+  if (type === "Venta USD") return ["Venta USD"];
+  if (type === "Ingreso") return incomeCategories;
+  if (type === "Transferencia") return transferCategories;
+  return expenseCategories;
+}
+
 function renderImports() {
   const importQuery = normalizeSearch($("importsSearch").value);
   const filteredImports = sortRows(
@@ -1954,7 +1980,6 @@ function renderImports() {
     ),
     {
       date: (row) => row.date,
-      account: (row) => row.account,
       description: (row) => row.description,
       type: (row) => row.suggested_type,
       category: (row) => row.suggested_category,
@@ -1965,19 +1990,18 @@ function renderImports() {
   const pagedImports = paginate("imports", filteredImports, $("importsBody"), renderImports, pagerSignature(importQuery));
   $("importsBody").innerHTML =
     state.imports.length === 0
-      ? emptyRow(7, { icon: "inbox", title: "No hay movimientos por revisar", text: "Sube el estado de cuenta (PDF o CSV) y sus movimientos aparecerán aquí para revisarlos antes de registrarlos.", actions: [{ label: "Elegir archivo", type: "click", target: "fileInput", primary: true }] })
+      ? emptyRow(6, { icon: "inbox", title: "No hay movimientos por revisar", text: "Sube el estado de cuenta (PDF, Excel o CSV) y sus movimientos aparecerán aquí para revisarlos antes de registrarlos.", actions: [{ label: "Elegir archivo", type: "click", target: "fileInput", primary: true }] })
       : filteredImports.length === 0
-        ? emptyRow(7, { icon: "search", title: "No encontramos movimientos", text: "Prueba con otra palabra.", actions: [{ label: "Limpiar búsqueda", type: "clear", target: "importsSearch" }] })
+        ? emptyRow(6, { icon: "search", title: "No encontramos movimientos", text: "Prueba con otra palabra.", actions: [{ label: "Limpiar búsqueda", type: "clear", target: "importsSearch" }] })
         : pagedImports
           .map(
             (row) => `
-            <tr data-id="${row.id}">
+            <tr data-id="${row.id}"${row.duplicate ? ' class="is-duplicate"' : ""}>
               <td>${escapeHtml(row.date)}</td>
-              <td>${escapeHtml(row.account)}</td>
-              <td class="description">${escapeHtml(row.description)}</td>
-              <td>${escapeHtml(row.suggested_type)}</td>
-              <td>${escapeHtml(row.suggested_category)}</td>
-              <td class="money ${amountClassForType(row.suggested_type)}">${fmtMoney.format(row.amount)}</td>
+              <td class="description">${escapeHtml(row.description)}${duplicateNote(row)}</td>
+              <td><select class="import-edit" data-import-field="suggested_type" aria-label="Tipo">${optionList(importTypes(row), row.suggested_type)}</select></td>
+              <td><select class="import-edit" data-import-field="suggested_category" aria-label="Categoría">${optionList(importCategories(row.suggested_type), row.suggested_category)}</select></td>
+              <td class="money ${amountClassForType(row.suggested_type)}">${fmtMoney.format(row.amount)}${row.usd_amount ? `<br><small class="muted-text">${fmtUsd.format(row.usd_amount)}</small>` : ""}</td>
               <td class="actions-cell">
                 <button class="table-action danger-text" type="button" data-import-action="delete">Eliminar</button>
               </td>
@@ -1998,9 +2022,18 @@ function renderImportWorkflow(filteredCount = state.imports.length) {
   $("importStepDone").classList.toggle("active", false);
   $("commitBtn").disabled = !hasImports;
   $("commitBtn").textContent = hasImports ? `Importar ${state.imports.length} registros` : "Importar registros";
+  const account = hasImports ? state.imports[0].account : "";
+  const wrongCurrency = !state.importDebtId && !account.includes("USD") && state.imports.some((row) => row.usd_amount);
   $("importReviewSummary").textContent = hasImports
-    ? `${filteredCount} de ${state.imports.length} movimientos listos para guardar.`
+    ? `${filteredCount} de ${state.imports.length} movimientos listos para guardar en ${account}.`
     : "Selecciona el archivo para revisar los movimientos antes de guardarlos.";
+  $("importCurrencyWarning").hidden = !wrongCurrency;
+  const duplicates = state.imports.filter((row) => row.duplicate).length;
+  $("importDuplicateWarning").hidden = !duplicates;
+  $("importDuplicateWarning").textContent =
+    duplicates === 1
+      ? "1 movimiento parece que ya lo registraste. Si es el mismo, elimínalo antes de importar."
+      : `${duplicates} movimientos parece que ya los registraste. Si son los mismos, elimínalos antes de importar.`;
   $("importSubmitBtn").textContent = hasFile ? "Revisar archivo" : "Selecciona un archivo";
   $("cancelImportBtn").hidden = !hasFile && !hasImports;
 }
@@ -2062,7 +2095,7 @@ function renderWedding() {
               <td class="money">${fmtMoney.format(expense.pending_amount)}</td>
               <td><span class="pill ${statusClass(expense.status)}">${escapeHtml(expense.status)}</span></td>
               <td class="actions-cell">
-                <button class="table-action" type="button" data-wedding-action="detail">Ver informacion</button>
+                <button class="table-action" type="button" data-wedding-action="detail">Ver información</button>
                 <button class="table-action ${receiptsTone}" type="button" data-wedding-action="view-receipts">Ver boleta</button>
                 <button class="table-action ${documentTone}" type="button" data-wedding-action="document">Ver documento</button>
               </td>
@@ -2076,7 +2109,7 @@ function renderWeddingPaymentHistory(expenseId) {
   const payments = expense?.payments || [];
   $("weddingPaymentHistory").innerHTML =
     payments.length === 0
-      ? `<p class="wedding-payment-history-empty">Aun no hay abonos registrados para este gasto.</p>`
+      ? `<p class="wedding-payment-history-empty">Aún no hay abonos registrados para este gasto.</p>`
       : payments
           .map(
             (payment) => `
@@ -2170,16 +2203,16 @@ function debtDueInfo(debt) {
     const days = Math.round((due - today) / (1000 * 60 * 60 * 24));
     const dueLabel = formatDisplayDate(due.toISOString().slice(0, 10));
     if (days === 0) return { label: "Vence hoy", tone: "soon", days };
-    if (days <= 5) return { label: `Vence en ${days} dia${days === 1 ? "" : "s"} · ${dueLabel}`, tone: "soon", days };
+    if (days <= 5) return { label: `Vence en ${days} día${days === 1 ? "" : "s"} · ${dueLabel}`, tone: "soon", days };
     return { label: `Vence el ${dueLabel}`, tone: "ok", days };
   }
   if (debt.end_date) {
     const due = new Date(`${debt.end_date}T00:00:00`);
     const days = Math.round((due - today) / (1000 * 60 * 60 * 24));
     const dueLabel = formatDisplayDate(debt.end_date);
-    if (days < 0) return { label: `Vencio el ${dueLabel}`, tone: "soon", days };
+    if (days < 0) return { label: `Venció el ${dueLabel}`, tone: "soon", days };
     if (days === 0) return { label: "Vence hoy", tone: "soon", days };
-    if (days <= 5) return { label: `Vence en ${days} dia${days === 1 ? "" : "s"} · ${dueLabel}`, tone: "soon", days };
+    if (days <= 5) return { label: `Vence en ${days} día${days === 1 ? "" : "s"} · ${dueLabel}`, tone: "soon", days };
     return { label: `Vence el ${dueLabel}`, tone: "ok", days };
   }
   return { label: "Sin fecha de pago", tone: "none", days: null };
@@ -2196,13 +2229,13 @@ function renderDebtCard(debt) {
   if (isCard) {
     pct = Math.round((debt.utilization || 0) * 100);
     barColor = pct >= 70 ? "var(--red)" : pct >= 30 ? "var(--amber)" : "var(--green)";
-    progressLabel = "Utilizacion";
+    progressLabel = "Utilización";
   } else {
     pct = Math.round((debt.progress || 0) * 100);
     barColor = "var(--teal)";
     progressLabel = "Pagado";
   }
-  const typeLabel = isCard ? "Tarjeta" : isLoan ? "Prestamo" : "Otro pago";
+  const typeLabel = isCard ? "Tarjeta" : isLoan ? "Préstamo" : "Otro pago";
   const amountLabel = debt.is_other ? "Monto a pagar" : "Monto original";
   return `
     <div class="goal-card${alert ? " alert" : ""}" data-debt-id="${debt.id}">
@@ -2228,7 +2261,7 @@ function renderDebtCard(debt) {
       </div>
       <span class="debt-due ${due.tone}">${escapeHtml(due.label)}</span>
       <div class="goal-actions">
-        <button class="table-action" type="button" data-debt-action="detail">Ver informacion</button>
+        <button class="table-action" type="button" data-debt-action="detail">Ver información</button>
         <button class="table-action success-text" type="button" data-debt-action="pay">Registrar pago</button>
         ${isCard ? `<button class="table-action info-text" type="button" data-debt-action="import">Importar estado de cuenta</button>` : ""}
       </div>
@@ -2265,7 +2298,7 @@ function renderDebtPaymentHistory(debtId) {
   const payments = debt?.payments || [];
   $("debtPaymentHistory").innerHTML =
     payments.length === 0
-      ? `<p class="wedding-payment-history-empty">Aun no hay pagos registrados para esta deuda.</p>`
+      ? `<p class="wedding-payment-history-empty">Aún no hay pagos registrados para esta deuda.</p>`
       : payments
           .map(
             (payment) => `
@@ -2304,8 +2337,8 @@ function updateDebtFormFields() {
   document.querySelectorAll("#debtForm .debt-loan-other-only").forEach((el) => {
     el.hidden = isCard;
   });
-  $("debtAmountLabel").textContent = isCard ? "Saldo actual" : isOther ? "Monto a pagar" : "Monto del prestamo";
-  $("debtEndDateLabel").textContent = isOther ? "Fecha limite de pago" : "Fecha fin del prestamo";
+  $("debtAmountLabel").textContent = isCard ? "Saldo actual" : isOther ? "Monto a pagar" : "Monto del préstamo";
+  $("debtEndDateLabel").textContent = isOther ? "Fecha límite de pago" : "Fecha fin del préstamo";
 }
 
 function formatDisplayDate(value) {
@@ -2346,13 +2379,13 @@ function setActiveView(viewId) {
   });
   const titles = {
     summaryView: ["Dashboard", "Resumen mensual de ingresos, gastos y ahorro."],
-    movementsView: ["Gastos y deudas", "Gastos del mes, tarjetas, prestamos e importacion de estados de cuenta."],
+    movementsView: ["Gastos y deudas", "Gastos del mes, tarjetas, préstamos e importación de estados de cuenta."],
     savingsAccountView: ["Ahorros", "Tus cuentas de ahorro y fondos, y su saldo actual."],
-    savingsView: ["Venta dolares", "Seguimiento de ventas USD registradas manualmente."],
-    jobsView: ["Trabajos", "Lo que te paga cada empresa: sueldo mensual, aguinaldo, bono 14 y mas."],
+    savingsView: ["Venta dólares", "Seguimiento de ventas USD registradas manualmente."],
+    jobsView: ["Trabajos", "Lo que te paga cada empresa: sueldo mensual, aguinaldo, bono 14 y más."],
     weddingView: ["Gastos de boda", "Presupuesto, abonos y proveedores del evento."],
     houseView: ["Gastos de la casa", "Control de pagos, documentos y evidencias de la casa."],
-    reportsView: ["Reportes", "Analiza tendencias, categorias y comportamiento mensual."],
+    reportsView: ["Reportes", "Analiza tendencias, categorías y comportamiento mensual."],
     profileView: ["Mi perfil", "Tus datos, la apariencia del sistema, tu acceso y tus respaldos."],
   };
   if (viewId === "profileView") loadBackups();
@@ -2376,8 +2409,8 @@ function bindNavigation() {
 function syncSelectedFileName() {
   const input = $("fileInput");
   const file = input.files?.[0];
-  $("selectedFileName").textContent = file ? file.name : "o haz clic para seleccionar el archivo PDF o CSV";
-  $("dropzoneTitle").textContent = file ? "Archivo listo para revisar" : "Arrastra tu estado de cuenta aqui";
+  $("selectedFileName").textContent = file ? file.name : "o haz clic para seleccionar el archivo PDF, Excel o CSV";
+  $("dropzoneTitle").textContent = file ? "Archivo listo para revisar" : "Arrastra tu estado de cuenta aquí";
   renderImportWorkflow();
 }
 
@@ -2394,7 +2427,8 @@ function updateImportAccountForBank() {
   const bank = $("bankSelect").value;
   // La primera cuenta del usuario en ese banco (prefiere la de ahorro).
   const own = state.meta.accounts.filter((account) => account.startsWith(`${bank} - `));
-  const preferred = own.find((account) => account.includes("Cuenta ahorro")) || own[0];
+  const card = state.importDebtId ? own.find((account) => account.includes("Tarjeta cr")) : null;
+  const preferred = card || own.find((account) => account.includes("Cuenta ahorro")) || own[0];
   if (preferred) {
     $("accountSelect").innerHTML = optionList(state.meta.accounts, preferred);
   }
@@ -2407,9 +2441,11 @@ function bindImportUploader() {
 
   fileInput.addEventListener("change", () => {
     const guessedBank = guessBankFromFileName(fileInput.files?.[0]?.name || "");
-    if (guessedBank) {
+    // El nombre del archivo no cambia la cuenta que la persona ya eligió.
+    if (guessedBank && (state.importDebtId || !$("accountSelect").value)) {
       bankSelect.value = guessedBank;
       updateImportAccountForBank();
+      syncImportRate();
     }
     syncSelectedFileName();
   });
@@ -2441,7 +2477,7 @@ function bindImportUploader() {
 }
 
 // Reemplaza a confirm() y prompt() del navegador. Devuelve el texto escrito (o true) al aceptar y null al cancelar.
-function askDialog({ title, message, confirmLabel = "Aceptar", danger = false, input = null }) {
+function askDialog({ title, message, confirmLabel = "Aceptar", danger = false, input = null, label = "Nuevo nombre" }) {
   const dialog = $("askDialog");
   const asksText = input !== null;
   $("askTitle").textContent = title;
@@ -2450,6 +2486,7 @@ function askDialog({ title, message, confirmLabel = "Aceptar", danger = false, i
   $("askOk").className = danger ? "danger" : "primary";
   dialog.classList.toggle("is-danger", danger);
   $("askField").hidden = !asksText;
+  $("askLabel").textContent = label;
   $("askInput").required = asksText;
   $("askInput").value = input ?? "";
   dialog.returnValue = ""; // Escape cierra sin valor: cuenta como cancelar
@@ -2586,16 +2623,16 @@ async function showTransactionDetail(transactionId) {
   const isInflow = FLOW_IN_TYPES.has(tx.type);
   const flow = isInflow ? "is-in" : "is-out";
   const sign = isInflow ? "+" : "−";
-  const origin = tx.source_import_id ? `Importacion #${tx.source_import_id}` : "Registro manual";
+  const origin = tx.source_import_id ? `Importación #${tx.source_import_id}` : "Registro manual";
   $("transactionDetail").innerHTML = `
     <div class="detail-hero">
       <span class="detail-type-chip ${flow}">${escapeHtml(tx.type)}</span>
       <div class="detail-hero-amount ${flow}">${sign} ${escapeHtml(fmtMoney.format(tx.amount))}</div>
-      <p class="detail-hero-desc">${escapeHtml(tx.description || "Sin descripcion")}</p>
+      <p class="detail-hero-desc">${escapeHtml(tx.description || "Sin descripción")}</p>
     </div>
     <div class="detail-list">
       ${detailItem("Fecha", formatDetailDate(tx.date))}
-      ${detailItem("Categoria", `<span class="detail-tag">${escapeHtml(tx.category)}</span>`)}
+      ${detailItem("Categoría", `<span class="detail-tag">${escapeHtml(tx.category)}</span>`)}
       ${detailItem("Cuenta", escapeHtml(tx.account))}
       ${detailItem("Creado", formatDetailDateTime(tx.created_at))}
       ${detailItem("Origen", `<span class="detail-origin">${escapeHtml(origin)}</span>`)}
@@ -2607,7 +2644,7 @@ async function askDeleteTransaction(transactionId) {
   const tx = await api(`/api/transactions/${transactionId}`);
   state.deleteTransactionId = transactionId;
   state.deleteTransactionIds = [Number(transactionId)];
-  $("deleteTransactionText").textContent = `Vas a eliminar "${tx.description}" por ${fmtMoney.format(tx.amount)}. Podras restaurarlo despues desde la Papelera.`;
+  $("deleteTransactionText").textContent = `Vas a eliminar "${tx.description}" por ${fmtMoney.format(tx.amount)}. Podrás restaurarlo después desde la Papelera.`;
   openModal("deleteTransactionModal");
 }
 
@@ -2629,7 +2666,7 @@ function askDeleteSelectedTransactions() {
   if (ids.length === 0) return;
   state.deleteTransactionId = null;
   state.deleteTransactionIds = ids;
-  $("deleteTransactionText").textContent = `Vas a eliminar ${ids.length} movimientos seleccionados. Podras restaurarlos despues desde la Papelera.`;
+  $("deleteTransactionText").textContent = `Vas a eliminar ${ids.length} movimientos seleccionados. Podrás restaurarlos después desde la Papelera.`;
   openModal("deleteTransactionModal");
 }
 
@@ -2658,32 +2695,144 @@ $("importSubmitBtn").addEventListener("click", (event) => {
   }
 });
 
-$("importForm").addEventListener("submit", async (event) => {
-  event.preventDefault();
-  const form = event.currentTarget;
+function setImportMapping(visible) {
+  $("importMapping").hidden = !visible;
+  $("importMapping").closest(".movements-import-layout").classList.toggle("is-mapping", visible);
+}
+
+function hideImportMapping() {
+  setImportMapping(false);
+  $("importSubmitBtn").hidden = false;
+  $("importRemapBtn").hidden = true;
+}
+
+const IMPORT_COLUMNS = [
+  ["date", "Fecha"],
+  ["description", "Descripción"],
+  ["debit", "Débito (sale)"],
+  ["credit", "Crédito (entra)"],
+  ["amount", "Monto en una sola columna"],
+  ["balance", "Saldo"],
+  ["document", "Documento o referencia"],
+];
+
+function showImportMapping(result) {
+  const names = result.columns.map((name, index) => name || `Columna ${index + 1}`);
+  $("importSample").innerHTML = `<thead><tr>${names.map((name) => `<th>${escapeHtml(name)}</th>`).join("")}</tr></thead>
+    <tbody>${result.sample.map((row) => `<tr>${names.map((_, index) => `<td>${escapeHtml(row[index] || "")}</td>`).join("")}</tr>`).join("")}</tbody>`;
+  const columns = (chosen) =>
+    `<option value="">No hay</option>${names.map((name, index) => `<option value="${index}"${index === chosen ? " selected" : ""}>${escapeHtml(name)}</option>`).join("")}`;
+  $("importMappingFields").innerHTML =
+    IMPORT_COLUMNS.map(([field, label]) => `<label>${label}<select data-map="${field}">${columns(result.guess[field])}</select></label>`).join("") +
+    `<label id="importPositiveField">En el monto, los positivos son
+      <select data-map="positive">
+        <option value="income"${result.guess.positive === "expense" ? "" : " selected"}>Ingresos</option>
+        <option value="expense"${result.guess.positive === "expense" ? " selected" : ""}>Gastos</option>
+      </select></label>`;
+  setImportMapping(true);
+  $("importSubmitBtn").hidden = true;
+  syncImportPositive();
+  $("importMapping").scrollIntoView({ block: "nearest" });
+}
+
+// La pregunta de los positivos solo aplica cuando hay una sola columna de monto.
+function syncImportPositive() {
+  const amount = $("importMappingFields").querySelector('[data-map="amount"]');
+  $("importPositiveField").hidden = !amount || amount.value === "";
+}
+
+function chosenImportColumns() {
+  const mapping = {};
+  $("importMappingFields").querySelectorAll("[data-map]").forEach((select) => {
+    if (select.value === "") return;
+    mapping[select.dataset.map] = select.dataset.map === "positive" ? select.value : Number(select.value);
+  });
+  return mapping;
+}
+
+async function submitImport({ remap = false } = {}) {
+  const form = $("importForm");
   const data = new FormData(form);
   if (state.importDebtId) data.append("debtId", state.importDebtId);
-  $("importStatus").textContent = "Importando...";
+  if (!state.importDebtId && !$("accountSelect").value) {
+    $("importStatus").textContent = "Primero elige la cuenta de este estado.";
+    $("accountSelect").focus();
+    return;
+  }
+  if (remap) data.append("remap", "1");
+  else if (!$("importMapping").hidden) data.append("mapping", JSON.stringify(chosenImportColumns()));
+  $("importStatus").textContent = "Leyendo archivo...";
   try {
     const result = await api("/api/import", { method: "POST", body: data });
-    done("importStatus", `${result.count} movimientos cargados a revisión.`);
-    form.reset();
-    $("accountSelect").innerHTML = optionList(state.meta.accounts, roleAccount("main"));
+    if (result.needsMapping) {
+      showImportMapping(result);
+      $("importStatus").textContent = "Marca las columnas para leer este archivo.";
+      return;
+    }
+    done("importStatus", result.count ? `${result.count} movimientos cargados a revisión.` : "No hay movimientos nuevos: ese archivo ya se había cargado.");
+    hideImportMapping();
+    // Con Excel o CSV se conserva el archivo, por si hay que corregir las columnas.
+    if (result.table) {
+      $("importRemapBtn").hidden = false;
+    } else {
+      $("fileInput").value = "";
+    }
     syncSelectedFileName();
     await loadImports();
   } catch (error) {
     $("importStatus").textContent = readableError(error) || "No se pudo importar el archivo.";
     console.error(error);
   }
+}
+
+$("importForm").addEventListener("submit", (event) => {
+  event.preventDefault();
+  submitImport();
 });
+$("importRemapBtn").addEventListener("click", async () => {
+  // Se quitan los movimientos cargados con las columnas anteriores antes de volver a leer.
+  await api(`/api/imports${importQuery()}`, { method: "DELETE" });
+  await loadImports();
+  $("importRemapBtn").hidden = true;
+  await submitImport({ remap: true });
+});
+$("importMappingFields").addEventListener("change", syncImportPositive);
+$("accountSelect").addEventListener("change", async () => {
+  syncImportRate();
+  hideImportMapping();
+  $("importStatus").textContent = "";
+  const account = $("accountSelect").value;
+  // Con movimientos ya cargados, cambiar la cuenta los pasa todos a la nueva.
+  if (state.importDebtId || !account || !state.imports.length) return;
+  try {
+    await api("/api/imports/account", { method: "POST", body: JSON.stringify({ account }) });
+    toast(`Movimientos pasados a ${account}.`);
+  } catch (error) {
+    toast(readableError(error), { type: "error" });
+  }
+  await loadImports();
+  selectPendingAccount();
+});
+$("accountImportBtn").addEventListener("click", () => openStatementImport(null));
 
 $("commitBtn").addEventListener("click", async () => {
   if (!state.imports.length) return;
+  const duplicates = state.imports.filter((row) => row.duplicate).length;
+  if (duplicates) {
+    const confirmed = await askDialog({
+      title: "Hay posibles duplicados",
+      message: `${duplicates} de los movimientos parecen ya registrados. Si los importas, pueden quedar dos veces.`,
+      confirmLabel: "Importar de todos modos",
+      danger: true,
+    });
+    if (!confirmed) return;
+  }
   const result = await api("/api/imports/commit", {
     method: "POST",
-    body: JSON.stringify({ debtId: state.importDebtId || null }),
+    body: JSON.stringify({ debtId: state.importDebtId || "none" }),
   });
   done("importStatus", `Se registraron ${result.count} movimientos.`);
+  $("importRemapBtn").hidden = true;
   await loadImports();
   if (state.importDebtId) {
     await loadDebtCardTransactions(state.importDebtId);
@@ -2692,11 +2841,10 @@ $("commitBtn").addEventListener("click", async () => {
 });
 
 async function clearImportDraft(message = "Carga cancelada.") {
-  const query = state.importDebtId ? `?debtId=${encodeURIComponent(state.importDebtId)}` : "";
-  await api(`/api/imports${query}`, { method: "DELETE" });
-  const form = $("importForm");
-  form.reset();
-  $("accountSelect").innerHTML = optionList(state.meta.accounts, roleAccount("main"));
+  await api(`/api/imports${importQuery()}`, { method: "DELETE" });
+  // Se vacia solo el archivo: la cuenta elegida se mantiene.
+  $("fileInput").value = "";
+  hideImportMapping();
   syncSelectedFileName();
   done("importStatus", message);
   await loadImports();
@@ -3371,7 +3519,7 @@ function renderAhorroDetailMovements(ahorro) {
           </div>`;
         })
         .join("")
-    : `<p class="wedding-payment-history-empty">Aun no hay movimientos registrados.</p>`;
+    : `<p class="wedding-payment-history-empty">Aún no hay movimientos registrados.</p>`;
 }
 
 $("ahorroDetailMovementsBody").addEventListener("click", async (event) => {
@@ -3425,7 +3573,7 @@ $("ahorroDetailDeleteBtn").addEventListener("click", () => {
   if (!ahorroId || !ahorro) return;
   state.pendingDeleteEntity = { kind: "ahorro", id: ahorroId };
   $("deleteEntityText").textContent =
-    `Vas a eliminar "${ahorro.name}" y todos sus movimientos. Podras restaurarlo despues desde la Papelera.`;
+    `Vas a eliminar "${ahorro.name}" y todos sus movimientos. Podrás restaurarlo después desde la Papelera.`;
   closeModals();
   openModal("deleteEntityModal");
 });
@@ -3468,6 +3616,46 @@ $("selectAllTransactions").addEventListener("change", (event) => {
 $("deleteSelectedBtn").addEventListener("click", askDeleteSelectedTransactions);
 
 $("importsSearch").addEventListener("input", renderImports);
+
+$("importsBody").addEventListener("change", async (event) => {
+  const select = event.target.closest("select[data-import-field]");
+  if (!select) return;
+  const row = state.imports.find((item) => String(item.id) === select.closest("tr[data-id]").dataset.id);
+  if (!row) return;
+  const changes = { [select.dataset.importField]: select.value };
+  if (select.dataset.importField === "suggested_type") {
+    const categories = importCategories(select.value);
+    changes.suggested_category = categories.find((name) => /^Otros|entre cuentas/.test(name)) || categories[0];
+    if (row.usd_amount) {
+      // Los demas tipos usan el tipo de cambio de referencia; una venta, el que se cobro.
+      let rate = $("importExchangeRate").value;
+      if (select.value === "Venta USD") {
+        rate = await askDialog({
+          title: "Venta de dólares",
+          message: "¿A qué tipo de cambio los vendiste? Con eso se calculan los quetzales que recibiste.",
+          label: "Tipo de cambio (Q por US$)",
+          input: rate,
+        });
+        rate = rate === null ? null : rate.replace(",", ".");
+        if (rate === null || !(Number(rate) > 0)) {
+          if (rate !== null) toast("Escribe un tipo de cambio válido.", { type: "error" });
+          renderImports();
+          return;
+        }
+      }
+      changes.exchange_rate = Number(rate);
+    }
+  }
+  try {
+    const result = await api("/api/imports/update", { method: "POST", body: JSON.stringify({ id: row.id, ...changes }) });
+    Object.assign(row, changes);
+    if (result.amount) row.amount = result.amount;
+    renderImports();
+  } catch (error) {
+    toast(readableError(error), { type: "error" });
+    await loadImports();
+  }
+});
 
 $("importsBody").addEventListener("click", async (event) => {
   const button = event.target.closest("button[data-import-action='delete']");
@@ -3769,7 +3957,7 @@ function showWeddingExpenseDetail(expenseId) {
     </div>
     <div class="detail-list">
       ${detailItem("Vencimiento", escapeHtml(formatDisplayDate(expense.date)))}
-      ${detailItem("Categoria", `<span class="detail-tag">${escapeHtml(expense.category)}</span>`)}
+      ${detailItem("Categoría", `<span class="detail-tag">${escapeHtml(expense.category)}</span>`)}
       ${detailItem("Proveedor", escapeHtml(expense.vendor || "-"))}
       ${detailItem("Total", escapeHtml(fmtMoney.format(expense.amount)))}
       ${detailItem("Abonado", escapeHtml(fmtMoney.format(expense.paid_amount)))}
@@ -3815,18 +4003,44 @@ $("debtGrid").addEventListener("click", (event) => {
   } else if (button.dataset.debtAction === "pay") {
     openDebtPaymentForm(debtId);
   } else if (button.dataset.debtAction === "import") {
-    openDebtImport(debtId);
+    openStatementImport(debtId);
   }
 });
 
-function openDebtImport(debtId) {
-  const debt = (state.debts.debts || []).find((item) => String(item.id) === String(debtId));
+// En dolares se muestra el tipo de cambio para poder ajustarlo antes de leer el archivo.
+function syncImportRate() {
+  // Una tarjeta puede traer consumos en dolares aunque su cuenta no lo diga.
+  const card = Boolean(state.importDebtId);
+  const usd = card || $("accountSelect").value.includes("USD");
+  $("importRateField").hidden = !usd;
+  $("importAccountCard").hidden = false;
+  $("accountSelect").parentElement.hidden = card;
+  $("importExchangeRateNote").hidden = !usd;
+}
+
+// La cuenta que se muestra es la de los movimientos que estan en la bandeja.
+function selectPendingAccount() {
+  if (state.importDebtId || !state.imports.length) return;
+  $("accountSelect").value = state.imports[0].account;
+  syncImportRate();
+}
+
+// debtId: la tarjeta desde la que se importa; null = estado de una cuenta.
+function openStatementImport(debtId) {
+  const debt = debtId ? (state.debts.debts || []).find((item) => String(item.id) === String(debtId)) : null;
   state.importDebtId = debtId;
   $("debtImportTitle").textContent = debt ? `Importar estado de cuenta · ${debt.name}` : "Importar estado de cuenta";
-  $("importForm").reset();
-  $("importExchangeRate").value = "7.8000";
-  $("accountSelect").innerHTML = optionList(state.meta.accounts, roleAccount("main"));
+  $("importIntro").textContent = debtId
+    ? "Sube el estado de cuenta de esta tarjeta (PDF, Excel o CSV)."
+    : "Elige la cuenta y sube su estado (PDF, Excel o CSV).";
+  $("debtCardMovements").hidden = !debtId;
+  $("fileInput").value = "";
+  // Sin cuenta preseleccionada: elegir la equivocada manda todo el estado a otro banco.
+  $("accountSelect").innerHTML = debtId
+    ? optionList(state.meta.accounts, roleAccount("main"))
+    : `<option value="">Elige la cuenta</option>${optionList(state.meta.accounts, "")}`;
   $("importStatus").textContent = "";
+  hideImportMapping();
   syncSelectedFileName();
   // Pre-selecciona el banco de la tarjeta si coincide con las opciones del importador.
   if (debt && $("bankSelect")) {
@@ -3836,8 +4050,10 @@ function openDebtImport(debtId) {
       updateImportAccountForBank();
     }
   }
-  loadImports();
-  loadDebtCardTransactions(debtId);
+  syncImportRate();
+  state.imports = [];
+  loadImports().then(selectPendingAccount);
+  if (debtId) loadDebtCardTransactions(debtId);
   openModal("debtImportModal");
 }
 
@@ -3973,7 +4189,7 @@ function showDebtDetail(debtId) {
   state.debtDetailDebtId = debtId;
   const isCard = debt.type === "Tarjeta de credito";
   const isLoan = debt.type === "Prestamo";
-  const typeLabel = isCard ? "Tarjeta de credito" : isLoan ? "Prestamo" : "Otro pago";
+  const typeLabel = isCard ? "Tarjeta de crédito" : isLoan ? "Préstamo" : "Otro pago";
   const amountLabel = debt.is_other ? "Monto a pagar" : "Monto original";
   const due = debtDueInfo(debt);
   const rows = [detailItem("Tipo", `<span class="detail-tag">${escapeHtml(typeLabel)}</span>`)];
@@ -3988,18 +4204,18 @@ function showDebtDetail(debtId) {
         ),
       );
     }
-    if (debt.credit_limit) rows.push(detailItem("Limite de credito", escapeHtml(fmtMoney.format(debt.credit_limit))));
-    if (debt.credit_limit_usd) rows.push(detailItem("Limite de credito $", escapeHtml(fmtUsd.format(debt.credit_limit_usd))));
+    if (debt.credit_limit) rows.push(detailItem("Límite de crédito", escapeHtml(fmtMoney.format(debt.credit_limit))));
+    if (debt.credit_limit_usd) rows.push(detailItem("Límite de crédito $", escapeHtml(fmtUsd.format(debt.credit_limit_usd))));
     if (debt.available !== null) rows.push(detailItem("Disponible", escapeHtml(fmtMoney.format(debt.available))));
     if (debt.available_usd !== null) rows.push(detailItem("Disponible USD", escapeHtml(fmtUsd.format(debt.available_usd))));
-    if (debt.statement_day) rows.push(detailItem("Dia de corte", String(debt.statement_day)));
+    if (debt.statement_day) rows.push(detailItem("Día de corte", String(debt.statement_day)));
   } else {
     if (debt.original_amount) rows.push(detailItem(amountLabel, escapeHtml(fmtMoney.format(debt.original_amount))));
     if (isLoan && debt.monthly_payment) rows.push(detailItem("Cuota mensual", escapeHtml(fmtMoney.format(debt.monthly_payment))));
     if (isLoan && debt.start_date) rows.push(detailItem("Fecha inicio", escapeHtml(formatDisplayDate(debt.start_date))));
   }
   if (debt.interest_rate) rows.push(detailItem("Tasa anual", `${debt.interest_rate}%`));
-  rows.push(detailItem("Proximo pago", escapeHtml(due.label)));
+  rows.push(detailItem("Próximo pago", escapeHtml(due.label)));
   $("debtDetail").innerHTML = `
     <div class="detail-hero">
       <span class="pill ${isCard ? "partial" : "pending"}">${escapeHtml(typeLabel)}</span>
@@ -4067,7 +4283,7 @@ $("debtDetailDeleteBtn").addEventListener("click", () => {
   if (!debtId || !debt) return;
   state.pendingDeleteEntity = { kind: "debt", id: debtId };
   $("deleteEntityText").textContent =
-    `Vas a eliminar "${debt.name}" y todos sus movimientos y pagos. Podras restaurarlo despues desde la Papelera.`;
+    `Vas a eliminar "${debt.name}" y todos sus movimientos y pagos. Podrás restaurarlo después desde la Papelera.`;
   closeModals();
   openModal("deleteEntityModal");
 });
@@ -4150,7 +4366,7 @@ $("papeleraList").addEventListener("click", async (event) => {
 $("papeleraEmptyBtn").addEventListener("click", () => {
   state.pendingDeleteEntity = { kind: "empty-papelera" };
   $("deleteEntityText").textContent =
-    "Vas a eliminar definitivamente todo lo que esta en la papelera. Esta accion no se puede deshacer.";
+    "Vas a eliminar definitivamente todo lo que está en la papelera. Esta acción no se puede deshacer.";
   closeModals();
   openModal("deleteEntityModal");
 });
@@ -4309,7 +4525,7 @@ $("weddingPaymentHistory").addEventListener("click", (event) => {
     if (!payment) return;
     state.pendingDeleteEntity = { kind: "wedding-payment", id: paymentId, expenseId };
     $("deleteEntityText").textContent =
-      `Vas a eliminar el abono de ${fmtMoney.format(payment.amount)} del ${formatDisplayDate(payment.date)}. El gasto que genero en Movimientos se va a la Papelera y el saldo de la cuenta de origen se recupera.`;
+      `Vas a eliminar el abono de ${fmtMoney.format(payment.amount)} del ${formatDisplayDate(payment.date)}. El gasto que generó en Movimientos se va a la Papelera y el saldo de la cuenta de origen se recupera.`;
     closeModals();
     openModal("deleteEntityModal");
   } else if (button.dataset.paymentAction === "view-attachment") {
@@ -4762,7 +4978,7 @@ function openJobDepositForm(paymentId) {
   $("jobDepositInfo").textContent =
     `${payment.concept} de ${payment.jobName} por ${fmtJobMoney(payment.amount, payment.currency)}` +
     (payment.currency === "USD" ? ` (se deposita el equivalente: ${fmtMoney.format(payment.gtqAmount)})` : "") +
-    `. El deposito quedara con la fecha de hoy (${formatDisplayDate(todayLocalIso())}).`;
+    `. El depósito quedará con la fecha de hoy (${formatDisplayDate(todayLocalIso())}).`;
   $("jobDepositAhorro").innerHTML = options
     .map((ahorro) => `<option value="${ahorro.id}">${escapeHtml(ahorro.name)}</option>`)
     .join("");
@@ -4872,7 +5088,7 @@ $("jobsBody").addEventListener("click", (event) => {
   } else if (action === "delete") {
     state.pendingDeleteEntity = { kind: "job", id: job.id };
     $("deleteEntityText").textContent =
-      `Vas a eliminar "${job.name}" y todos sus pagos. Los ingresos que generaron se van a la Papelera y podras restaurarlos desde ahi.`;
+      `Vas a eliminar "${job.name}" y todos sus pagos. Los ingresos que generaron se van a la Papelera y podrás restaurarlos desde ahí.`;
     openModal("deleteEntityModal");
   }
 });
@@ -4939,8 +5155,8 @@ $("jobPaymentsBody").addEventListener("click", (event) => {
     state.pendingDeleteEntity = { kind: "job-payment", id: paymentId };
     const deleted = findJobPayment(paymentId);
     $("deleteEntityText").textContent = deleted?.ahorroName
-      ? `Vas a eliminar este pago. El ingreso y el deposito en ${deleted.ahorroName} se van a la Papelera, y el saldo de ese ahorro baja de nuevo.`
-      : "Vas a eliminar este pago. El ingreso que genero se va a la Papelera y podras restaurarlo desde ahi.";
+      ? `Vas a eliminar este pago. El ingreso y el depósito en ${deleted.ahorroName} se van a la Papelera, y el saldo de ese ahorro baja de nuevo.`
+      : "Vas a eliminar este pago. El ingreso que generó se va a la Papelera y podrás restaurarlo desde ahí.";
     openModal("deleteEntityModal");
   }
 });

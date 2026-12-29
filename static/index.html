@@ -164,11 +164,11 @@
           <strong>Finanzas Local</strong>
           <span>Control personal</span>
         </div>
-        <nav class="nav-menu" aria-label="Menu principal">
+        <nav class="nav-menu" aria-label="Menú principal">
           <button class="nav-item active" type="button" data-view="summaryView" title="Dashboard"><svg class="nav-icon" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect width="7" height="9" x="3" y="3" rx="1.5"/><rect width="7" height="5" x="14" y="3" rx="1.5"/><rect width="7" height="9" x="14" y="12" rx="1.5"/><rect width="7" height="5" x="3" y="16" rx="1.5"/></svg><span class="nav-label">Dashboard</span></button>
           <button class="nav-item" type="button" data-view="movementsView" title="Gastos y deudas"><svg class="nav-icon" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect width="20" height="14" x="2" y="5" rx="2.5"/><path d="M2 10h20M6 15h4"/></svg><span class="nav-label">Gastos y deudas</span></button>
           <button class="nav-item" type="button" data-view="savingsAccountView" title="Ahorros"><svg class="nav-icon" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M19 5c-1.5 0-2.8 1.4-3 2-3.5-1.5-11-.3-11 5 0 1.8 0 3 2 4.5V20h4v-2h3v2h4v-4c1-.5 1.7-1 2-2h2v-4h-2c0-1-.5-1.5-1-2V5z"/><path d="M2 9v1c0 1.1.9 2 2 2h1"/><path d="M16 11h.01"/></svg><span class="nav-label">Ahorros</span></button>
-          <button class="nav-item" type="button" data-view="savingsView" title="Venta dolares"><svg class="nav-icon" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M16 8h-6a2 2 0 1 0 0 4h4a2 2 0 1 1 0 4H8"/><path d="M12 18V6"/></svg><span class="nav-label">Venta dolares</span></button>
+          <button class="nav-item" type="button" data-view="savingsView" title="Venta dólares"><svg class="nav-icon" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M16 8h-6a2 2 0 1 0 0 4h4a2 2 0 1 1 0 4H8"/><path d="M12 18V6"/></svg><span class="nav-label">Venta dólares</span></button>
           <button class="nav-item" type="button" data-view="jobsView" title="Trabajos"><svg class="nav-icon" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect width="20" height="14" x="2" y="7" rx="2.5"/><path d="M16 21V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v16"/></svg><span class="nav-label">Trabajos</span></button>
           <!-- "Gastos de boda" esta oculta del menu, pero su pantalla, su codigo y sus datos siguen intactos.
                Para volver a mostrarla, solo quita el atributo hidden de este boton. -->
@@ -177,14 +177,10 @@
           <button class="nav-item" type="button" data-view="reportsView" title="Reportes"><svg class="nav-icon" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v16a2 2 0 0 0 2 2h16"/><path d="M18 17V9M13 17V5M8 17v-3"/></svg><span class="nav-label">Reportes</span></button>
         </nav>
         <div class="nav-order-tools">
-          <span>Arrastra las opciones para ordenar el menu.</span>
+          <span>Arrastra las opciones para ordenar el menú.</span>
           <button id="navOrderReset" class="nav-order-reset" type="button" hidden>Restablecer orden</button>
         </div>
-        <div class="sidebar-note">
-          <span>Proximamente</span>
-          <p>Cuentas, reportes y reglas automaticas.</p>
-        </div>
-        <div class="sidebar-footer" aria-label="Acciones de sesion y tema">
+        <div class="sidebar-footer" aria-label="Acciones de sesión y tema">
           <button id="themeToggle" class="theme-switch" type="button" role="switch" aria-checked="true" data-mode="dark" aria-label="Cambiar a modo claro" title="Cambiar de tema">
             <span id="themeToggleText" class="theme-switch-label">Modo claro</span>
             <span class="theme-switch-track" aria-hidden="true">
@@ -201,10 +197,10 @@
               id="menuToggle"
               class="menu-toggle"
               type="button"
-              aria-label="Mostrar u ocultar el menu"
+              aria-label="Mostrar u ocultar el menú"
               aria-controls="mainMenu"
               aria-expanded="true"
-              title="Mostrar u ocultar el menu"
+              title="Mostrar u ocultar el menú"
             >
               <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
                 <path d="M4 7h16M4 12h16M4 17h16" />
@@ -302,12 +298,12 @@
             <section class="panel">
               <div class="panel-head">
                 <div>
-                  <h2>Gastos por categoria</h2>
-                  <p>Distribucion del mes seleccionado.</p>
+                  <h2>Gastos por categoría</h2>
+                  <p>Distribución del mes seleccionado.</p>
                 </div>
               </div>
               <div class="chart-panel-body">
-                <canvas id="dashboardCategoryChart" role="img" aria-label="Gastos por categoria del mes"></canvas>
+                <canvas id="dashboardCategoryChart" role="img" aria-label="Gastos por categoría del mes"></canvas>
                 <p id="dashboardCategoryEmpty" class="empty" hidden>Sin gastos registrados este mes.</p>
               </div>
             </section>
@@ -315,11 +311,11 @@
               <div class="panel-head">
                 <div>
                   <h2>Ingresos vs gastos</h2>
-                  <p>Ultimos 6 meses.</p>
+                  <p>Últimos 6 meses.</p>
                 </div>
               </div>
               <div class="chart-panel-body">
-                <canvas id="dashboardTrendChart" role="img" aria-label="Ingresos y gastos de los ultimos 6 meses"></canvas>
+                <canvas id="dashboardTrendChart" role="img" aria-label="Ingresos y gastos de los últimos 6 meses"></canvas>
               </div>
             </section>
           </section>
@@ -363,6 +359,16 @@
             </article>
           </section>
 
+          <section class="panel statement-import-bar">
+            <div class="panel-head">
+              <div>
+                <h2>Estados de cuenta</h2>
+                <p>Sube el PDF, Excel o CSV de una cuenta y revisa sus movimientos antes de guardarlos.</p>
+              </div>
+              <button id="accountImportBtn" class="primary" type="button">Importar estado de cuenta</button>
+            </div>
+          </section>
+
           <section class="layout movements-control-layout">
             <section class="panel monthly-budget-panel">
               <div class="panel-head">
@@ -390,7 +396,7 @@
               </div>
               <form id="cashExpenseForm" class="cash-expense-form">
                 <label class="full-span">
-                  Descripcion
+                  Descripción
                   <input id="cashExpenseDescription" name="description" type="text" maxlength="75" placeholder="Gasto en efectivo" />
                 </label>
                 <label>
@@ -398,7 +404,7 @@
                   <input id="cashExpenseDate" name="date" type="date" required />
                 </label>
                 <label>
-                  Categoria
+                  Categoría
                   <select id="cashExpenseCategory" name="category"></select>
                 </label>
                 <label>
@@ -424,8 +430,8 @@
               <label>
                 Tipo de pago
                 <select id="debtType" name="type">
-                  <option value="Tarjeta de credito">Pago Tarjeta de Credito</option>
-                  <option value="Prestamo">Pago Prestamo</option>
+                  <option value="Tarjeta de credito">Pago Tarjeta de Crédito</option>
+                  <option value="Prestamo">Pago Préstamo</option>
                   <option value="Otro pago">Otros pagos</option>
                 </select>
               </label>
@@ -438,23 +444,23 @@
                 <select id="debtBank" name="bank"></select>
               </label>
               <label class="debt-card-only">
-                Dia de corte
+                Día de corte
                 <input name="statementDay" type="number" min="1" max="31" step="1" placeholder="1-31" />
               </label>
               <label class="debt-card-loan-only">
-                Dia de pago
+                Día de pago
                 <input name="dueDay" type="number" min="1" max="31" step="1" placeholder="1-31" />
               </label>
               <label class="debt-card-only">
-                Limite de credito Q
+                Límite de crédito Q
                 <input name="creditLimit" type="number" min="0" step="0.01" placeholder="0.00" />
               </label>
               <label class="debt-card-only">
-                Limite de credito $
+                Límite de crédito $
                 <input name="creditLimitUsd" type="number" min="0" step="0.01" placeholder="0.00" />
               </label>
               <label>
-                <span id="debtAmountLabel">Monto del prestamo</span>
+                <span id="debtAmountLabel">Monto del préstamo</span>
                 <input name="originalAmount" type="number" min="0" step="0.01" placeholder="0.00" />
               </label>
               <label class="debt-card-only">
@@ -462,15 +468,15 @@
                 <input name="originalAmountUsd" type="number" min="0" step="0.01" placeholder="0.00" />
               </label>
               <label class="debt-loan-only">
-                Tasa interes anual %
+                Tasa interés anual %
                 <input name="interestRate" type="number" min="0" step="0.01" placeholder="0.00" />
               </label>
               <label class="debt-loan-only">
-                Fecha inicio prestamo
+                Fecha inicio préstamo
                 <input name="startDate" type="date" />
               </label>
               <label class="debt-loan-other-only">
-                <span id="debtEndDateLabel">Fecha fin del prestamo</span>
+                <span id="debtEndDateLabel">Fecha fin del préstamo</span>
                 <input name="endDate" type="date" />
               </label>
               <label class="debt-loan-only">
@@ -479,7 +485,7 @@
               </label>
               <div class="wedding-form-actions">
                 <button id="debtSaveBtn" class="primary" type="submit">Guardar</button>
-                <button id="debtCancelBtn" class="ghost" type="button" hidden>Cancelar edicion</button>
+                <button id="debtCancelBtn" class="ghost" type="button" hidden>Cancelar edición</button>
               </div>
               <p id="debtStatus" class="status wide-field"></p>
             </form>
@@ -514,7 +520,7 @@
             <div class="table-tools table-tools-row">
               <label>
                 Buscar movimientos
-                <input id="transactionsSearch" type="search" placeholder="Fecha, cuenta, descripcion, tipo, categoria, origen..." />
+                <input id="transactionsSearch" type="search" placeholder="Fecha, cuenta, descripción, tipo, categoría, origen..." />
               </label>
               <div class="table-filters">
                 <label>Tipo<select id="transactionsTypeFilter"><option value="">Todos</option></select></label>
@@ -543,9 +549,9 @@
                     <th><input id="selectAllTransactions" type="checkbox" aria-label="Seleccionar todos" /></th>
                     <th data-sort="date" data-sort-key="transactions" tabindex="0" aria-sort="none" title="Ordenar por fecha">Fecha</th>
                     <th data-sort="type" data-sort-key="transactions" tabindex="0" aria-sort="none" title="Ordenar por tipo">Tipo</th>
-                    <th data-sort="category" data-sort-key="transactions" tabindex="0" aria-sort="none" title="Ordenar por categoria">Categoria</th>
+                    <th data-sort="category" data-sort-key="transactions" tabindex="0" aria-sort="none" title="Ordenar por categoría">Categoría</th>
                     <th data-sort="account" data-sort-key="transactions" tabindex="0" aria-sort="none" title="Ordenar por cuenta">Cuenta</th>
-                    <th data-sort="description" data-sort-key="transactions" tabindex="0" aria-sort="none" title="Ordenar por descripcion">Descripcion</th>
+                    <th data-sort="description" data-sort-key="transactions" tabindex="0" aria-sort="none" title="Ordenar por descripción">Descripción</th>
                     <th data-sort="amount" data-sort-key="transactions" tabindex="0" aria-sort="none" title="Ordenar por monto">Monto</th>
                     <th data-sort="origin" data-sort-key="transactions" tabindex="0" aria-sort="none" title="Ordenar por origen">Origen</th>
                     <th>Acciones</th>
@@ -601,7 +607,7 @@
               </label>
               <div class="wedding-form-actions">
                 <button id="ahorroSaveBtn" class="primary" type="submit">Guardar</button>
-                <button id="ahorroCancelBtn" class="ghost" type="button" hidden>Cancelar edicion</button>
+                <button id="ahorroCancelBtn" class="ghost" type="button" hidden>Cancelar edición</button>
               </div>
               <p id="ahorroStatus" class="status wide-field"></p>
             </form>
@@ -626,7 +632,7 @@
         </section>
 
         <section id="savingsView" class="view-section">
-          <section class="kpis compact-kpis dollar-sale-kpis" aria-label="Resumen de venta de dolares">
+          <section class="kpis compact-kpis dollar-sale-kpis" aria-label="Resumen de venta de dólares">
             <article class="kpi income">
               <span>Ventas Quetzales</span>
               <strong id="usdSaleKpi">Q0.00</strong>
@@ -673,8 +679,8 @@
                 <input name="amount" type="number" min="0.01" step="0.01" placeholder="0.00" required />
               </label>
               <label>
-                Descripcion
-                <input name="description" type="text" maxlength="75" placeholder="Descripcion" />
+                Descripción
+                <input name="description" type="text" maxlength="75" placeholder="Descripción" />
               </label>
               <label>
                 Boleta
@@ -688,15 +694,15 @@
           <section class="panel">
             <div class="panel-head">
               <div>
-                <h2>Ventas de dolares del mes</h2>
+                <h2>Ventas de dólares del mes</h2>
                 <p>Registros manuales de venta USD.</p>
               </div>
               <button id="exportSalesBtn" class="ghost" type="button">Exportar Excel</button>
             </div>
             <div class="table-tools">
               <label>
-                Buscar venta de dolares
-                <input id="savingSaleSearch" type="search" placeholder="Fecha, cuenta, descripcion, tipo, categoria..." />
+                Buscar venta de dólares
+                <input id="savingSaleSearch" type="search" placeholder="Fecha, cuenta, descripción, tipo, categoría..." />
               </label>
               <p id="savingSaleSummary" class="table-summary" aria-live="polite"></p>
             </div>
@@ -715,9 +721,9 @@
                   <tr>
                     <th data-sort="date" data-sort-key="savingSales" tabindex="0" aria-sort="none" title="Ordenar por fecha">Fecha</th>
                     <th data-sort="type" data-sort-key="savingSales" tabindex="0" aria-sort="none" title="Ordenar por tipo">Tipo</th>
-                    <th data-sort="category" data-sort-key="savingSales" tabindex="0" aria-sort="none" title="Ordenar por categoria">Categoria</th>
+                    <th data-sort="category" data-sort-key="savingSales" tabindex="0" aria-sort="none" title="Ordenar por categoría">Categoría</th>
                     <th data-sort="account" data-sort-key="savingSales" tabindex="0" aria-sort="none" title="Ordenar por cuenta">Cuenta</th>
-                    <th data-sort="description" data-sort-key="savingSales" tabindex="0" aria-sort="none" title="Ordenar por descripcion">Descripcion</th>
+                    <th data-sort="description" data-sort-key="savingSales" tabindex="0" aria-sort="none" title="Ordenar por descripción">Descripción</th>
                     <th data-sort="amount" data-sort-key="savingSales" tabindex="0" aria-sort="none" title="Ordenar por monto">Monto</th>
                     <th>Acciones</th>
                   </tr>
@@ -772,7 +778,7 @@
                   <h2>Comparativo mes contra mes</h2>
                   <p>Diferencia contra el mes anterior para detectar subidas y bajadas.</p>
                 </div>
-                <span id="reportComparisonLabel" class="report-change">Sin comparacion</span>
+                <span id="reportComparisonLabel" class="report-change">Sin comparación</span>
               </div>
               <div id="reportComparison" class="report-comparison-grid"></div>
             </section>
@@ -794,25 +800,25 @@
                 <div class="panel-head">
                   <div>
                     <h2>Ingresos vs gastos</h2>
-                    <p>Ultimos 6 meses.</p>
+                    <p>Últimos 6 meses.</p>
                   </div>
-                  <span id="reportExpenseChange" class="report-change">Sin comparacion</span>
+                  <span id="reportExpenseChange" class="report-change">Sin comparación</span>
                 </div>
                 <div class="chart-panel-body">
-                  <canvas id="reportTrendCanvas" role="img" aria-label="Ingresos y gastos de los ultimos 6 meses"></canvas>
+                  <canvas id="reportTrendCanvas" role="img" aria-label="Ingresos y gastos de los últimos 6 meses"></canvas>
                 </div>
               </section>
 
               <section class="panel">
                 <div class="panel-head">
                   <div>
-                    <h2>Gastos por categoria</h2>
-                    <p>Distribucion del mes seleccionado.</p>
+                    <h2>Gastos por categoría</h2>
+                    <p>Distribución del mes seleccionado.</p>
                   </div>
                 </div>
                 <div class="chart-panel-body">
-                  <canvas id="reportCategoryCanvas" role="img" aria-label="Gastos por categoria del mes"></canvas>
-                  <p id="reportCategoryEmpty" class="empty" hidden>Sin gastos por categoria en este mes.</p>
+                  <canvas id="reportCategoryCanvas" role="img" aria-label="Gastos por categoría del mes"></canvas>
+                  <p id="reportCategoryEmpty" class="empty" hidden>Sin gastos por categoría en este mes.</p>
                 </div>
               </section>
             </section>
@@ -851,8 +857,8 @@
                   <thead>
                     <tr>
                       <th>Fecha</th>
-                      <th>Descripcion</th>
-                      <th>Categoria</th>
+                      <th>Descripción</th>
+                      <th>Categoría</th>
                       <th>Cuenta</th>
                       <th>Monto</th>
                     </tr>
@@ -871,7 +877,7 @@
               <strong id="jobsMonthKpi">Q0.00</strong>
             </article>
             <article class="kpi balance">
-              <span id="jobsYearLabel">Recibido en el ano</span>
+              <span id="jobsYearLabel">Recibido en el año</span>
               <strong id="jobsYearKpi">Q0.00</strong>
             </article>
             <article class="kpi accent-blue">
@@ -884,7 +890,7 @@
             <div class="panel-head">
               <div>
                 <h2 id="jobFormTitle">Agregar empresa o trabajo</h2>
-                <p>Cada lugar donde trabajas (ej. Forza, Factor K, E-solution). Despues registras lo que te paga.</p>
+                <p>Cada lugar donde trabajas (ej. Forza, Factor K, E-solution). Después registras lo que te paga.</p>
               </div>
             </div>
             <form id="jobForm" class="wedding-form job-form">
@@ -897,7 +903,7 @@
                 Moneda en que te pagan
                 <select name="currency">
                   <option value="GTQ">Quetzales</option>
-                  <option value="USD">Dolares</option>
+                  <option value="USD">Dólares</option>
                 </select>
               </label>
               <label>
@@ -906,7 +912,7 @@
               </label>
               <div class="wedding-form-actions">
                 <button id="jobSaveBtn" class="primary" type="submit">Guardar empresa</button>
-                <button id="jobCancelBtn" class="ghost" type="button" hidden>Cancelar edicion</button>
+                <button id="jobCancelBtn" class="ghost" type="button" hidden>Cancelar edición</button>
               </div>
               <p id="jobStatus" class="status wide-field"></p>
             </form>
@@ -934,8 +940,8 @@
                     <th>Empresa</th>
                     <th>Moneda</th>
                     <th id="jobsMonthColumn">Este mes</th>
-                    <th>Ultimo pago</th>
-                    <th id="jobsYearColumn" class="money">Total del ano (Q)</th>
+                    <th>Último pago</th>
+                    <th id="jobsYearColumn" class="money">Total del año (Q)</th>
                     <th>Acciones</th>
                   </tr>
                 </thead>
@@ -1078,10 +1084,10 @@
               <input name="id" type="hidden" />
               <label>
                 Concepto
-                <input name="description" type="text" maxlength="90" placeholder="Ej. Fotografia" required />
+                <input name="description" type="text" maxlength="90" placeholder="Ej. Fotografía" required />
               </label>
               <label>
-                Categoria
+                Categoría
                 <select id="weddingCategory" name="category"></select>
               </label>
               <label>
@@ -1118,7 +1124,7 @@
               </label>
               <div class="wedding-form-actions">
                 <button id="weddingSaveBtn" class="primary" type="submit">Guardar gasto</button>
-                <button id="weddingCancelBtn" class="ghost" type="button" hidden>Cancelar edicion</button>
+                <button id="weddingCancelBtn" class="ghost" type="button" hidden>Cancelar edición</button>
               </div>
               <p id="weddingStatus" class="status wide-field"></p>
             </form>
@@ -1132,7 +1138,7 @@
             <div class="table-tools">
               <label>
                 Buscar gastos de boda
-                <input id="weddingSearch" type="search" placeholder="Vencimiento, concepto, categoria, proveedor, estado..." />
+                <input id="weddingSearch" type="search" placeholder="Vencimiento, concepto, categoría, proveedor, estado..." />
               </label>
             </div>
             <div class="table-wrap">
@@ -1152,7 +1158,7 @@
                   <tr>
                     <th>Vencimiento</th>
                     <th>Concepto</th>
-                    <th>Categoria</th>
+                    <th>Categoría</th>
                     <th>Proveedor</th>
                     <th>Total</th>
                     <th>Abonado</th>
@@ -1181,12 +1187,12 @@
 
           <section class="panel">
             <div class="panel-head">
-              <h2>Dia de pago esperado</h2>
-              <p>Para que aparezca en "Vencimientos proximos" cuando falte pagar.</p>
+              <h2>Día de pago esperado</h2>
+              <p>Para que aparezca en "Vencimientos próximos" cuando falte pagar.</p>
             </div>
             <form id="houseSettingsForm" class="budget-form">
               <label>
-                Dia del mes (1-31)
+                Día del mes (1-31)
                 <input id="houseDueDayInput" name="dueDay" type="number" min="1" max="31" step="1" placeholder="Ej. 5" />
               </label>
               <button class="ghost" type="submit">Guardar</button>
@@ -1597,7 +1603,7 @@
             <input name="amount" type="number" min="0.01" step="0.01" required />
           </label>
           <label class="wide-field">
-            Descripcion
+            Descripción
             <input name="description" type="text" maxlength="75" required />
           </label>
           <div class="modal-actions form-actions">
@@ -1679,7 +1685,7 @@
           </label>
           <label id="jobPaymentRateField" hidden>
             Tipo de cambio
-            <input name="exchangeRate" type="number" min="0.0001" step="0.0001" placeholder="Vacio = el del dia" />
+            <input name="exchangeRate" type="number" min="0.0001" step="0.0001" placeholder="Vacío = el del día" />
           </label>
           <label>
             Cuenta donde te pagaron
@@ -1731,7 +1737,7 @@
             <h2 id="askTitle"></h2>
             <p id="askMessage"></p>
           </div>
-          <label id="askField">Nuevo nombre<input id="askInput" maxlength="60" autocomplete="off" /></label>
+          <label id="askField"><span id="askLabel">Nuevo nombre</span><input id="askInput" maxlength="60" autocomplete="off" /></label>
         </div>
         <div class="modal-actions">
           <button id="askCancel" class="ghost" type="button">Cancelar</button>
@@ -1839,7 +1845,7 @@
       <div class="modal-backdrop" data-close-modal></div>
       <section class="modal-card" role="dialog" aria-modal="true" aria-labelledby="weddingExpenseDetailTitle">
         <div class="modal-head">
-          <h2 id="weddingExpenseDetailTitle">Informacion del gasto</h2>
+          <h2 id="weddingExpenseDetailTitle">Información del gasto</h2>
           <button class="icon-button" type="button" data-close-modal aria-label="Cerrar">X</button>
         </div>
         <div id="weddingExpenseDetail" class="detail-view"></div>
@@ -1892,7 +1898,7 @@
             Moneda
             <select id="debtPaymentCurrency" name="currency">
               <option value="GTQ">Quetzales</option>
-              <option value="USD">Dolares</option>
+              <option value="USD">Dólares</option>
             </select>
           </label>
           <label>
@@ -1907,7 +1913,7 @@
             Boleta o evidencia
             <input name="attachment" type="file" accept=".pdf,.png,.jpg,.jpeg,.jfif,.webp,.gif,.bmp,.tif,.tiff,.heic,.heif,application/pdf,image/*" />
           </label>
-          <p class="status wide-field">El pago creara un movimiento "Pago tarjeta" en Gastos mensuales desde la cuenta de origen.</p>
+          <p class="status wide-field">El pago creará un movimiento "Pago tarjeta" en Gastos mensuales desde la cuenta de origen.</p>
           <p id="debtPaymentStatus" class="status wide-field"></p>
           <div class="modal-actions form-actions">
             <button class="ghost" type="button" data-close-modal>Cancelar</button>
@@ -1934,7 +1940,7 @@
       <div class="modal-backdrop" data-close-modal></div>
       <section class="modal-card" role="dialog" aria-modal="true" aria-labelledby="debtDetailTitle">
         <div class="modal-head">
-          <h2 id="debtDetailTitle">Informacion de la deuda</h2>
+          <h2 id="debtDetailTitle">Información de la deuda</h2>
           <button class="icon-button" type="button" data-close-modal aria-label="Cerrar">X</button>
         </div>
         <div id="debtDetail" class="detail-view"></div>
@@ -1991,8 +1997,8 @@
             <input name="amount" type="number" min="0.01" step="0.01" required />
           </label>
           <label class="wide-field">
-            Descripcion
-            <input name="description" type="text" maxlength="75" placeholder="Descripcion" />
+            Descripción
+            <input name="description" type="text" maxlength="75" placeholder="Descripción" />
           </label>
           <label class="wide-field">
             Boleta o evidencia
@@ -2010,7 +2016,7 @@
       <div class="modal-backdrop" data-close-modal></div>
       <section class="modal-card file-modal" role="dialog" aria-modal="true" aria-labelledby="ahorroDetailTitle">
         <div class="modal-head">
-          <h2 id="ahorroDetailTitle">Informacion del ahorro</h2>
+          <h2 id="ahorroDetailTitle">Información del ahorro</h2>
           <button class="icon-button" type="button" data-close-modal aria-label="Cerrar">X</button>
         </div>
         <div id="ahorroDetail" class="detail-view"></div>
@@ -2044,35 +2050,31 @@
               <div class="panel-head">
                 <div>
                   <h2>Importar Estado de Cuenta</h2>
-                  <p>Sube el estado de cuenta de esta tarjeta (PDF o CSV).</p>
+                  <p id="importIntro">Sube el estado de cuenta de esta tarjeta (PDF, Excel o CSV).</p>
                 </div>
                 <button id="clearImportsBtn" class="ghost" type="button">Limpiar bandeja</button>
               </div>
               <form id="importForm" class="import-form">
-                <div class="import-steps" aria-label="Proceso de importacion">
+                <div class="import-steps" aria-label="Proceso de importación">
                   <span id="importStepUpload" class="import-step active"><strong>1</strong> Subir archivo</span>
                   <span id="importStepReview" class="import-step"><strong>2</strong> Revisar</span>
                   <span id="importStepDone" class="import-step"><strong>3</strong> Listo</span>
                 </div>
 
                 <label id="importDropzone" class="import-dropzone" for="fileInput">
-                  <input id="fileInput" name="file" type="file" accept=".csv,.pdf" required />
+                  <input id="fileInput" name="file" type="file" accept=".pdf,.csv,.xlsx,.xls,.txt" required />
                   <span class="dropzone-icon" aria-hidden="true">↑</span>
-                  <strong id="dropzoneTitle">Arrastra tu estado de cuenta aqui</strong>
-                  <span id="selectedFileName">o haz clic para seleccionar el archivo PDF o CSV</span>
+                  <strong id="dropzoneTitle">Arrastra tu estado de cuenta aquí</strong>
+                  <span id="selectedFileName">o haz clic para seleccionar el archivo PDF, Excel o CSV</span>
                   <span class="bank-tags" aria-hidden="true">
-                    <span>Banrural</span>
-                    <span>GYT</span>
-                    <span>Banco Industrial</span>
-                    <span>BAC</span>
+                    <span>PDF</span>
+                    <span>Excel</span>
                     <span>CSV</span>
                   </span>
                 </label>
 
-                <input id="importExchangeRate" name="exchangeRate" type="hidden" value="7.8000" />
-
-                <div class="import-detected-card" hidden>
-                  <div>
+                <div id="importAccountCard" class="import-detected-card" hidden>
+                  <div hidden>
                     <span class="detected-label">Banco</span>
                     <select id="bankSelect" name="bank">
                       <option>GYT</option>
@@ -2083,8 +2085,22 @@
                   </div>
                   <div>
                     <span class="detected-label">Cuenta destino</span>
-                    <select id="accountSelect" name="account"></select>
+                    <select id="accountSelect" name="account" aria-label="Cuenta destino"></select>
                   </div>
+                  <div id="importRateField" hidden>
+                    <span class="detected-label">Tipo de cambio (USD a Q)</span>
+                    <input id="importExchangeRate" name="exchangeRate" type="number" min="0.0001" step="0.0001" value="7.8000" aria-label="Tipo de cambio de dólares a quetzales" />
+                  </div>
+                </div>
+
+                <div id="importMapping" class="import-mapping" hidden>
+                  <div>
+                    <strong>¿Qué es cada columna?</strong>
+                    <p>Márcalo una vez: se recordará para los archivos con las mismas columnas.</p>
+                  </div>
+                  <div class="table-wrap"><table id="importSample" class="import-sample"></table></div>
+                  <div id="importMappingFields" class="import-mapping-fields"></div>
+                  <button id="importMappingSave" class="primary" type="submit">Usar estas columnas</button>
                 </div>
 
                 <div class="import-actions">
@@ -2094,23 +2110,24 @@
               </form>
               <p id="importExchangeRateNote" class="import-rate-note"></p>
               <p id="importStatus" class="status"></p>
+              <button id="importRemapBtn" class="ghost" type="button" hidden>Cambiar columnas</button>
             </section>
 
             <section class="panel review-panel">
               <div class="panel-head">
                 <div>
-                  <h2>Bandeja de revision</h2>
+                  <h2>Bandeja de revisión</h2>
                   <p id="importReviewSummary">Selecciona el archivo para revisar los movimientos antes de guardarlos.</p>
                 </div>
                 <button id="commitBtn" class="primary" type="button">Importar registros</button>
               </div>
-              <div class="import-totals" aria-label="Resumen de creditos y debitos">
+              <div class="import-totals" aria-label="Resumen de créditos y débitos">
                 <article class="import-total-card credit">
-                  <span>Creditos</span>
+                  <span>Créditos</span>
                   <strong id="importCreditTotal">Q 0.00</strong>
                 </article>
                 <article class="import-total-card debit">
-                  <span>Debitos</span>
+                  <span>Débitos</span>
                   <strong id="importDebitTotal">Q 0.00</strong>
                 </article>
                 <article id="importNetCard" class="import-total-card net">
@@ -2122,17 +2139,18 @@
                   <strong id="importTotalCount">0</strong>
                 </article>
               </div>
+              <p id="importCurrencyWarning" class="import-warning" role="alert" hidden>El estado está en dólares y la cuenta elegida no. Cambia la cuenta destino antes de importar.</p>
+              <p id="importDuplicateWarning" class="import-warning" role="alert" hidden></p>
               <div class="table-tools">
                 <label>
                   Buscar en bandeja
-                  <input id="importsSearch" type="search" placeholder="Fecha, cuenta, descripcion, tipo, categoria..." />
+                  <input id="importsSearch" type="search" placeholder="Fecha, cuenta, descripción, tipo, categoría..." />
                 </label>
               </div>
               <div class="table-wrap">
                 <table class="review-table">
                   <colgroup>
                     <col class="col-date" />
-                    <col class="col-account" />
                     <col class="col-description" />
                     <col class="col-type" />
                     <col class="col-category" />
@@ -2142,10 +2160,9 @@
                   <thead>
                     <tr>
                       <th data-sort="date" data-sort-key="imports" tabindex="0" aria-sort="none" title="Ordenar por fecha">Fecha</th>
-                      <th data-sort="account" data-sort-key="imports" tabindex="0" aria-sort="none" title="Ordenar por cuenta">Cuenta</th>
-                      <th data-sort="description" data-sort-key="imports" tabindex="0" aria-sort="none" title="Ordenar por descripcion">Descripcion</th>
+                      <th data-sort="description" data-sort-key="imports" tabindex="0" aria-sort="none" title="Ordenar por descripción">Descripción</th>
                       <th data-sort="type" data-sort-key="imports" tabindex="0" aria-sort="none" title="Ordenar por tipo">Tipo</th>
-                      <th data-sort="category" data-sort-key="imports" tabindex="0" aria-sort="none" title="Ordenar por categoria">Categoria</th>
+                      <th data-sort="category" data-sort-key="imports" tabindex="0" aria-sort="none" title="Ordenar por categoría">Categoría</th>
                       <th data-sort="amount" data-sort-key="imports" tabindex="0" aria-sort="none" title="Ordenar por monto">Monto</th>
                       <th>Acciones</th>
                     </tr>
@@ -2156,7 +2173,7 @@
             </section>
           </section>
 
-          <section class="panel">
+          <section id="debtCardMovements" class="panel">
             <div class="panel-head">
               <div>
                 <h2>Gastos de esta tarjeta</h2>
@@ -2175,8 +2192,8 @@
                 <thead>
                   <tr>
                     <th>Fecha</th>
-                    <th>Descripcion</th>
-                    <th>Categoria</th>
+                    <th>Descripción</th>
+                    <th>Categoría</th>
                     <th>Monto</th>
                     <th></th>
                   </tr>

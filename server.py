@@ -21,14 +21,17 @@ import ssl
 import tempfile
 import threading
 import time
+import unicodedata
 import zipfile
 from email.message import EmailMessage
 from email.utils import formatdate, make_msgid
 from http import cookies
-from datetime import datetime
+from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from html import escape as xml_escape
+from html.parser import HTMLParser
 from pathlib import Path
+from xml.etree import ElementTree
 from urllib.parse import parse_qs, urlparse
 from urllib.request import urlopen
 from contextlib import contextmanager
@@ -603,6 +606,7 @@ def init_db() -> None:
         ensure_column(conn, "debt_payments_trash", "currency", "TEXT NOT NULL DEFAULT 'GTQ'")
         ensure_column(conn, "debt_payments_trash", "exchange_rate", "REAL")
         ensure_column(conn, "imports", "debt_id", "INTEGER")
+        ensure_column(conn, "imports", "usd_amount", "REAL")
         ensure_column(conn, "transactions", "debt_id", "INTEGER")
         ensure_column(conn, "debts", "balance_usd", "REAL")
         ensure_column(conn, "debts", "credit_limit_usd", "REAL")
@@ -889,6 +893,10 @@ def bank_from_source_name(source_name: str) -> str:
 
 
 def migrate_import_bank_accounts(conn: sqlite3.Connection) -> None:
+    # Una sola vez: despues la cuenta que se elige al importar no se vuelve a cambiar.
+    if get_setting(conn, "import_accounts_migrated"):
+        return
+    set_setting(conn, "import_accounts_migrated", "1")
     for row in conn.execute("SELECT id, source_name FROM imports").fetchall():
         detected_bank = bank_from_source_name(row["source_name"])
         if not detected_bank:
@@ -1211,7 +1219,7 @@ def default_category_for_type(tx_type: str, account: str = "") -> str:
 
 def parse_gyt_pdf(path: Path, source_name: str, exchange_rate: float = DEFAULT_USD_GTQ_RATE) -> list[dict]:
     if PdfReader is None:
-        raise RuntimeError("pypdf no esta disponible")
+        raise RuntimeError("pypdf no está disponible")
 
     reader = PdfReader(str(path))
     full_text = "\n".join(page.extract_text() or "" for page in reader.pages)
@@ -1323,7 +1331,7 @@ def parse_gyt_credit_card_text(
 
 def extract_pdf_text(path: Path) -> str:
     if PdfReader is None:
-        raise RuntimeError("pypdf no esta disponible")
+        raise RuntimeError("pypdf no está disponible")
     reader = PdfReader(str(path))
     return "\n".join(page.extract_text() or "" for page in reader.pages)
 
@@ -1486,45 +1494,283 @@ def parse_bi_pdf(path: Path, source_name: str, account: str) -> list[dict]:
     return rows
 
 
-def parse_generic_pdf(path: Path, source_name: str, bank: str, product: str, account: str) -> list[dict]:
-    text = extract_pdf_text(path)
-    rows = []
-    for entry in pdf_entries_by_date(text):
-        date_match = PDF_DATE_RE.search(entry)
-        amounts = list(PDF_MONEY_RE.finditer(entry))
-        if not date_match or not amounts:
-            continue
+# --- Importacion generica: PDF por columnas y tablas de Excel o CSV ---
 
-        if len(amounts) >= 4:
-            debit_match, credit_match, balance_match = amounts[-4], amounts[-3], amounts[-2]
-            debit = money_to_number(debit_match.group())
-            credit = money_to_number(credit_match.group())
-            movement_match = credit_match if credit else debit_match
-            signed_amount = credit if credit else -abs(debit)
-        else:
-            amount_candidates = amounts[:-1] if len(amounts) > 1 else amounts
-            movement_match = next((match for match in amount_candidates if money_to_number(match.group()) != 0), amount_candidates[0])
-            balance_match = amounts[-1] if len(amounts) > 1 else None
-            signed_amount = signed_amount_from_description(movement_match.group(), entry)
-        description = entry[date_match.end() : movement_match.start()].strip(" -|")
-        description = re.sub(r"\s{2,}", " ", description) or "Movimiento importado"
-        rows.append(
-            {
-                "source_name": source_name,
-                "bank": bank,
-                "product": product,
-                "account": account,
-                "document": "",
-                "date": normalize_date(date_match.group(1)),
-                "description": description[:120],
-                "suggested_type": suggest_type(description, signed_amount, product),
-                "suggested_category": suggest_category(description, signed_amount),
-                "amount": abs(signed_amount),
-                "balance": money_to_number(balance_match.group()) if balance_match else None,
-                "action": "Pendiente",
-                "notes": "Extraido de PDF",
+STATEMENT_MONTHS = {
+    "ENE": 1, "JAN": 1, "FEB": 2, "MAR": 3, "ABR": 4, "APR": 4, "MAY": 5, "JUN": 6,
+    "JUL": 7, "AGO": 8, "AUG": 8, "SEP": 9, "SET": 9, "OCT": 10, "NOV": 11, "DIC": 12, "DEC": 12,
+}
+STATEMENT_DATE = (
+    r"(?:\d{4}-\d{2}-\d{2}|\d{1,2}[/-]\d{1,2}[/-](?:\d{4}|\d{2})|"
+    r"\d{1,2}[/ -](?:ENE|JAN|FEB|MAR|ABR|APR|MAY|JUN|JUL|AGO|AUG|SEP|SET|OCT|NOV|DIC|DEC)[A-Z]*\.?[/ -](?:\d{4}|\d{2}))"
+    r"(?![\d/])"
+)
+# Una linea de movimiento empieza con la fecha; antes puede traer el numero de documento.
+STATEMENT_LINE_RE = re.compile(
+    rf"^(?:(\d{{4,}})\s+)?({STATEMENT_DATE})"
+    r"(?:\s+\d{1,2}:\d{2}(?::\d{2})?(?:\s*[ap]\.?\s?m\.?)?)?(?:\s+(.*))?$",
+    re.IGNORECASE,
+)
+STATEMENT_MONEY = r"\(?-?(?:Q|US\$|\$)?-?(?:\d{1,3}(?:,\d{3})+|\d+)\.\d{2}\)?-?(?:CR)?"
+STATEMENT_INTEGER = r"(?:\d{1,3}(?:,\d{3})+|\d+)"
+BALANCE_LINE_RE = re.compile(r"(saldo (anterior|inicial|al corte|final|del periodo)|total(es)?\b)")
+CARD_PAYMENT_RE = re.compile(r"\b(PAGO|ABONO|GRACIAS)\b")
+SALARY_RE = re.compile(r"PLANILLA|SALARIO|SUELDO")
+MAX_TABLE_ROWS = 5000
+MAX_TABLE_XML_BYTES = 20 * 1024 * 1024
+MAPPING_SETTING = "import_mappings"
+COLUMN_ALIASES = {
+    "date": ("fecha", "f. movimiento", "fecha movimiento", "fecha de movimiento", "fecha transaccion",
+             "fecha de transaccion", "fecha operacion", "fecha de operacion", "fecha consumo",
+             "fecha de consumo", "date"),
+    "description": ("descripcion", "descripcion_banco", "detalle", "concepto", "comercio", "establecimiento",
+                    "nombre del establecimiento", "transaccion", "movimiento"),
+    "debit": ("debito", "debitos", "cargo", "cargos", "retiro", "retiros", "debe"),
+    "credit": ("credito", "creditos", "abono", "abonos", "deposito", "depositos", "haber"),
+    "amount": ("monto", "amount", "importe", "valor"),
+    "balance": ("saldo", "balance"),
+    "document": ("documento", "no. documento", "no documento", "doc", "referencia", "no. referencia"),
+}
+
+
+def plain_header(name) -> str:
+    """Texto en minusculas y sin tildes: "Descripción" y "descripcion" valen igual."""
+    text = unicodedata.normalize("NFKD", str(name).strip().lower())
+    return "".join(char for char in text if not unicodedata.combining(char))
+
+
+def parse_statement_date(value) -> str:
+    """Fecha de un estado de cuenta en formato AAAA-MM-DD; "" si no es una fecha."""
+    text = str(value).strip()
+    year = month = day = 0
+    if match := re.match(r"(\d{4})-(\d{1,2})-(\d{1,2})", text):
+        year, month, day = (int(part) for part in match.groups())
+    elif match := re.match(r"(\d{1,2})[/-](\d{1,2})[/-](\d{4}|\d{2})(?!\d)", text):
+        day, month, year = (int(part) for part in match.groups())
+        if month > 12 >= day:
+            day, month = month, day
+    elif match := re.match(r"(\d{1,2})[/ -]([A-Za-z]{3,})\.?[/ -](\d{4}|\d{2})(?!\d)", text):
+        day, year = int(match.group(1)), int(match.group(3))
+        month = STATEMENT_MONTHS.get(match.group(2)[:3].upper(), 0)
+    elif re.fullmatch(r"\d{5}(\.\d+)?", text) and 30000 <= float(text) <= 80000:
+        # Excel guarda las fechas como dias desde 1899-12-30.
+        return (datetime(1899, 12, 30) + timedelta(days=int(float(text)))).strftime("%Y-%m-%d")
+    if 0 < year < 100:
+        year += 2000
+    try:
+        return datetime(year, month, day).strftime("%Y-%m-%d")
+    except ValueError:
+        return ""
+
+
+def statement_amount(text) -> float | None:
+    raw = str(text).strip()
+    negative = raw.startswith("(") or "-" in raw
+    cleaned = re.sub(r"US\$|GTQ|USD|CR|DB|[Q$\s()+\-]", "", raw, flags=re.IGNORECASE)
+    if re.fullmatch(r"(\d{1,3}(\.\d{3})+|\d+),\d{1,2}", cleaned):
+        # Coma decimal ("1.234,50"), como la escriben algunos CSV.
+        cleaned = cleaned.replace(".", "").replace(",", ".")
+    cleaned = cleaned.replace(",", "")
+    try:
+        amount = float(cleaned)
+    except ValueError:
+        return None
+    return -amount if negative else amount
+
+
+def statement_currency(text: str, account: str) -> str:
+    match = re.search(r"\bmoneda\s*:?\s*(usd|us\$|dolares|gtq|qtz|quetzales)", plain_header(text))
+    if match:
+        return "USD" if match.group(1) in ("usd", "us$", "dolares") else "GTQ"
+    return "USD" if "USD" in account.upper() else "GTQ"
+
+
+def currency_account(product: str, account: str) -> str:
+    """Al importar una tarjeta, una cuenta de ahorro en dolares no dice la moneda del estado."""
+    return "" if product == "Tarjeta de credito" and "Tarjeta" not in account else account
+
+
+def import_category(tx_type: str, description: str, signed_amount: float, account: str) -> str:
+    text = plain_header(description).upper()
+    catalog = load_catalog()
+    if tx_type == "Transferencia":
+        return "Pago tarjeta" if re.search(r"PAGO TARJETA|VISA|MASTER", text) else "Transferencia entre cuentas"
+    if tx_type == "Ingreso":
+        if not SALARY_RE.search(text):
+            return "Otros ingresos"
+        category = default_category_for_type("Ingreso", account)
+        if category == "Otros ingresos" and "Sueldo" in catalog["income"]:
+            return "Sueldo"
+        return category
+    category = suggest_category(text, signed_amount)
+    return category if category in catalog["expense"] else "Otros gastos"
+
+
+def statement_row(source_name, bank, product, account, document, date, description, signed_amount, balance, notes) -> dict:
+    text = plain_header(description).upper()
+    if product == "Tarjeta de credito" and signed_amount > 0 and CARD_PAYMENT_RE.search(text):
+        tx_type, category = "Transferencia", "Pago tarjeta"
+    else:
+        tx_type = suggest_type(text, signed_amount, product)
+        category = import_category(tx_type, description, signed_amount, account)
+    return {
+        "source_name": source_name,
+        "bank": bank,
+        "product": product,
+        "account": account,
+        "document": document,
+        "date": date,
+        "description": description[:120],
+        "suggested_type": tx_type,
+        "suggested_category": category,
+        "amount": round(abs(signed_amount), 2),
+        "balance": balance,
+        "action": "Pendiente",
+        "notes": notes,
+    }
+
+
+def convert_dollars(rows: list[dict], exchange_rate: float) -> list[dict]:
+    """Los movimientos se guardan en quetzales; el monto original queda en usd_amount."""
+    for row in rows:
+        row["usd_amount"] = row["amount"]
+        row["amount"] = round(row["amount"] * exchange_rate, 2)
+        row["balance"] = None
+        row["notes"] += f" - USD convertido con TC {exchange_rate:.4f}"
+    return rows
+
+
+def statement_columns(text: str) -> dict | None:
+    """Busca el encabezado de la tabla para saber que columna es debito, credito y saldo."""
+    for line in text.splitlines():
+        words = plain_header(line)
+        debit = re.search(r"\b(debitos?|cargos?|retiros?|debe)\b", words)
+        credit = re.search(r"\b(creditos?|abonos?|depositos?|haber)\b", words)
+        if debit and credit and re.search(r"fecha|descripcion|concepto|detalle|transaccion|saldo|balance", words):
+            return {
+                "debit_first": debit.start() < credit.start(),
+                "balance": bool(re.search(r"\b(saldo|balance)\b", words)),
             }
+    return None
+
+
+def split_amounts(text: str, integers: bool) -> tuple[str, list[str]]:
+    """Separa los montos del final de la linea de la descripcion."""
+    tokens = text.split()
+    start = len(tokens)
+    while start and re.fullmatch(STATEMENT_MONEY, tokens[start - 1], re.IGNORECASE):
+        start -= 1
+    if integers and len(tokens) - start < 2 and len(tokens) >= 2:
+        # Hay bancos sin decimales ("728 0"); solo se aceptan si una de las dos columnas va en cero.
+        last = tokens[-2:]
+        number = rf"(?:{STATEMENT_MONEY}|{STATEMENT_INTEGER})"
+        if "0" in last and all(re.fullmatch(number, token, re.IGNORECASE) for token in last):
+            start = len(tokens) - 2
+    return " ".join(tokens[:start]), tokens[start:]
+
+
+def statement_entries(text: str, integers: bool) -> list[tuple[str, str, str]]:
+    """(documento, fecha, resto) de cada movimiento, uniendo descripciones partidas en varias lineas."""
+    entries = []
+    pending = None
+    extra = 0
+    for raw_line in text.splitlines():
+        line = " ".join(raw_line.split())
+        line = re.sub(r"(?<![A-Za-z])(Q|US\$|\$)\s+(?=\d)", r"\1", line)
+        line = re.sub(r"(\.\d{2})\s+CR\b", r"\1CR", line)
+        if not line:
+            continue
+        match = STATEMENT_LINE_RE.match(line)
+        if match:
+            pending = [match.group(1) or "", match.group(2), match.group(3) or ""]
+            extra = 0
+        elif pending and extra < 3:
+            pending[2] = f"{pending[2]} {line}".strip()
+            extra += 1
+        else:
+            pending = None
+            continue
+        if split_amounts(pending[2], integers)[1]:
+            entries.append(tuple(pending))
+            pending = None
+    return entries
+
+
+def parse_generic_pdf(
+    path: Path,
+    source_name: str,
+    bank: str,
+    product: str,
+    account: str,
+    exchange_rate: float = DEFAULT_USD_GTQ_RATE,
+) -> list[dict]:
+    text = extract_pdf_text(path)
+    columns = statement_columns(text)
+    card = product == "Tarjeta de credito"
+    opening = re.search(r"saldo\s+(?:anterior|inicial)\D{0,20}?((?:\d{1,3}(?:,\d{3})+|\d+)\.\d{2})", text, re.IGNORECASE)
+    previous = statement_amount(opening.group(1)) if opening else None
+
+    movements = []
+    for document, date_text, rest in statement_entries(text, integers=columns is not None):
+        date = parse_statement_date(date_text)
+        rest = re.sub(rf"^(?:{STATEMENT_DATE})\s+", "", rest, flags=re.IGNORECASE)
+        if not document and (match := re.match(r"(\d{4,})\s+", rest)):
+            document, rest = match.group(1), rest[match.end():]
+        description, amounts = split_amounts(rest, integers=columns is not None)
+        description = description.strip(" -|")
+        if not date or not amounts:
+            continue
+        if BALANCE_LINE_RE.match(plain_header(description)):
+            previous = statement_amount(amounts[-1])
+            continue
+        if not re.search(r"[^\W\d_]", description):
+            continue
+        movements.append((document, date, description, amounts))
+
+    # Algunos bancos listan lo mas reciente primero; el saldo solo cuadra en orden cronologico.
+    if movements and movements[0][1] > movements[-1][1]:
+        movements.reverse()
+
+    rows = []
+    for document, date, description, amounts in movements:
+        values = [statement_amount(token) or 0.0 for token in amounts]
+        signed = balance = None
+        debit = credit = None
+        if columns and columns["balance"] and len(values) >= 3:
+            debit, credit, balance = values[-3:]
+        elif columns and not columns["balance"] and len(values) >= 2:
+            debit, credit = values[-2:]
+        elif len(values) >= 3 and 0 in values[-3:-1]:
+            debit, credit, balance = values[-3:]
+        if debit is not None:
+            if columns and not columns["debit_first"]:
+                debit, credit = credit, debit
+            signed = abs(credit) if credit else -abs(debit)
+        else:
+            index = -2 if len(values) >= 2 else -1
+            amount, token = values[index], amounts[index].upper()
+            balance = values[-1] if len(values) >= 2 else None
+            marked = amount < 0 or token.endswith("CR")
+            words = plain_header(description).upper()
+            if balance is not None and previous is not None and abs(abs(balance - previous) - abs(amount)) < 0.011:
+                signed = round(balance - previous, 2)
+            elif card:
+                # En una tarjeta todo es consumo, salvo los pagos y lo marcado como abono.
+                signed = abs(amount) if marked or CARD_PAYMENT_RE.search(words) else -abs(amount)
+            elif amount < 0:
+                signed = amount
+            else:
+                income = token.endswith("CR") or re.search(r"CREDITO|DEPOSITO|ABONO|PLANILLA|RECIBID", words)
+                signed = abs(amount) if income else -abs(amount)
+        if balance is not None:
+            previous = balance
+        if not signed:
+            continue
+        rows.append(
+            statement_row(source_name, bank, product, account, document, date, description, signed, balance, "Extraido de PDF")
         )
+    if statement_currency(text, currency_account(product, account)) == "USD":
+        convert_dollars(rows, exchange_rate)
     return rows
 
 
@@ -1548,132 +1794,345 @@ def parse_pdf_upload(
     product: str,
     account: str,
     exchange_rate: float = DEFAULT_USD_GTQ_RATE,
+    keep_account: bool = False,
 ) -> list[dict]:
-    detected_bank = detect_pdf_bank(path, source_name) or bank
-    if account_id() is not None and account.upper().startswith(f"{detected_bank.upper()} - "):
-        detected_account = account
+    """keep_account: la persona eligio la cuenta (no viene de una tarjeta), asi que se respeta."""
+    if keep_account:
+        known = bank_from_account(account)
+        if known in ("Otro", "Efectivo"):
+            known = account.split(" - ")[0] if " - " in account else detect_pdf_bank(path, source_name) or bank
+        detected_bank, detected_account = known, account
+        detected_product = infer_product(account)
     else:
-        detected_account = account_for_bank(detected_bank, account)
-    detected_product = infer_product(detected_account) if detected_account != account else product
+        detected_bank = detect_pdf_bank(path, source_name) or bank
+        cards = [
+            name for name in load_catalog()["accounts"]
+            if "Tarjeta cr" in name and name.upper().startswith(f"{detected_bank.upper()} - ")
+        ]
+        if product == "Tarjeta de credito" and (cards or "Tarjeta cr" in account):
+            detected_account = account if account in cards or not cards else cards[0]
+        elif account_id() is not None and account.upper().startswith(f"{detected_bank.upper()} - "):
+            detected_account = account
+        else:
+            detected_account = account_for_bank(detected_bank, account)
+        if product == "Tarjeta de credito" or detected_account == account:
+            detected_product = product
+        else:
+            detected_product = infer_product(detected_account)
 
-    if detected_bank.upper() == "BANRURAL":
-        return parse_banrural_pdf(path, source_name, detected_account)
-    if "INDUSTRIAL" in detected_bank.upper():
-        return parse_bi_pdf(path, source_name, detected_account)
-    if detected_bank.upper() == "GYT":
-        rows = parse_gyt_pdf(path, source_name, exchange_rate)
-        if rows:
-            return own_account_rows(rows, detected_account)
-    return parse_generic_pdf(path, source_name, detected_bank, detected_product, detected_account)
-
-
-def parse_csv_upload(data: bytes, source_name: str, bank: str, product: str, account: str) -> list[dict]:
-    try:
-        text = data.decode("utf-8-sig")
-    except UnicodeDecodeError:
-        # Excel en Guatemala suele exportar CSV en Windows-1252 en vez de UTF-8;
-        # cp1252 decodifica cualquier byte sin fallar, asi que es un fallback seguro.
-        text = data.decode("cp1252", errors="replace")
-    sample = text[:2048]
-    try:
-        dialect = csv.Sniffer().sniff(sample)
-    except csv.Error:
-        dialect = csv.excel
-    reader = csv.DictReader(io.StringIO(text), dialect=dialect)
     rows = []
-    for item in reader:
-        lowered = {str(k).strip().lower(): v for k, v in item.items() if k is not None}
-        fecha = first(lowered, "fecha", "date", "fecha transaccion", "fecha operacion")
-        desc = first(lowered, "descripcion", "descripciÃ³n", "descripcion_banco", "detalle", "concepto", "comercio")
-        doc = first(lowered, "documento", "doc", "referencia", "no documento")
-        saldo = money_to_number(first(lowered, "saldo", "balance"))
-        monto = money_to_number(first(lowered, "monto", "amount", "importe", "valor"))
-        if monto == 0:
-            credito = money_to_number(first(lowered, "credito", "crÃ©dito", "creditos", "crÃ©ditos", "abono"))
-            debito = money_to_number(first(lowered, "debito", "dÃ©bito", "debitos", "dÃ©bitos", "cargo"))
-            monto = credito if credito else -abs(debito)
-        if not fecha or not desc or monto == 0:
-            continue
-        tipo = suggest_type(desc, monto, product)
-        rows.append(
-            {
-                "source_name": source_name,
-                "bank": first(lowered, "banco") or bank,
-                "product": first(lowered, "producto") or product,
-                "account": first(lowered, "cuenta") or account,
-                "document": doc,
-                "date": normalize_date(fecha),
-                "description": desc,
-                "suggested_type": tipo,
-                "suggested_category": first(lowered, "categoria", "categorÃ­a") or suggest_category(desc, monto),
-                "amount": abs(monto),
-                "balance": saldo,
-                "action": "Pendiente",
-                "notes": f"Importado desde CSV: {source_name}",
-            }
+    if detected_bank.upper() == "BANRURAL":
+        rows = parse_banrural_pdf(path, source_name, detected_account)
+    elif "INDUSTRIAL" in detected_bank.upper():
+        rows = parse_bi_pdf(path, source_name, detected_account)
+    elif detected_bank.upper() == "GYT":
+        rows = own_account_rows(parse_gyt_pdf(path, source_name, exchange_rate), detected_account)
+    if rows:
+        # Los lectores de Banrural y BI no convierten; el de GYT ya lo hace.
+        if detected_bank.upper() != "GYT" and statement_currency(
+            extract_pdf_text(path), currency_account(detected_product, detected_account)
+        ) == "USD":
+            convert_dollars(rows, exchange_rate)
+        if keep_account:
+            for row in rows:
+                row["account"] = detected_account
+        return rows
+    return parse_generic_pdf(path, source_name, detected_bank, detected_product, detected_account, exchange_rate)
+
+
+class HtmlTableReader(HTMLParser):
+    """Varios bancos entregan como ".xls" una pagina HTML con la tabla."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.rows: list[list[str]] = []
+        self._row: list[str] | None = None
+        self._cell: list[str] | None = None
+
+    def handle_starttag(self, tag, attrs) -> None:
+        if tag == "tr":
+            self._row = []
+        elif tag in ("td", "th") and self._row is not None:
+            self._cell = []
+
+    def handle_endtag(self, tag) -> None:
+        if tag in ("td", "th") and self._cell is not None:
+            self._row.append(" ".join("".join(self._cell).split()))
+            self._cell = None
+        elif tag == "tr" and self._row is not None:
+            self.rows.append(self._row)
+            self._row = None
+
+    def handle_data(self, data) -> None:
+        if self._cell is not None:
+            self._cell.append(data)
+
+
+def read_xlsx_table(data: bytes) -> list[list[str]]:
+    namespace = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
+    with zipfile.ZipFile(io.BytesIO(data)) as book:
+        names = set(book.namelist())
+
+        def xml_part(name: str):
+            if book.getinfo(name).file_size > MAX_TABLE_XML_BYTES:
+                raise ValueError("El archivo de Excel es demasiado grande.")
+            return ElementTree.fromstring(book.read(name))
+
+        shared = []
+        if "xl/sharedStrings.xml" in names:
+            for item in xml_part("xl/sharedStrings.xml").iter(f"{namespace}si"):
+                shared.append("".join(node.text or "" for node in item.iter(f"{namespace}t")))
+        sheets = sorted(
+            (name for name in names if re.fullmatch(r"xl/worksheets/sheet\d+\.xml", name)),
+            key=lambda name: int(re.search(r"\d+", name.rsplit("/", 1)[-1]).group()),
         )
+        if not sheets:
+            raise ValueError("El archivo de Excel no tiene hojas.")
+        table = []
+        for row in xml_part(sheets[0]).iter(f"{namespace}row"):
+            cells: list[str] = []
+            for cell in row.iter(f"{namespace}c"):
+                letters = re.match(r"[A-Z]*", cell.get("r") or "").group()
+                column = 0
+                for letter in letters:
+                    column = column * 26 + ord(letter) - ord("A") + 1
+                column = column - 1 if column else len(cells)
+                if column > 200:
+                    continue
+                kind = cell.get("t")
+                if kind == "inlineStr":
+                    value = "".join(node.text or "" for node in cell.iter(f"{namespace}t"))
+                else:
+                    value = cell.findtext(f"{namespace}v") or ""
+                    if kind == "s" and value.isdigit() and int(value) < len(shared):
+                        value = shared[int(value)]
+                cells.extend([""] * (column - len(cells) + 1))
+                cells[column] = value.strip()
+            table.append(cells)
+            if len(table) >= MAX_TABLE_ROWS:
+                break
+    return table
+
+
+def read_statement_table(data: bytes, filename: str) -> list[list[str]]:
+    """Filas de un estado de cuenta en Excel (.xlsx), Excel en HTML (.xls) o texto separado."""
+    if data.startswith(b"\xd0\xcf\x11\xe0"):
+        raise ValueError("Este es un Excel antiguo (.xls). Ábrelo y guárdalo como .xlsx o CSV.")
+    if data.startswith(b"PK"):
+        try:
+            table = read_xlsx_table(data)
+        except (zipfile.BadZipFile, KeyError, ElementTree.ParseError) as error:
+            raise ValueError("No se pudo leer el archivo de Excel.") from error
+    else:
+        try:
+            text = data.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            # Excel en Guatemala suele exportar en Windows-1252; cp1252 es un respaldo seguro.
+            text = data.decode("cp1252", errors="replace")
+        if "<table" in text[:20000].lower():
+            reader = HtmlTableReader()
+            reader.feed(text)
+            table = reader.rows
+        else:
+            sample = text.splitlines()[:40]
+            delimiter = max((",", ";", "\t", "|"), key=lambda mark: sum(line.count(mark) for line in sample))
+            table = [[cell.strip() for cell in row] for row in csv.reader(io.StringIO(text), delimiter=delimiter)]
+    return [row for row in table[:MAX_TABLE_ROWS] if any(row)]
+
+
+def guess_columns(headers: list[str]) -> dict:
+    cleaned = [re.sub(r"\s*\([^)]*\)", "", plain_header(header)).rstrip(":").strip() for header in headers]
+    guess: dict = {}
+    used: set[int] = set()
+    for exact in (True, False):
+        for field, aliases in COLUMN_ALIASES.items():
+            if field in guess:
+                continue
+            for index, header in enumerate(cleaned):
+                if index in used or not header:
+                    continue
+                if header in aliases if exact else any(header.startswith(f"{alias} ") for alias in aliases):
+                    guess[field] = index
+                    used.add(index)
+                    break
+    return guess
+
+
+def find_header_row(table: list[list[str]]) -> int:
+    """Los bancos ponen datos de la cuenta antes de la tabla: se busca la fila de titulos."""
+    for index, row in enumerate(table[:40]):
+        guess = guess_columns(row)
+        if "date" in guess and {"description", "debit", "amount"} & set(guess):
+            return index
+    candidates = table[:40]
+    return max(range(len(candidates)), key=lambda index: sum(1 for cell in candidates[index] if cell))
+
+
+def table_signature(headers: list[str]) -> str:
+    return "|".join(plain_header(header) for header in headers)
+
+
+def clean_mapping(raw, columns: int) -> dict | None:
+    """Valida las columnas elegidas; None si faltan fecha, descripcion o algun monto."""
+    if not isinstance(raw, dict):
+        return None
+    mapping: dict = {}
+    for field in COLUMN_ALIASES:
+        value = raw.get(field)
+        if isinstance(value, int) and not isinstance(value, bool) and 0 <= value < columns:
+            mapping[field] = value
+    if "date" not in mapping or "description" not in mapping:
+        return None
+    if not {"debit", "credit", "amount"} & set(mapping):
+        return None
+    mapping["positive"] = "expense" if raw.get("positive") == "expense" else "income"
+    return mapping
+
+
+def saved_mappings(conn: sqlite3.Connection) -> dict:
+    try:
+        saved = json.loads(get_setting(conn, MAPPING_SETTING) or "{}")
+    except ValueError:
+        return {}
+    return saved if isinstance(saved, dict) else {}
+
+
+def remember_mapping(signature: str, mapping: dict) -> None:
+    with db_connection() as conn:
+        saved = saved_mappings(conn)
+        saved.pop(signature, None)
+        saved[signature] = mapping
+        set_setting(conn, MAPPING_SETTING, json.dumps(dict(list(saved.items())[-50:])))
+
+
+def table_rows(
+    table: list[list[str]],
+    header_index: int,
+    mapping: dict,
+    source_name: str,
+    bank: str,
+    product: str,
+    account: str,
+    exchange_rate: float = DEFAULT_USD_GTQ_RATE,
+) -> list[dict]:
+    headers = [plain_header(header) for header in table[header_index]]
+    card = product == "Tarjeta de credito"
+    # El formato de CSV de este sistema puede traer estas columnas ademas de las del banco.
+    extra = {name: headers.index(name) for name in ("cuenta", "banco", "producto", "categoria") if name in headers}
+    rows = []
+    for cells in table[header_index + 1:]:
+        def cell(index):
+            return cells[index].strip() if index is not None and index < len(cells) else ""
+
+        date = parse_statement_date(cell(mapping.get("date")))
+        description = " ".join(cell(mapping.get("description")).split())
+        if not date or not description or BALANCE_LINE_RE.match(plain_header(description)):
+            continue
+        if "debit" in mapping or "credit" in mapping:
+            debit = statement_amount(cell(mapping.get("debit"))) or 0.0
+            credit = statement_amount(cell(mapping.get("credit"))) or 0.0
+            signed = abs(credit) if credit else -abs(debit)
+            if not signed and "amount" in mapping:
+                signed = statement_amount(cell(mapping["amount"])) or 0.0
+        else:
+            signed = statement_amount(cell(mapping.get("amount"))) or 0.0
+            if mapping.get("positive") == "expense":
+                signed = -signed
+            elif cell(mapping.get("amount")).upper().endswith("CR"):
+                signed = abs(signed)
+        if not signed:
+            continue
+        row = statement_row(
+            source_name,
+            cell(extra.get("banco")) or bank,
+            cell(extra.get("producto")) or product,
+            cell(extra.get("cuenta")) or account,
+            cell(mapping.get("document")),
+            date,
+            description,
+            signed,
+            statement_amount(cell(mapping.get("balance"))),
+            f"Importado desde archivo: {source_name}",
+        )
+        if cell(extra.get("categoria")):
+            row["suggested_category"] = cell(extra["categoria"])
+        rows.append(row)
+    preamble = "\n".join(" ".join(row) for row in table[: header_index + 1])
+    if statement_currency(preamble, currency_account(product, account)) == "USD":
+        convert_dollars(rows, exchange_rate)
     return rows
-
-
-def first(data: dict, *keys: str) -> str:
-    for key in keys:
-        value = data.get(key)
-        if value not in (None, ""):
-            return str(value).strip()
-    return ""
 
 
 def save_imports(rows: list[dict]) -> int:
     now = datetime.now().isoformat(timespec="seconds")
     inserted = 0
+    existing: dict[tuple, int] = {}
+    seen: dict[tuple, int] = {}
     with db_connection() as conn:
         for row in rows:
-            if row.get("document"):
-                # Con numero de documento disponible, dos filas del mismo dia/monto/descripcion
-                # solo son duplicado si ademas comparten el mismo documento (ej. dos "DEBITO ACH"
-                # identicos el mismo dia son movimientos distintos si su documento difiere).
-                existing = conn.execute(
+            # Con dolares se compara el monto original: el tipo de cambio puede variar entre cargas.
+            amount = row.get("usd_amount") or row["amount"]
+            key = (row["source_name"], row["date"], row["account"], row["description"], amount, row.get("document") or "")
+            if key not in existing:
+                # "Registrado" sin transaccion viva (se borro despues) se puede volver a importar.
+                existing[key] = conn.execute(
                     """
-                    SELECT id, action FROM imports
-                    WHERE source_name=? AND date=? AND account=? AND description=? AND amount=? AND document=?
-                    LIMIT 1
+                    SELECT COUNT(*) FROM imports
+                    WHERE source_name=? AND date=? AND account=? AND description=?
+                      AND COALESCE(usd_amount, amount)=? AND COALESCE(document, '')=?
+                      AND (action != 'Registrado'
+                           OR EXISTS (SELECT 1 FROM transactions WHERE source_import_id=imports.id))
                     """,
-                    (row["source_name"], row["date"], row["account"], row["description"], row["amount"], row["document"]),
-                ).fetchone()
-            else:
-                existing = conn.execute(
-                    """
-                    SELECT id, action FROM imports
-                    WHERE source_name=? AND date=? AND account=? AND description=? AND amount=?
-                    LIMIT 1
-                    """,
-                    (row["source_name"], row["date"], row["account"], row["description"], row["amount"]),
-                ).fetchone()
-            if existing:
-                if existing["action"] == "Registrado":
-                    # "Registrado" en la bandeja no se revierte solo aunque la transaccion que
-                    # genero se borre despues; si ya no queda ninguna transaccion viva ligada a
-                    # este registro, ya no cuenta como duplicado y se debe poder volver a importar.
-                    still_live = conn.execute(
-                        "SELECT 1 FROM transactions WHERE source_import_id=? LIMIT 1", (existing["id"],)
-                    ).fetchone()
-                    if still_live:
-                        continue
-                else:
-                    continue
+                    key,
+                ).fetchone()[0]
+            seen[key] = seen.get(key, 0) + 1
+            if seen[key] <= existing[key]:
+                continue
             conn.execute(
                 """
                 INSERT INTO imports
                 (source_name, bank, product, account, document, date, description, suggested_type,
-                 suggested_category, amount, balance, action, notes, debt_id, created_at)
+                 suggested_category, amount, usd_amount, balance, action, notes, debt_id, created_at)
                 VALUES
-                (:source_name, :bank, :product, :account, :document, :date, :description,
-                 :suggested_type, :suggested_category, :amount, :balance, :action, :notes, :debt_id, :created_at)
+                (:source_name, :bank, :product, :account, :document, :date, :description, :suggested_type,
+                 :suggested_category, :amount, :usd_amount, :balance, :action, :notes, :debt_id, :created_at)
                 """,
-                {**row, "created_at": now, "debt_id": row.get("debt_id")},
+                {**row, "usd_amount": row.get("usd_amount"), "created_at": now, "debt_id": row.get("debt_id")},
             )
             inserted += 1
     return inserted
+
+
+def mark_duplicates(conn: sqlite3.Connection, rows: list[dict]) -> list[dict]:
+    """Marca lo que ya esta registrado con la misma cuenta, fecha y monto (en dolares si aplica).
+
+    Sirve para lo anotado a mano, que tiene otra descripcion; cada registro marca una sola fila."""
+    used: set[int] = set()
+    for row in rows:
+        if row.get("usd_amount"):
+            # Si lo anotado no tiene dolares, se comparan quetzales con margen por el tipo de cambio.
+            condition = "(ABS(usd_amount - ?) < 0.005 OR (usd_amount IS NULL AND ABS(amount - ?) <= ?))"
+            values = (row["usd_amount"], row["amount"], row["amount"] * 0.02)
+        else:
+            condition, values = "ABS(amount - ?) < 0.005", (row["amount"],)
+        matches = conn.execute(
+            f"SELECT id, type, category, description FROM transactions WHERE account=? AND date=? AND {condition} ORDER BY id",
+            (row["account"], row["date"], *values),
+        ).fetchall()
+        match = next((item for item in matches if item["id"] not in used), None)
+        if match:
+            used.add(match["id"])
+            row["duplicate"] = {key: match[key] for key in ("type", "category", "description")}
+    return rows
+
+
+def import_scope(debt_id) -> tuple[str, tuple]:
+    """"none" = solo lo importado desde una cuenta; un numero = solo lo de esa tarjeta."""
+    if debt_id == "none":
+        return " AND debt_id IS NULL", ()
+    if debt_id not in (None, ""):
+        return " AND debt_id = ?", (int(debt_id),)
+    return "", ()
 
 
 def rowdict(row: sqlite3.Row) -> dict:
@@ -2465,10 +2924,10 @@ def save_attachment(base_dir: Path, prefix: str, file: dict) -> tuple[str, Path,
     original_name = safe_filename(file.get("filename", "archivo"))
     suffix = Path(original_name).suffix.lower()
     if suffix not in ATTACHMENT_EXTENSIONS:
-        raise ValueError("Solo se permiten archivos PDF o imagenes.")
+        raise ValueError("Solo se permiten archivos PDF o imágenes.")
     data = file.get("data", b"")
     if len(data) > MAX_ATTACHMENT_BYTES:
-        raise ValueError("El archivo supera el limite de 15 MB.")
+        raise ValueError("El archivo supera el límite de 15 MB.")
     mime = mimetypes.guess_type(original_name)[0] or "application/octet-stream"
     if suffix == ".pdf":
         mime = "application/pdf"
@@ -3074,7 +3533,7 @@ def smtp_configured() -> bool:
 
 def send_email(to: str, subject: str, body: str) -> None:
     if not smtp_configured():
-        raise RuntimeError("El envio de correos no esta configurado en el servidor (faltan FINANZAS_SMTP_HOST y FINANZAS_SMTP_FROM).")
+        raise RuntimeError("El envío de correos no está configurado en el servidor (faltan FINANZAS_SMTP_HOST y FINANZAS_SMTP_FROM).")
     message = EmailMessage()
     message["Subject"] = subject
     message["From"] = SMTP_FROM
@@ -3425,7 +3884,7 @@ def check_restorable_db(db_path: Path) -> None:
         finally:
             con.close()
     except sqlite3.DatabaseError:
-        raise RestoreError("La base de datos del respaldo esta danada o no es valida.") from None
+        raise RestoreError("La base de datos del respaldo está dañada o no es válida.") from None
     if integrity != "ok":
         raise RestoreError("La base de datos del respaldo no paso la verificacion de integridad.")
     if "transactions" not in tables:
@@ -3440,14 +3899,14 @@ def restore_from_zip(zip_path: Path, keep_profile: bool = True) -> dict:
     la foto, el logo/color y el acceso del equipo donde se restaura.
     """
     if not _restore_lock.acquire(blocking=False):
-        raise RestoreError("Ya hay una restauracion en curso.")
+        raise RestoreError("Ya hay una restauración en curso.")
     stamp = datetime.now().strftime("%Y%m%d%H%M%S%f")
     staging = data_dir() / f"_restore_staging_{stamp}"
     old_dir = data_dir() / f"_restore_old_{stamp}"
     swapped: list[tuple[Path, Path | None]] = []  # (ruta nueva en su lugar, donde quedo lo anterior)
     try:
         if not zipfile.is_zipfile(zip_path):
-            raise RestoreError("El archivo no es un respaldo .zip valido.")
+            raise RestoreError("El archivo no es un respaldo .zip válido.")
         staging.mkdir(parents=True)
         attachments = extract_backup(zip_path, staging)
         staged_db = staging / "finanzas.db"
@@ -3512,7 +3971,7 @@ def restore_from_zip(zip_path: Path, keep_profile: bool = True) -> dict:
                         os.replace(previous, placed)
             except Exception:
                 raise RestoreError(
-                    f"La restauracion fallo y no se pudo volver atras sola. Tus datos anteriores estan en la carpeta "
+                    f"La restauración falló y no se pudo volver atrás sola. Tus datos anteriores están en la carpeta "
                     f"{old_dir.name} y en el respaldo {safety['name']}."
                 ) from None
             shutil.rmtree(old_dir, ignore_errors=True)
@@ -4236,6 +4695,8 @@ class App(BaseHTTPRequestHandler):
         elif parsed.path == "/api/imports/update":
             body = self.read_json()
             self.update_import(body)
+        elif parsed.path == "/api/imports/account":
+            self.move_imports(self.read_json())
         elif parsed.path == "/api/imports/commit":
             self.commit_imports(self.read_json())
         elif parsed.path == "/api/transactions":
@@ -4458,20 +4919,12 @@ class App(BaseHTTPRequestHandler):
                 return
             self.delete_import(import_id)
         elif parsed.path == "/api/imports":
-            debt_id = parse_qs(parsed.query).get("debtId", [None])[0]
+            scope, params = import_scope(parse_qs(parsed.query).get("debtId", [None])[0])
             with db_connection() as conn:
-                if debt_id not in (None, ""):
-                    conn.execute(
-                        """
-                        DELETE FROM imports
-                        WHERE debt_id = ? AND action NOT IN ('Registrado', 'Ignorar / transferencia')
-                        """,
-                        (int(debt_id),),
-                    )
-                else:
-                    conn.execute(
-                        "DELETE FROM imports WHERE action NOT IN ('Registrado', 'Ignorar / transferencia')"
-                    )
+                conn.execute(
+                    f"DELETE FROM imports WHERE action NOT IN ('Registrado', 'Ignorar / transferencia'){scope}",
+                    params,
+                )
             self.send_json({"ok": True})
         elif parsed.path.startswith("/api/transactions/"):
             transaction_id = parse_id_segment(parsed.path.rsplit("/", 1)[-1])
@@ -4600,27 +5053,14 @@ class App(BaseHTTPRequestHandler):
                 }
             )
         elif path == "/api/imports":
-            debt_id = query.get("debtId", [None])[0]
+            scope, params = import_scope(query.get("debtId", [None])[0])
             with db_connection() as conn:
-                if debt_id not in (None, ""):
-                    rows = conn.execute(
-                        """
-                        SELECT * FROM imports
-                        WHERE action NOT IN ('Registrado', 'Ignorar / transferencia')
-                          AND debt_id = ?
-                        ORDER BY date, id
-                        """,
-                        (int(debt_id),),
-                    ).fetchall()
-                else:
-                    rows = conn.execute(
-                        """
-                        SELECT * FROM imports
-                        WHERE action NOT IN ('Registrado', 'Ignorar / transferencia')
-                        ORDER BY date, id
-                        """
-                    ).fetchall()
-            self.send_json([rowdict(row) for row in rows])
+                rows = conn.execute(
+                    f"SELECT * FROM imports WHERE action NOT IN ('Registrado', 'Ignorar / transferencia'){scope} ORDER BY date, id",
+                    params,
+                ).fetchall()
+                pending = mark_duplicates(conn, [rowdict(row) for row in rows])
+            self.send_json(pending)
         elif path == "/api/transactions":
             with db_connection() as conn:
                 rows = conn.execute("SELECT * FROM transactions ORDER BY date DESC, id DESC").fetchall()
@@ -4723,6 +5163,37 @@ class App(BaseHTTPRequestHandler):
         else:
             self.send_error(404)
 
+    def move_imports(self, body: dict) -> None:
+        """Pasa lo pendiente de la bandeja de cuentas a otra cuenta, sin volver a subir el archivo."""
+        account = str((body or {}).get("account") or "")
+        if account not in load_catalog()["accounts"]:
+            self.send_json({"ok": False, "message": "Elige una de tus cuentas."}, status=400)
+            return
+        scope, params = import_scope("none")
+        with db_connection() as conn:
+            rows = conn.execute(
+                f"SELECT * FROM imports WHERE action NOT IN ('Registrado', 'Ignorar / transferencia'){scope}",
+                params,
+            ).fetchall()
+        if "USD" in account.upper() and any(row["usd_amount"] is None for row in rows):
+            message = "Para una cuenta en dólares, limpia la bandeja y vuelve a subir el archivo."
+            self.send_json({"ok": False, "message": message}, status=400)
+            return
+        bank = account.split(" - ")[0] if " - " in account else bank_from_account(account)
+        product = infer_product(account)
+        changes = []
+        for row in rows:
+            category = row["suggested_category"]
+            # La categoria del sueldo depende de la cuenta; lo demas se deja como esta.
+            if row["suggested_type"] == "Ingreso" and SALARY_RE.search(plain_header(row["description"]).upper()):
+                category = import_category("Ingreso", row["description"], row["amount"], account)
+            changes.append((account, bank, product, category, row["id"]))
+        with db_connection() as conn:
+            conn.executemany(
+                "UPDATE imports SET account=?, bank=?, product=?, suggested_category=? WHERE id=?", changes
+            )
+        self.send_json({"ok": True, "count": len(changes)})
+
     def handle_import(self) -> None:
         fields, files = parse_multipart(self)
         bank = fields.get("bank", "GYT")
@@ -4733,6 +5204,8 @@ class App(BaseHTTPRequestHandler):
             debt_id = int(debt_id_raw) if debt_id_raw not in (None, "") else None
         except (TypeError, ValueError):
             debt_id = None
+        if debt_id is not None:
+            product = "Tarjeta de credito"
         try:
             exchange_rate = float(fields.get("exchangeRate") or DEFAULT_USD_GTQ_RATE)
         except (TypeError, ValueError):
@@ -4745,27 +5218,75 @@ class App(BaseHTTPRequestHandler):
         file = files["file"]
         name = file["filename"]
         data = file["data"]
-        suffix = Path(name).suffix.lower()
-        if suffix == ".pdf":
+
+        def refuse(message: str, status: int = 422) -> None:
+            self.send_json({"ok": False, "message": message}, status=status)
+
+        is_table = Path(name).suffix.lower() != ".pdf"
+        if not is_table:
             with tempfile.NamedTemporaryFile(delete=False, suffix=".pdf") as tmp:
                 tmp.write(data)
                 tmp_path = Path(tmp.name)
             try:
-                rows = parse_pdf_upload(tmp_path, name, bank, product, account, exchange_rate)
+                rows = parse_pdf_upload(
+                    tmp_path, name, bank, product, account, exchange_rate, keep_account=debt_id is None
+                )
             finally:
                 tmp_path.unlink(missing_ok=True)
         else:
-            rows = parse_csv_upload(data, name, bank, product, account)
+            try:
+                table = read_statement_table(data, name)
+            except ValueError as error:
+                refuse(str(error))
+                return
+            if not table:
+                refuse("El archivo está vacío.")
+                return
+            header_index = find_header_row(table)
+            headers = table[header_index]
+            signature = table_signature(headers)
+            chosen = fields.get("mapping")
+            mapping = None
+            if chosen:
+                try:
+                    mapping = clean_mapping(json.loads(chosen), len(headers))
+                except ValueError:
+                    mapping = None
+                if not mapping:
+                    refuse("Marca al menos la fecha, la descripción y el monto.", 400)
+                    return
+            elif not fields.get("remap"):
+                with db_connection() as conn:
+                    mapping = clean_mapping(saved_mappings(conn).get(signature), len(headers))
+            rows = []
+            if mapping:
+                bank_name = account.split(" - ")[0] if " - " in account else bank_from_account(account)
+                rows = table_rows(table, header_index, mapping, name, bank_name, product, account, exchange_rate)
+            if not rows and not chosen:
+                guess = guess_columns(headers)
+                guess["positive"] = "expense" if product == "Tarjeta de credito" else "income"
+                self.send_json(
+                    {
+                        "ok": True,
+                        "needsMapping": True,
+                        "columns": headers,
+                        "sample": table[header_index + 1 : header_index + 6],
+                        "guess": mapping or guess,
+                    }
+                )
+                return
+            if not rows:
+                refuse("Con esas columnas no se encontró ningún movimiento. Revisa cuál es la fecha y cuál el monto.")
+                return
+            if chosen:
+                remember_mapping(signature, mapping)
         if not rows:
-            self.send_error(
-                422,
-                "No se detectaron movimientos en el archivo. Proba exportarlo como CSV o compartime el formato del PDF para ajustar el lector.",
-            )
+            refuse("No se detectaron movimientos en el PDF. Si tu banco permite descargar Excel o CSV, prueba con ese archivo.")
             return
         for row in rows:
             row["debt_id"] = debt_id
         count = save_imports(rows)
-        self.send_json({"ok": True, "count": count})
+        self.send_json({"ok": True, "count": count, "table": is_table})
 
     def read_wedding_expense_payload(self) -> tuple[dict, dict | None]:
         content_type = self.headers.get("Content-Type", "")
@@ -4829,11 +5350,22 @@ class App(BaseHTTPRequestHandler):
         allowed = {"suggested_type", "suggested_category", "account", "action", "notes"}
         updates = {k: v for k, v in body.items() if k in allowed}
         import_id = int(body["id"])
-        if updates:
-            assignments = ", ".join(f"{key}=?" for key in updates)
-            with db_connection() as conn:
+        rate = optional_float(body.get("exchange_rate"))
+        with db_connection() as conn:
+            row = conn.execute("SELECT usd_amount FROM imports WHERE id=?", (import_id,)).fetchone()
+            usd_amount = row["usd_amount"] if row else None
+            if updates.get("suggested_type") == "Venta USD" and not (usd_amount and rate and rate > 0):
+                self.send_json(
+                    {"ok": False, "message": "Una venta necesita el monto en dólares y el tipo de cambio."}, status=400
+                )
+                return
+            # En movimientos en dolares, el tipo de cambio decide los quetzales.
+            if usd_amount and rate and rate > 0:
+                updates["amount"] = round(usd_amount * rate, 2)
+            if updates:
+                assignments = ", ".join(f"{key}=?" for key in updates)
                 conn.execute(f"UPDATE imports SET {assignments} WHERE id=?", [*updates.values(), import_id])
-        self.send_json({"ok": True})
+        self.send_json({"ok": True, "amount": updates.get("amount")})
 
     def delete_import(self, import_id: int) -> None:
         with db_connection() as conn:
@@ -5578,30 +6110,13 @@ class App(BaseHTTPRequestHandler):
 
     def commit_imports(self, body: dict | None = None) -> None:
         now = datetime.now().isoformat(timespec="seconds")
-        debt_id_raw = (body or {}).get("debtId")
-        try:
-            debt_id = int(debt_id_raw) if debt_id_raw not in (None, "") else None
-        except (TypeError, ValueError):
-            debt_id = None
+        scope, params = import_scope((body or {}).get("debtId"))
+        savings_account = role_account("savings")
         with db_connection() as conn:
-            if debt_id is not None:
-                rows = conn.execute(
-                    """
-                    SELECT * FROM imports
-                    WHERE action NOT IN ('Registrado', 'Ignorar / transferencia')
-                      AND debt_id = ?
-                    ORDER BY date, id
-                    """,
-                    (debt_id,),
-                ).fetchall()
-            else:
-                rows = conn.execute(
-                    """
-                    SELECT * FROM imports
-                    WHERE action NOT IN ('Registrado', 'Ignorar / transferencia')
-                    ORDER BY date, id
-                    """
-                ).fetchall()
+            rows = conn.execute(
+                f"SELECT * FROM imports WHERE action NOT IN ('Registrado', 'Ignorar / transferencia'){scope} ORDER BY date, id",
+                params,
+            ).fetchall()
             debt_balance_deltas: dict[int, float] = {}
             existing_counts: dict[tuple, int] = {}
             seen_counts: dict[tuple, int] = {}
@@ -5611,7 +6126,19 @@ class App(BaseHTTPRequestHandler):
                     # Los movimientos importados nunca quedan vinculados a un ahorro_id;
                     # reclasificar para no dejar un "Ahorro" fantasma fuera del modulo de Ahorros.
                     tx_type = "Transferencia"
-                key = (row["date"], tx_type, row["suggested_category"], row["account"], row["description"], row["amount"])
+                amount_key = row["usd_amount"] or row["amount"]
+                description = row["description"]
+                ahorro_id = None
+                if tx_type == "Venta USD":
+                    rate = round(row["amount"] / row["usd_amount"], 4)
+                    detail = f" (USD {row['usd_amount']:g}, TC {rate:g})"
+                    description = description[: 75 - len(detail)] + detail
+                    # Los quetzales de la venta caen al ahorro, como en el registro manual.
+                    ahorro = conn.execute(
+                        "SELECT id FROM ahorros WHERE type='Ahorro' AND account=?", (savings_account,)
+                    ).fetchone()
+                    ahorro_id = ahorro["id"] if ahorro else None
+                key = (row["date"], tx_type, row["suggested_category"], row["account"], description, amount_key)
                 if key not in existing_counts:
                     # Cuantas transacciones con esta misma forma ya existian ANTES de este commit.
                     # Solo esas cuentan como duplicado real; dos filas nuevas identicas en el mismo
@@ -5619,7 +6146,8 @@ class App(BaseHTTPRequestHandler):
                     count_row = conn.execute(
                         """
                         SELECT COUNT(*) FROM transactions
-                        WHERE date=? AND type=? AND category=? AND account=? AND description=? AND amount=?
+                        WHERE date=? AND type=? AND category=? AND account=? AND description=?
+                          AND COALESCE(usd_amount, amount)=?
                         """,
                         key,
                     ).fetchone()
@@ -5631,18 +6159,21 @@ class App(BaseHTTPRequestHandler):
                 conn.execute(
                     """
                     INSERT INTO transactions
-                    (date, type, category, description, account, amount, source_import_id, debt_id, created_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    (date, type, category, description, account, amount, usd_amount, source_import_id, debt_id,
+                     ahorro_id, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         row["date"],
                         tx_type,
                         row["suggested_category"],
-                        row["description"],
+                        description,
                         row["account"],
                         row["amount"],
+                        row["usd_amount"],
                         row["id"],
                         row["debt_id"],
+                        ahorro_id,
                         now,
                     ),
                 )
@@ -5825,7 +6356,7 @@ class App(BaseHTTPRequestHandler):
         if raw is None or str(raw).strip() in ("", "0"):
             return None
         if not str(raw).strip().isdigit():
-            raise ValueError("El ahorro elegido no es valido")
+            raise ValueError("El ahorro elegido no es válido")
         row = conn.execute("SELECT id, name, type, account FROM ahorros WHERE id=?", (int(raw),)).fetchone()
         if not row:
             raise ValueError("El ahorro elegido ya no existe")
@@ -5934,7 +6465,7 @@ class App(BaseHTTPRequestHandler):
                     if not rate_info.get("ok") or not rate_info.get("rate"):
                         self.send_error(
                             400,
-                            "No se pudo obtener el tipo de cambio del dia. Escribelo manualmente e intenta de nuevo.",
+                            "No se pudo obtener el tipo de cambio del día. Escríbelo manualmente e intenta de nuevo.",
                         )
                         return
                     exchange_rate = float(rate_info["rate"])
@@ -6020,7 +6551,7 @@ class App(BaseHTTPRequestHandler):
                     if not rate_info.get("ok") or not rate_info.get("rate"):
                         self.send_error(
                             400,
-                            "No se pudo obtener el tipo de cambio del dia. Escribelo manualmente e intenta de nuevo.",
+                            "No se pudo obtener el tipo de cambio del día. Escríbelo manualmente e intenta de nuevo.",
                         )
                         return
                     exchange_rate = float(rate_info["rate"])
@@ -6878,7 +7409,7 @@ class App(BaseHTTPRequestHandler):
                 elif origin_account:
                     self.send_error(
                         400,
-                        "No se pudo obtener el tipo de cambio del dia para registrar el movimiento "
+                        "No se pudo obtener el tipo de cambio del día para registrar el movimiento "
                         "vinculado. Intenta de nuevo.",
                     )
                     return
@@ -7396,14 +7927,14 @@ class App(BaseHTTPRequestHandler):
     def restore_backup(self, query: dict) -> None:
         # Reemplaza todos los datos: exige una cabecera explicita (protege de envios cruzados desde otras paginas).
         if self.headers.get("X-Restore-Confirm") != "RESTAURAR":
-            self.send_json({"ok": False, "message": "Falta la confirmacion de la restauracion."}, status=400)
+            self.send_json({"ok": False, "message": "Falta la confirmación de la restauración."}, status=400)
             return
         try:
             length = int(self.headers.get("Content-Length", "0") or 0)
         except ValueError:
             length = 0
         if length <= 0:
-            self.send_json({"ok": False, "message": "No se recibio ningun archivo."}, status=400)
+            self.send_json({"ok": False, "message": "No se recibió ningún archivo."}, status=400)
             return
         # Solo el dueño puede traer el acceso de otro equipo; las demas cuentas conservan siempre el suyo.
         keep_profile = account_id() is not None or (query.get("keepProfile") or ["1"])[0] != "0"
@@ -7463,7 +7994,7 @@ class App(BaseHTTPRequestHandler):
                     metric["current"],
                     metric["previous"],
                     metric["delta"],
-                    round(metric["percent"] * 100, 2),
+                    "" if metric["percent"] is None else round(metric["percent"] * 100, 2),
                 ]
             )
         writer.writerow([])
@@ -7491,19 +8022,19 @@ class App(BaseHTTPRequestHandler):
                 ]
             )
         writer.writerow([])
-        writer.writerow(["Comparacion mensual", "Ingresos", "Gastos", "Ahorro", "Resultado"])
+        writer.writerow(["Comparación mensual", "Ingresos", "Gastos", "Ahorro", "Resultado"])
         for row in report["trend"]:
             writer.writerow(
                 [row["month"], row["income"], row["expenses"], row["savings"], row["balance"]]
             )
         writer.writerow([])
-        writer.writerow(["Gastos por categoria", "Monto Q"])
+        writer.writerow(["Gastos por categoría", "Monto Q"])
         writer.writerows(report["byCategory"])
         writer.writerow([])
-        writer.writerow(["Metodos de pago recurrentes", "Mensual equivalente Q"])
+        writer.writerow(["Métodos de pago recurrentes", "Mensual equivalente Q"])
         writer.writerows(report["byPaymentMethod"])
         writer.writerow([])
-        writer.writerow(["Gastos principales", "Fecha", "Categoria", "Cuenta", "Monto Q"])
+        writer.writerow(["Gastos principales", "Fecha", "Categoría", "Cuenta", "Monto Q"])
         for row in report["topExpenses"]:
             writer.writerow(
                 [row["description"], row["date"], row["category"], row["account"], row["amount"]]
@@ -8025,15 +8556,15 @@ def report_rows(report: dict) -> dict[str, list[dict]]:
             {"values": []},
             {"values": ["Mes", "Ingresos", "Gastos", "Ahorro", "Resultado"], "style": 2},
         ],
-        "Categorias": [
-            {"values": ["Gastos por categoria", report_month_name(report["month"])], "style": 1, "height": 24},
+        "Categorías": [
+            {"values": ["Gastos por categoría", report_month_name(report["month"])], "style": 1, "height": 24},
             {"values": []},
-            {"values": ["Categoria", "Monto"], "style": 2},
+            {"values": ["Categoría", "Monto"], "style": 2},
         ],
         "Gastos principales": [
             {"values": ["Gastos principales", report_month_name(report["month"])], "style": 1, "height": 24},
             {"values": []},
-            {"values": ["Fecha", "Descripcion", "Categoria", "Cuenta", "Monto"], "style": 2},
+            {"values": ["Fecha", "Descripción", "Categoría", "Cuenta", "Monto"], "style": 2},
         ],
         "Compromisos": [
             {"values": ["Compromisos fijos del mes", report_month_name(report["month"])], "style": 1, "height": 24},
@@ -8120,7 +8651,7 @@ def report_rows(report: dict) -> dict[str, list[dict]]:
             }
         )
     for category, amount in report["byCategory"]:
-        rows["Categorias"].append({"values": [category, amount], "styles": [0, 5]})
+        rows["Categorías"].append({"values": [category, amount], "styles": [0, 5]})
     for expense in report["topExpenses"]:
         rows["Gastos principales"].append(
             {
@@ -8230,7 +8761,7 @@ def build_report_xlsx(report: dict) -> bytes:
         "Resumen": [28, 18, 18, 18, 14],
         "Bancos": [28, 16, 16, 16, 18, 16, 14],
         "Tendencia": [22, 16, 16, 16, 16],
-        "Categorias": [34, 18],
+        "Categorías": [34, 18],
         "Gastos principales": [14, 45, 22, 30, 16],
         "Compromisos": [28, 18],
         "Boda": [28, 18],
@@ -8260,7 +8791,7 @@ def build_wedding_xlsx(wedding: dict) -> bytes:
             "values": [
                 "Vencimiento",
                 "Concepto",
-                "Categoria",
+                "Categoría",
                 "Proveedor",
                 "Total",
                 "Abonado",
@@ -8363,7 +8894,7 @@ def build_jobs_xlsx(state: dict) -> bytes:
 
     def matrix(title: str, headers: list[str], key: str, columns: list[str]) -> list[dict]:
         rows = [
-            {"values": [title, f"Ano {year}"], "style": 1, "height": 24},
+            {"values": [title, f"Año {year}"], "style": 1, "height": 24},
             {"values": []},
             {"values": ["Empresa", *headers, "Total"], "style": 2},
         ]
@@ -8425,7 +8956,7 @@ def build_transactions_xlsx(dashboard: dict, month: str) -> bytes:
             "styles": [4, 5, 3, 3],
         },
         {"values": []},
-        {"values": ["Fecha", "Tipo", "Categoria", "Cuenta", "Descripcion", "Monto", "Origen"], "style": 2},
+        {"values": ["Fecha", "Tipo", "Categoría", "Cuenta", "Descripción", "Monto", "Origen"], "style": 2},
     ]
     for tx in dashboard["transactions"]:
         rows.append(
@@ -8450,17 +8981,17 @@ def build_transactions_xlsx(dashboard: dict, month: str) -> bytes:
 
 def build_sales_xlsx(dashboard: dict, month: str) -> bytes:
     sale_txs = [
-        tx for tx in dashboard.get("transactions", []) if tx["type"] == "Venta USD" and not tx.get("source_import_id")
+        tx for tx in dashboard.get("transactions", []) if tx["type"] == "Venta USD"
     ]
     gtq_total = sum(tx["amount"] for tx in sale_txs)
     usd_total = sum(tx.get("usd_amount") or 0 for tx in sale_txs)
     rows = [
-        {"values": ["Ventas de dolares", report_month_name(month)], "style": 1, "height": 24},
+        {"values": ["Ventas de dólares", report_month_name(month)], "style": 1, "height": 24},
         {"values": []},
         {"values": ["Ventas Quetzales", "Ventas USD", "Registros"], "style": 2},
         {"values": [gtq_total, usd_total, len(sale_txs)], "styles": [4, 4, 0]},
         {"values": []},
-        {"values": ["Fecha", "Tipo", "Categoria", "Cuenta", "Descripcion", "Monto Q", "Monto USD"], "style": 2},
+        {"values": ["Fecha", "Tipo", "Categoría", "Cuenta", "Descripción", "Monto Q", "Monto USD"], "style": 2},
     ]
     for tx in sale_txs:
         rows.append(
@@ -8512,14 +9043,14 @@ def build_debts_xlsx(debts_state: dict) -> bytes:
     rows = [
         {"values": ["Deudas y tarjetas", today], "style": 1, "height": 24},
         {"values": []},
-        {"values": ["Deuda total", "Credito disponible", "Pago minimo"], "style": 2},
+        {"values": ["Deuda total", "Crédito disponible", "Pago mínimo"], "style": 2},
         {
             "values": [debts_state["totalDebt"], debts_state["totalAvailable"], debts_state["minPaymentTotal"]],
             "styles": [5, 4, 3],
         },
         {"values": []},
         {
-            "values": ["Nombre", "Tipo", "Banco", "Saldo", "Limite/Original", "Tasa %", "Cuota", "Dia pago", "Fecha fin/limite"],
+            "values": ["Nombre", "Tipo", "Banco", "Saldo", "Límite/Original", "Tasa %", "Cuota", "Día pago", "Fecha fin/limite"],
             "style": 2,
         },
     ]
@@ -8634,7 +9165,7 @@ def build_ahorro_movements_xlsx(ahorro: dict) -> bytes:
             "styles": [0, 0, 3, 4, 5, 3],
         },
         {"values": []},
-        {"values": ["Fecha", "Movimiento", "Categoria", "Descripcion", "Entrada", "Salida", "Saldo"], "style": 2},
+        {"values": ["Fecha", "Movimiento", "Categoría", "Descripción", "Entrada", "Salida", "Saldo"], "style": 2},
         *body,
         {
             "values": ["Totales", "", "", "", entries_total, exits_total, balance],
@@ -8782,7 +9313,7 @@ def build_report_pdf(report: dict) -> bytes:
         add_row(["Pagado este mes", report_money(house["total"])], [300, 240])
         add_row(["Cantidad de pagos", str(house["count"])], [300, 240])
     add_section("Gastos principales")
-    add_row(["Fecha", "Descripcion", "Categoria", "Monto"], [85, 255, 115, 85], True)
+    add_row(["Fecha", "Descripción", "Categoría", "Monto"], [85, 255, 115, 85], True)
     for expense in report["topExpenses"][:12]:
         add_row(
             [
@@ -8799,7 +9330,7 @@ def build_report_pdf(report: dict) -> bytes:
     kids = []
     objects.append(b"<< /Type /Catalog /Pages 2 0 R >>")
     objects.append(b"")
-    objects.append(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
+    objects.append(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>")
     for idx, content in enumerate(pages):
         content_id = 4 + idx * 2
         page_id = content_id + 1

@@ -255,7 +255,6 @@ select {
 .sidebar-collapsed .brand span,
 .sidebar-collapsed .nav-label,
 .sidebar-collapsed .theme-switch-label,
-.sidebar-collapsed .sidebar-note,
 .sidebar-collapsed .nav-order-tools {
   display: none;
 }
@@ -325,15 +324,17 @@ select {
   font-size: 17px;
 }
 
-.brand span,
-.sidebar-note {
+.brand span {
   color: var(--muted);
   font-size: 12px;
 }
 
 .sidebar-footer {
+  border-top: 1px solid var(--line);
   display: grid;
   gap: 8px;
+  margin-top: auto;
+  padding-top: 12px;
 }
 
 /* Interruptor de tema: etiqueta con la accion y, a la derecha, sol y luna (el activo va resaltado). */
@@ -476,19 +477,6 @@ select {
   background: var(--violet-soft);
   border-color: color-mix(in srgb, var(--accent-2) 55%, transparent);
   color: var(--accent-active-text);
-}
-
-.sidebar-note {
-  border-top: 1px solid var(--line);
-  margin-top: auto;
-  padding: 16px 8px 0;
-}
-
-.sidebar-note span {
-  color: var(--ink);
-  display: block;
-  font-weight: 700;
-  margin-bottom: 6px;
 }
 
 .app {
@@ -861,31 +849,75 @@ input[type="file"] {
 }
 
 .review-panel .review-table {
-  min-width: 0;
+  min-width: 740px;
+  table-layout: fixed;
+  width: 100%;
+}
+
+.review-panel .review-table th,
+.review-panel .review-table td {
+  padding-left: 8px;
+  padding-right: 8px;
+}
+
+.review-panel .review-table td:first-child,
+.review-panel .review-table td.money,
+.review-panel .review-table td.money small {
+  white-space: nowrap;
 }
 
 .review-panel .review-table .col-date {
-  width: 84px;
-}
-
-.review-panel .review-table .col-account {
-  width: 185px;
+  width: 100px;
 }
 
 .review-panel .review-table .col-description {
-  width: 150px;
+  width: auto;
 }
 
 .review-panel .review-table .col-type {
-  width: 104px;
+  width: 144px;
 }
 
 .review-panel .review-table .col-category {
-  width: 112px;
+  width: 172px;
 }
 
 .review-panel .review-table .col-money {
+  width: 120px;
+}
+
+.review-panel .review-table .col-actions {
   width: 96px;
+}
+
+.review-table tr.is-duplicate td {
+  background: rgba(201, 138, 18, 0.12);
+}
+
+.import-duplicate {
+  color: #a86f00;
+  display: block;
+  font-size: 12px;
+  font-weight: 700;
+  margin-top: 3px;
+}
+
+[data-theme="dark"] .import-duplicate {
+  color: #f0b94a;
+}
+
+.import-warning {
+  background: var(--panel-raised);
+  border: 1px solid #c98a12;
+  border-radius: 10px;
+  font-size: 13px;
+  font-weight: 700;
+  margin: 12px 16px 0;
+  padding: 10px 12px;
+}
+
+.import-warning[hidden] {
+  display: none;
 }
 
 .summary-grid {
@@ -1264,6 +1296,120 @@ select:focus {
   font-size: 12px;
   font-weight: 800;
   text-transform: uppercase;
+}
+
+/* Mientras se marcan las columnas de un Excel o CSV, ese paso usa todo el ancho. */
+.debt-import-body .movements-import-layout.is-mapping {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.movements-import-layout.is-mapping > :nth-child(2) {
+  display: none;
+}
+
+.debt-import-body .import-detected-card {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+#importRemapBtn {
+  justify-self: start;
+  margin: 0 20px 16px;
+}
+
+#importRemapBtn[hidden] {
+  display: none;
+}
+
+.statement-import-bar {
+  margin-bottom: 16px;
+}
+
+.statement-import-bar .panel-head {
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.import-detected-card > div[hidden],
+.import-detected-card[hidden],
+.import-main-button[hidden] {
+  display: none;
+}
+
+.import-detected-card input {
+  background: var(--field);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  color: var(--ink);
+  min-height: 38px;
+  padding: 7px 9px;
+  width: 100%;
+}
+
+.import-mapping {
+  background: var(--panel-raised);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  display: grid;
+  gap: 14px;
+  min-width: 0;
+  padding: 16px;
+}
+
+.import-mapping[hidden] {
+  display: none;
+}
+
+.import-mapping p {
+  color: var(--muted);
+  font-size: 13px;
+  margin: 4px 0 0;
+}
+
+.import-mapping .import-sample {
+  font-size: 12px;
+  min-width: 0;
+  table-layout: auto;
+  white-space: nowrap;
+  width: 100%;
+}
+
+.import-mapping .import-sample th,
+.import-mapping .import-sample td {
+  padding: 7px 10px;
+}
+
+.import-mapping-fields {
+  display: grid;
+  gap: 10px;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+}
+
+.import-mapping-fields label {
+  color: var(--muted);
+  display: grid;
+  font-size: 12px;
+  font-weight: 700;
+  gap: 5px;
+}
+
+.import-mapping .import-mapping-fields label:first-child {
+  grid-column: auto;
+}
+
+.import-mapping-fields label[hidden] {
+  display: none;
+}
+
+.import-mapping-fields select,
+.import-edit {
+  min-width: 0;
+  background: var(--field);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  color: var(--ink);
+  min-height: 34px;
+  padding: 5px 8px;
+  width: 100%;
 }
 
 .import-main-button {
@@ -3310,15 +3456,16 @@ body:has(#loginScreen:not([hidden])) {
   .sidebar-footer {
     align-items: center;
     display: flex;
+    border-top: 0;
     gap: 8px;
     margin-top: 6px;
+    padding-top: 0;
   }
 
   .theme-switch {
     width: auto;
   }
 
-  .sidebar-note,
   .nav-order-tools {
     display: none;
   }
