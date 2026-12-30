@@ -1,6 +1,7 @@
 ﻿const AUTH_DISABLED = false;
 
 const state = {
+  activeView: "summaryView",
   projects: [],
   projectKinds: [],
   project: null,
@@ -415,6 +416,7 @@ document.addEventListener("click", (event) => {
     if (!field) return;
     const view = field.closest(".view-section");
     if (view && !view.classList.contains("active")) openView(view.id);
+    revealMovementsField(field);
     field.scrollIntoView({ behavior: "smooth", block: "center" });
     setTimeout(() => field.focus({ preventScroll: true }), 250);
   }
@@ -877,6 +879,7 @@ function monthlySavingsNet(transactions) {
 
 function renderDashboard() {
   const data = state.dashboard;
+  renderDashboardLayout();
   $("incomeKpi").textContent = fmtMoney.format(data.income);
   $("expenseKpi").textContent = fmtMoney.format(data.expenses);
   $("balanceKpi").textContent = fmtMoney.format(data.available);
@@ -956,7 +959,7 @@ function renderDashboard() {
   );
   $("transactionsBody").innerHTML =
     movementsThisSection.length === 0
-      ? emptyRow(9, { icon: "inbox", title: "Aún no hay movimientos en este mes", text: "Registra un gasto en efectivo o importa el estado de cuenta de una tarjeta desde «Tus deudas». Si esperabas ver datos, revisa el mes en el selector de arriba.", actions: [{ label: "Registrar gasto", type: "focus", target: "cashExpenseDescription", primary: true }] })
+      ? emptyRow(9, { icon: "inbox", title: "Aún no hay movimientos en este mes", text: "Registra un gasto en efectivo o importa un estado de cuenta. Si esperabas ver datos, revisa el mes en el selector de arriba.", actions: [{ label: "Registrar gasto", type: "focus", target: "cashExpenseDescription", primary: true }] })
       : filteredTransactions.length === 0
         ? emptyRow(9, { icon: "search", title: "No encontramos movimientos", text: "Prueba con otra palabra o quita los filtros.", actions: [{ label: "Limpiar búsqueda y filtros", type: "clear", target: "transactionsSearch,transactionsTypeFilter,transactionsCategoryFilter,transactionsAccountFilter,transactionsOriginFilter" }] })
         : pagedTransactions
@@ -1050,6 +1053,7 @@ function renderDashboardTrendChart() {
     labels,
     datasets: [
       {
+        hidden: state.dashboard?.usage?.income === false,
         label: "Ingresos",
         data: trend.map((item) => Number(item.income || 0)),
         borderColor: cssVar("--green"),
@@ -1079,7 +1083,7 @@ function renderDashboardTrendChart() {
         y: { ticks: { color: textColor, callback: (value) => (privacy.on ? "" : fmtMoney.format(value)) }, grid: { color: gridColor } },
       },
       plugins: {
-        legend: { position: "bottom", labels: { color: textColor } },
+        legend: { display: state.dashboard?.usage?.income !== false, position: "bottom", labels: { color: textColor } },
         tooltip: { callbacks: { label: (ctx) => `${ctx.dataset.label}: ${fmtMoney.format(ctx.parsed.y)}` } },
       },
     },
@@ -1092,10 +1096,9 @@ function renderDashboardRecurring() {
   const paid = Number(summary.paidThisMonth || 0);
   const pending = Number(summary.pendingThisMonth || 0);
   const monthlyEquivalent = Number(summary.monthlyEquivalent || 0);
-  if (!monthlyEquivalent && !due) {
-    $("dashboardRecurringSummary").innerHTML = `<p class="empty">Sin gastos recurrentes activos.</p>`;
-    return;
-  }
+  // Sin recurrentes no hay panel: no existe una pantalla donde agregarlos.
+  $("dashboardRecurringPanel").hidden = !monthlyEquivalent && !due;
+  if ($("dashboardRecurringPanel").hidden) return;
   const progress = due > 0 ? Math.round((paid / due) * 100) : 100;
   $("dashboardRecurringSummary").innerHTML = `
     <article class="report-bank-card">
@@ -1180,7 +1183,7 @@ function renderDueSoon() {
   if (items.length === 0) {
     $("dueSoonSummary").innerHTML = "";
     target.innerHTML = `
-      ${emptyState({ icon: "calendar", title: `Nada vence en los próximos ${days} días`, text: "Para que aparezcan tus pagos, indica el día de pago en tus tarjetas y préstamos, y el día de vencimiento de la casa.", actions: [{ label: "Tarjetas y préstamos", type: "view", target: "movementsView" }, { label: "Gastos de la casa", type: "view", target: "houseView" }] })}`;
+      ${emptyState({ icon: "calendar", title: `Nada vence en los próximos ${days} días`, text: `Para que aparezcan tus pagos, indica el día de pago en tus tarjetas y préstamos${dueViewAvailable("houseView") ? ", y el día de vencimiento de la casa" : ""}.`, actions: [{ label: "Tarjetas y préstamos", type: "focus", target: "debtNewBtn" }, ...(dueViewAvailable("houseView") ? [{ label: "Gastos de la casa", type: "view", target: "houseView" }] : [])] })}`;
     return;
   }
 
@@ -1230,16 +1233,19 @@ document.addEventListener("click", (event) => {
     return;
   }
   const row = event.target.closest("[data-due-view]");
-  if (row) document.querySelector(`.nav-item[data-view="${row.dataset.dueView}"]`)?.click();
+  if (!row) return;
+  // Lo que vence en Gastos y deudas son tarjetas y prestamos.
+  if (row.dataset.dueView === "movementsView") setMovementsTab("deudas");
+  document.querySelector(`.nav-item[data-view="${row.dataset.dueView}"]`)?.click();
 });
 
 function renderDashboardExtras() {
   if (state.dueSoon && $("summaryView")) renderDueSoon();
   if (!state.reports || !$("summaryView")) return;
   renderDashboardKpiExtras();
+  renderDashboardLayout();
   renderDashboardCategoryChart();
   renderDashboardTrendChart();
-  renderDashboardGoals(state.reports.wedding || {}, state.reports.house || {});
   renderDashboardRecurring();
 }
 
@@ -1346,10 +1352,69 @@ function renderReportGoals(wedding, house) {
   $("reportGoalsSummary").innerHTML = cards.join("");
 }
 
-function renderDashboardGoals(wedding, house) {
-  const cards = goalsCardsHtml(wedding, house);
-  $("dashboardGoalsPanel").hidden = cards.length === 0;
-  $("dashboardGoalsSummary").innerHTML = cards.join("");
+// El Dashboard se arma con lo que cada quien usa: lo que no tiene datos no se muestra.
+function renderDashboardLayout() {
+  const data = state.dashboard;
+  if (!data?.usage) return;
+  const usage = data.usage;
+  const projects = (data.projects || []).filter((project) => dueViewAvailable(`project-${project.id}`));
+  const started = usage.movements || usage.debts || usage.budget || usage.savings;
+  const savings = started && (usage.savings || dueViewAvailable("savingsAccountView"));
+  $("startCard").hidden = usage.movements || usage.debts || usage.budget;
+
+  const visible = {
+    income: usage.income,
+    expense: started,
+    savingsMonth: savings,
+    savingsTotal: savings,
+    available: usage.budget || usage.income,
+    net: usage.income,
+    debt: usage.debts,
+  };
+  document.querySelectorAll("#dashboardKpis [data-kpi]").forEach((card) => {
+    card.hidden = !visible[card.dataset.kpi];
+  });
+  $("dashboardKpis").hidden = !Object.values(visible).some(Boolean);
+  $("initialBalanceRow").hidden = !usage.budget;
+
+  $("dashboardDuePanel").hidden = !started && !projects.length && !(state.dueSoon?.items || []).length;
+  $("dashboardBankPanel").hidden = !(data.byBank || []).length;
+
+  const hasCategories = Boolean(state.reports?.byCategory?.length);
+  const hasTrend = Boolean(state.reports?.trend?.some((item) => Number(item.income) || Number(item.expenses)));
+  $("dashboardCategoryPanel").hidden = !hasCategories;
+  $("dashboardTrendPanel").hidden = !hasTrend;
+  $("dashboardCharts").hidden = !hasCategories && !hasTrend;
+  $("dashboardCharts").classList.toggle("solo", hasCategories !== hasTrend);
+  $("dashboardTrendTitle").textContent = usage.income ? "Ingresos vs gastos" : "Gastos por mes";
+
+  renderDashboardSections(projects);
+}
+
+function renderDashboardSections(projects) {
+  const money = (value) => fmtMoney.format(value || 0);
+  const cards = projects.map((project) => {
+    const hasBudget = Number(project.budget) > 0;
+    const percent = Math.round((project.progress || 0) * 100);
+    return `
+      <button type="button" class="section-card" data-section-view="project-${project.id}">
+        <span class="section-card-head">${projectIcon(project.icon)}<strong>${escapeHtml(project.name)}</strong><small>${hasBudget ? `${percent}%` : "Sin presupuesto"}</small></span>
+        <span class="report-mini-track"><span class="report-mini-fill" style="width:${hasBudget ? Math.min(100, percent) : 0}%"></span></span>
+        <span class="section-card-metrics">
+          <span><small>Presupuesto</small>${hasBudget ? money(project.budget) : "—"}</span>
+          <span><small>Pagado</small>${money(project.paid)}</span>
+          <span><small>Pendiente</small>${money(project.pending)}</span>
+        </span>
+      </button>`;
+  });
+  const house = dueViewAvailable("houseView") ? state.reports?.house || {} : {};
+  const extra = goalsCardsHtml(state.reports?.wedding || {}, house);
+  const add = `
+      <button type="button" class="section-card section-card-new" data-section-new>
+        <strong>+ Nueva sección</strong>
+        <small>Un viaje, una remodelación o el servicio del carro, con su presupuesto.</small>
+      </button>`;
+  $("dashboardSectionCards").innerHTML = [...cards, ...extra, add].join("");
 }
 
 function renderReports() {
@@ -1552,6 +1617,54 @@ function setProfileTab(tab, focus = false) {
   sessionStorage.setItem("finanzas-profile-tab", tab);
   if (tab === "cuentas" && state.meta.roles) loadCatalog();
 }
+
+// --- Pestañas de Gastos y deudas ---
+function setMovementsTab(tab, focus = false) {
+  const buttons = [...document.querySelectorAll("[data-movements-tab]")];
+  if (!buttons.some((btn) => btn.dataset.movementsTab === tab)) tab = "gastos";
+  buttons.forEach((btn) => {
+    const active = btn.dataset.movementsTab === tab;
+    btn.classList.toggle("active", active);
+    btn.setAttribute("aria-selected", String(active));
+    btn.tabIndex = active ? 0 : -1;
+    if (active && focus) btn.focus();
+  });
+  // El formulario de deudas solo se ve en su pestaña y cuando se pidio abrirlo.
+  document.querySelectorAll("[data-movements-panel]").forEach((panel) => {
+    const closed = panel.id === "debtFormPanel" && !panel.dataset.open;
+    panel.hidden = panel.dataset.movementsPanel !== tab || closed;
+    if (!panel.hidden) panel.setAttribute("aria-labelledby", `movementsTab-${tab}`);
+  });
+  sessionStorage.setItem("finanzas-movements-tab", tab);
+}
+
+function showDebtForm(open) {
+  $("debtFormPanel").dataset.open = open ? "1" : "";
+  if (open) setMovementsTab("deudas");
+  else $("debtFormPanel").hidden = true;
+}
+
+// Muestra la pestaña (y el formulario) donde esta un campo antes de llevar a la persona hasta el.
+function revealMovementsField(field) {
+  const panel = field.closest("[data-movements-panel]");
+  if (!panel) return;
+  if (panel.id === "debtFormPanel") showDebtForm(true);
+  else setMovementsTab(panel.dataset.movementsPanel);
+}
+
+document.querySelectorAll("[data-movements-tab]").forEach((btn) => {
+  btn.addEventListener("click", () => setMovementsTab(btn.dataset.movementsTab));
+  btn.addEventListener("keydown", (event) => {
+    const tabs = [...document.querySelectorAll("[data-movements-tab]")];
+    let next = tabs.indexOf(btn);
+    if (event.key === "ArrowRight") next += 1;
+    else if (event.key === "ArrowLeft") next -= 1;
+    else return;
+    event.preventDefault();
+    setMovementsTab(tabs[(next + tabs.length) % tabs.length].dataset.movementsTab, true);
+  });
+});
+setMovementsTab(sessionStorage.getItem("finanzas-movements-tab") || "gastos");
 
 // --- Cuentas y categorías propias ---
 const CATALOG_LISTS = { accounts: "catalogAccounts", income: "catalogIncome", expense: "catalogExpense" };
@@ -1851,6 +1964,7 @@ function renderAhorros() {
   const data = state.ahorros || { ahorros: [] };
   const ahorros = data.ahorros || [];
   $("ahorroTotalKpi").textContent = fmtMoney.format(data.totalBalance || 0);
+  $("dashboardSavingsTotalKpi").textContent = fmtMoney.format(data.totalBalance || 0);
   $("ahorroCountKpi").textContent = data.count || 0;
   $("ahorroType").innerHTML = optionList(data.types || AHORRO_TYPES, (data.types || AHORRO_TYPES)[0]);
   $("ahorroBank").innerHTML = optionList(data.banks || [], (data.banks || [])[0]);
@@ -2296,6 +2410,7 @@ function renderDebts() {
   const data = state.debts || { debts: [] };
   const debts = data.debts || [];
   $("debtTotalKpi").textContent = fmtMoney.format(data.totalDebt || 0);
+  $("dashboardDebtKpi").textContent = fmtMoney.format(data.totalDebt || 0);
   $("debtBank").innerHTML = optionList(data.banks || [], (data.banks || [])[0]);
   $("debtPaymentAccount").innerHTML = optionList(data.accounts || [], (data.accounts || [])[0]);
   updateDebtFormFields();
@@ -2394,7 +2509,14 @@ function calculateGtqFromUsd() {
   }
 }
 
+// Secciones del sistema a las que se les puede cambiar el nombre o quitar del menu.
+const EDITABLE_VIEWS = ["savingsAccountView", "savingsView", "jobsView", "houseView"];
+// Las principales siempre estan en el menu, con su nombre.
+const FIXED_VIEWS = ["summaryView", "movementsView", "reportsView"];
+
 function setActiveView(viewId) {
+  state.activeView = viewId;
+  $("viewActions").hidden = !EDITABLE_VIEWS.includes(viewId);
   const project = (state.projects || []).find((item) => `project-${item.id}` === viewId);
   const sectionId = project ? "projectView" : viewId;
   document.querySelectorAll(".view-section").forEach((section) => {
@@ -2404,7 +2526,7 @@ function setActiveView(viewId) {
     button.classList.toggle("active", button.dataset.view === viewId);
   });
   const titles = {
-    summaryView: ["Dashboard", "Resumen mensual de ingresos, gastos y ahorro."],
+    summaryView: ["Dashboard", "Resumen de lo que llevas registrado."],
     movementsView: ["Gastos y deudas", "Gastos del mes, tarjetas, préstamos e importación de estados de cuenta."],
     savingsAccountView: ["Ahorros", "Tus cuentas de ahorro y fondos, y su saldo actual."],
     savingsView: ["Venta dólares", "Seguimiento de ventas USD registradas manualmente."],
@@ -2415,12 +2537,14 @@ function setActiveView(viewId) {
     profileView: ["Mi perfil", "Tus datos, la apariencia del sistema, tu acceso y tus respaldos."],
   };
   if (viewId === "profileView") loadBackups();
+  // Al volver al Dashboard se piden sus datos: pudo crearse una seccion o un primer registro.
+  if (viewId === "summaryView" && state.dashboard) Promise.all([loadDashboard(), loadReports()]);
   state.projectId = project?.id ?? null;
   if (project) openProject();
   const [title, subtitle] = project
     ? [project.name, "Presupuesto, gastos y abonos de este proyecto."]
     : titles[viewId] || titles.summaryView;
-  $("viewTitle").textContent = title;
+  $("viewTitle").textContent = state.profile?.preferences?.viewLabels?.[viewId]?.name || title;
   $("viewSubtitle").textContent = subtitle;
   // El perfil no depende del mes: se oculta el selector y el chip queda marcado.
   document.querySelector(".page-heading .month-picker").hidden = viewId === "profileView" || Boolean(project);
@@ -4207,8 +4331,9 @@ function openDebtEditForm(debt) {
   updateDebtFormFields();
   $("debtFormTitle").textContent = "Editar registro";
   $("debtSaveBtn").textContent = "Guardar cambios";
-  $("debtCancelBtn").hidden = false;
+  $("debtCancelBtn").textContent = "Cancelar edición";
   $("debtStatus").textContent = "";
+  showDebtForm(true);
   form.scrollIntoView({ behavior: "smooth", block: "start" });
 }
 
@@ -4219,7 +4344,7 @@ function resetDebtForm() {
   updateDebtFormFields();
   $("debtFormTitle").textContent = "Nuevo registro";
   $("debtSaveBtn").textContent = "Guardar";
-  $("debtCancelBtn").hidden = true;
+  $("debtCancelBtn").textContent = "Cancelar";
 }
 
 async function deleteDebt(debtId) {
@@ -4454,6 +4579,7 @@ $("debtForm").addEventListener("submit", async (event) => {
       done("debtStatus", "Deuda guardada.");
     }
     resetDebtForm();
+    showDebtForm(false);
     renderDebts();
     await loadDueSoon();
   } catch (error) {
@@ -4463,7 +4589,15 @@ $("debtForm").addEventListener("submit", async (event) => {
 
 $("debtCancelBtn").addEventListener("click", () => {
   resetDebtForm();
+  showDebtForm(false);
   $("debtStatus").textContent = "";
+});
+
+$("debtNewBtn").addEventListener("click", () => {
+  resetDebtForm();
+  $("debtStatus").textContent = "";
+  showDebtForm(true);
+  $("debtForm").elements.name.focus();
 });
 
 $("debtPaymentForm").addEventListener("submit", async (event) => {
@@ -5787,15 +5921,26 @@ const BUILTIN_HIDDEN_VIEWS = navButtons().filter((button) => button.hidden).map(
 function defaultNavOrder() {
   return [...DEFAULT_NAV_ORDER, ...(state.projects || []).map((project) => `project-${project.id}`)];
 }
-const hideableViews = () => defaultNavOrder().filter((view) => view !== "summaryView" && !BUILTIN_HIDDEN_VIEWS.includes(view));
+// Las que esta cuenta no tiene (cuentas nuevas): ni en el menu ni en Perfil > Apariencia.
+const absentViews = () => state.profile?.preferences?.absentViews || [];
+const hideableViews = () =>
+  defaultNavOrder().filter((view) => !FIXED_VIEWS.includes(view) && !BUILTIN_HIDDEN_VIEWS.includes(view) && !absentViews().includes(view));
 
 function applyHiddenViews(hidden) {
   navButtons().forEach((button) => {
     const view = button.dataset.view;
-    button.hidden = BUILTIN_HIDDEN_VIEWS.includes(view) || hidden.includes(view);
+    button.hidden = BUILTIN_HIDDEN_VIEWS.includes(view) || absentViews().includes(view) || hidden.includes(view);
   });
+  // Los accesos de «Proximos pagos» dependen de que secciones hay; pueden haberse pintado antes.
+  if (state.dueSoon) renderDueSoon();
+  renderDashboardLayout();
   // En el orden normal de la lista, aunque el menu este reordenado.
-  $("menuSections").innerHTML = hideableViews()
+  const listed = hideableViews();
+  $("menuSections").hidden = !listed.length;
+  $("menuSectionsHint").textContent = listed.length
+    ? "Desmarca las que no uses. No se borra nada: puedes volver a mostrarlas cuando quieras. Dashboard, Gastos y deudas y Reportes siempre se muestran."
+    : "Aquí aparecerán las secciones que crees. Dashboard, Gastos y deudas y Reportes siempre se muestran.";
+  $("menuSections").innerHTML = listed
     .map((view) => {
       const label = navMenuEl.querySelector(`[data-view="${view}"] .nav-label`).textContent;
       return `<label><input type="checkbox" value="${view}"${hidden.includes(view) ? "" : " checked"} /> ${escapeHtml(label)}</label>`;
@@ -5839,8 +5984,10 @@ async function savePreferences(changes) {
   try {
     const result = await profileRequest("/api/preferences", jsonRequest("PUT", changes));
     if (state.profile) state.profile.preferences = result.preferences;
+    return true;
   } catch (error) {
     toast("No se pudo guardar tu preferencia. " + readableError(error), { type: "error" });
+    return false;
   }
 }
 
@@ -5857,7 +6004,8 @@ function legacyNavOrder() {
 // Cada cuenta ve su tema y su menu. Lo que habia en el navegador pasa a la cuenta del dueño una sola vez.
 function applyPreferences(profile) {
   if (!profile.preferences) return;
-  const { theme, navOrder, hiddenViews } = profile.preferences;
+  const { theme, navOrder, hiddenViews, viewLabels } = profile.preferences;
+  applyViewLabels(viewLabels || {});
   applyHiddenViews(hiddenViews || []);
   const legacyOrder = profile.isOwner && !navOrder ? legacyNavOrder() : null;
   applyNavOrder(navOrder || legacyOrder || defaultNavOrder());
@@ -6383,6 +6531,12 @@ function startNewSection() {
 }
 $("newSectionBtn").addEventListener("click", startNewSection);
 $("navNewSectionBtn").addEventListener("click", startNewSection);
+$("dashboardSectionCards").addEventListener("click", (event) => {
+  const card = event.target.closest("[data-section-view], [data-section-new]");
+  if (!card) return;
+  if (card.dataset.sectionView) setActiveView(card.dataset.sectionView);
+  else startNewSection();
+});
 $("projectEditBtn").addEventListener("click", () => state.project && openProjectForm(state.project));
 // Al elegir un tipo sugerido se propone su icono.
 $("projectForm").elements.kind.addEventListener("input", (event) => {
@@ -6426,5 +6580,91 @@ $("projectDeleteBtn").addEventListener("click", async () => {
     toast("Sección eliminada.");
   } catch (error) {
     toast(readableError(error), { type: "error" });
+  }
+});
+
+// Nombre e icono propios de las secciones del sistema, y quitarlas del menu (sin borrar datos).
+const ORIGINAL_VIEW_LOOK = Object.fromEntries(
+  navButtons().map((button) => [
+    button.dataset.view,
+    { name: button.querySelector(".nav-label").textContent, icon: button.querySelector("svg").outerHTML },
+  ]),
+);
+
+function applyViewLabels(labels) {
+  EDITABLE_VIEWS.forEach((view) => {
+    const button = navMenuEl.querySelector(`[data-view="${view}"]`);
+    const name = labels[view]?.name || ORIGINAL_VIEW_LOOK[view].name;
+    button.querySelector(".nav-label").textContent = name;
+    button.title = name;
+    button.querySelector("svg").outerHTML = labels[view]?.icon ? projectIcon(labels[view].icon) : ORIGINAL_VIEW_LOOK[view].icon;
+  });
+}
+
+async function saveViewLabel(view, label) {
+  const labels = { ...state.profile?.preferences?.viewLabels };
+  if (label.name || label.icon) labels[view] = label;
+  else delete labels[view];
+  if (!(await savePreferences({ viewLabels: labels }))) return;
+  applyViewLabels(labels);
+  applyHiddenViews(state.profile.preferences.hiddenViews || []);
+  closeModals();
+  setActiveView(view);
+  toast("Sección actualizada.", { type: "success" });
+}
+
+async function setViewHidden(view, hide) {
+  const others = (state.profile?.preferences?.hiddenViews || []).filter((item) => item !== view);
+  const hidden = hide ? [...others, view] : others;
+  if (!(await savePreferences({ hiddenViews: hidden }))) return false;
+  applyHiddenViews(hidden);
+  setActiveView(hide ? "summaryView" : view);
+  return true;
+}
+
+$("viewEditBtn").addEventListener("click", () => {
+  const view = state.activeView;
+  const form = $("viewForm");
+  const custom = state.profile?.preferences?.viewLabels?.[view] || {};
+  form.dataset.view = view;
+  form.elements.name.value = custom.name || ORIGINAL_VIEW_LOOK[view].name;
+  const options = [["", "Original", ORIGINAL_VIEW_LOOK[view].icon]].concat(
+    Object.entries(PROJECT_ICONS).map(([key, [label]]) => [key, label, projectIcon(key)]),
+  );
+  $("viewIconOptions").innerHTML = options
+    .map(
+      ([key, label, svg]) =>
+        `<label title="${label}"><input type="radio" name="icon" value="${key}" aria-label="${label}"${key === (custom.icon || "") ? " checked" : ""} />${svg}</label>`,
+    )
+    .join("");
+  openModal("viewModal");
+  form.elements.name.focus();
+});
+
+$("viewForm").addEventListener("submit", (event) => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const view = form.dataset.view;
+  const name = form.elements.name.value.trim();
+  const icon = new FormData(form).get("icon");
+  saveViewLabel(view, {
+    ...(name !== ORIGINAL_VIEW_LOOK[view].name && { name }),
+    ...(icon && { icon }),
+  });
+});
+
+$("viewResetBtn").addEventListener("click", () => saveViewLabel($("viewForm").dataset.view, {}));
+
+$("viewRemoveBtn").addEventListener("click", async () => {
+  const view = state.activeView;
+  const name = $("viewTitle").textContent;
+  const ok = await askDialog({
+    title: "Quitar del menú",
+    message: `«${name}» dejará de mostrarse. No se borra ningún dato y puedes volver a ponerla en Perfil > Apariencia.`,
+    confirmLabel: "Quitar",
+    danger: true,
+  });
+  if (ok && (await setViewHidden(view, true))) {
+    toast(`Quitaste «${name}» del menú.`, { type: "info", actionLabel: "Deshacer", onAction: () => setViewHidden(view, false) });
   }
 });

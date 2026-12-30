@@ -182,6 +182,11 @@ check(
      for body in ({"amount": 601, "originAccount": ACCOUNT}, {"amount": 10, "originAccount": "Banco inventado"})],
     [400, 400],
 )
+board = request("GET", "/api/dashboard?month=2026-12")[1]
+check("El Dashboard trae el avance de cada seccion",
+      [(p["id"], p["paid"] > 0, p["pending"] > 0) for p in board["projects"]], [(pid, True, True)])
+check("El Dashboard sabe que hay movimientos pero no ingresos",
+      (board["usage"]["movements"], board["usage"]["income"]), (True, False))
 check("El total no puede bajar de lo abonado", request("PUT", f"/api/projects/expenses/{eid}", {
     "description": "Boletos", "amount": 300})[0], 400)
 

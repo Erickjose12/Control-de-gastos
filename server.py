@@ -3740,15 +3740,18 @@ def valid_nav_order(order: object) -> bool:
 
 
 # Secciones del menu que cada quien puede ocultar; el Dashboard siempre se ve.
-HIDEABLE_VIEWS = ("movementsView", "savingsAccountView", "savingsView", "jobsView", "houseView", "reportsView")
+# Dashboard, Gastos y deudas y Reportes son fijos: no se ocultan ni se editan.
+HIDEABLE_VIEWS = ("savingsAccountView", "savingsView", "jobsView", "houseView")
 
 
 def build_preferences() -> dict:
-    """Tema, orden y secciones ocultas del menu; None = sin elegir (se usa el normal)."""
+    """Tema, orden, secciones ocultas y nombres propios del menu; None = sin elegir (se usa el normal)."""
     with db_connection() as conn:
         theme = get_setting(conn, "ui_theme")
         saved = get_setting(conn, "ui_nav_order")
         hidden = saved_dict(conn, "ui_hidden_views").get("views", [])
+        labels = saved_dict(conn, "ui_view_labels")
+        absent = saved_dict(conn, "ui_absent_views").get("views", [])
     try:
         order = json.loads(saved) if saved else None
     except ValueError:
@@ -3757,6 +3760,8 @@ def build_preferences() -> dict:
         "theme": theme if theme in UI_THEMES else None,
         "navOrder": order if valid_nav_order(order) else None,
         "hiddenViews": [view for view in hidden if hideable_view(view)],
+        "viewLabels": {view: label for view, label in labels.items() if view in HIDEABLE_VIEWS},
+        "absentViews": [view for view in absent if view in HIDEABLE_VIEWS],
     }
 
 
@@ -4389,6 +4394,8 @@ def create_account(first_name: str, last_name: str, email: str, username: str, p
                     (first_name, last_name, email, username, hash_password(password),
                      datetime.now().isoformat(timespec="seconds")),
                 )
+                # Empieza solo con las secciones fijas: las demas no existen para esta cuenta.
+                set_setting(conn, "ui_absent_views", json.dumps({"views": list(HIDEABLE_VIEWS)}))
         except Exception:
             shutil.rmtree(data_dir(), ignore_errors=True)
             raise
@@ -4636,7 +4643,33 @@ class App(BaseHTTPRequestHandler):
         if "navOrder" in body and order and not valid_nav_order(order):
             self.send_validation_error({"navOrder": "Orden del menú no válido"})
             return
+        labels: dict = {}
+        if "viewLabels" in body:
+            # Nombre e icono propios de las secciones que vienen con el sistema; vacio = el original.
+            given = body.get("viewLabels")
+            try:
+                if not isinstance(given, dict):
+                    raise ValueError("Nombre de sección no válido")
+                for view, label in given.items():
+                    if view not in HIDEABLE_VIEWS or not isinstance(label, dict):
+                        raise ValueError("Sección del menú no válida")
+                    entry = {}
+                    if label.get("name"):
+                        entry["name"] = clean_catalog_name(label["name"])
+                        if len(entry["name"]) > 30:
+                            raise ValueError("Usa un nombre de hasta 30 caracteres")
+                    if label.get("icon"):
+                        if label["icon"] not in PROJECT_ICONS:
+                            raise ValueError("Elige un icono de la lista")
+                        entry["icon"] = label["icon"]
+                    if entry:
+                        labels[view] = entry
+            except ValueError as exc:
+                self.send_validation_error({"viewLabels": str(exc)})
+                return
         with db_connection() as conn:
+            if "viewLabels" in body:
+                set_setting(conn, "ui_view_labels", json.dumps(labels, ensure_ascii=False) if labels else None)
             if "theme" in body:
                 set_setting(conn, "ui_theme", theme)
             if "navOrder" in body:
@@ -8857,6 +8890,7 @@ def build_dashboard(month: str) -> dict:
             bank_row["expenses"] += row["amount"]
             bank_row["net"] -= row["amount"]
     return {
+        **dashboard_contents(),
         "month": month,
         "baseIncome": base_income,
         "usdSales": usd_sales,
@@ -8875,6 +8909,30 @@ def build_dashboard(month: str) -> dict:
         "savingsTransactions": [rowdict(row) for row in savings_txs],
         "fundTransactions": [rowdict(row) for row in fund_txs],
     }
+
+
+def dashboard_contents() -> dict:
+    """Que usa esta cuenta (el Dashboard solo muestra eso) y el avance de sus secciones."""
+    with db_connection() as conn:
+        row = conn.execute(
+            """
+            SELECT
+              EXISTS(SELECT 1 FROM transactions) AS movements,
+              EXISTS(SELECT 1 FROM transactions
+                     WHERE type IN ('Ingreso','Venta USD') AND ahorro_id IS NULL AND fund_id IS NULL) AS income,
+              (EXISTS(SELECT 1 FROM transactions WHERE ahorro_id IS NOT NULL OR fund_id IS NOT NULL OR type='Ahorro')
+               OR EXISTS(SELECT 1 FROM ahorros)) AS savings,
+              EXISTS(SELECT 1 FROM monthly_budgets WHERE amount > 0) AS budget,
+              EXISTS(SELECT 1 FROM debts) AS debts
+            """
+        ).fetchone()
+    projects = []
+    for item in list_projects():
+        project = build_project_state(item["id"])
+        if project:
+            keys = ("id", "name", "icon", "budget", "spent", "paid", "pending", "progress")
+            projects.append({key: project[key] for key in keys})
+    return {"usage": {key: bool(row[key]) for key in row.keys()}, "projects": projects}
 
 
 def month_sequence(end_month: str, count: int = 6) -> list[str]:
