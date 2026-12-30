@@ -5795,3 +5795,10 @@ td.empty-cell {
   outline: 2px solid var(--accent-ring);
   outline-offset: 1px;
 }
+
+/* Mientras se guarda, un segundo clic no hace nada (ver submittingForm en app.js). */
+form[aria-busy="true"] [type="submit"],
+button[aria-busy="true"] {
+  opacity: 0.6;
+  cursor: progress;
+}

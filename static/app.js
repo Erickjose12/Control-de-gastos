@@ -444,11 +444,42 @@ function applyTheme(theme) {
   });
 }
 
+// Un formulario queda ocupado desde que manda sus datos hasta que llega la respuesta: un doble clic
+// (o Enter dos veces) no guarda dos veces. Vale para todos los formularios sin que hagan nada.
+let submittingForm = null;
+document.addEventListener("submit", (event) => {
+  if (event.target.getAttribute("aria-busy") === "true") {
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    return;
+  }
+  submittingForm = event.target;
+  setTimeout(() => { submittingForm = null; }, 0);
+}, true);
+
 async function api(path, options = {}) {
+  const form = (options.method || "GET") === "GET" ? null : submittingForm;
+  if (!form) return sendRequest(path, options);
+  form.setAttribute("aria-busy", "true");
+  try {
+    return await sendRequest(path, options);
+  } finally {
+    // Se libera despues de que el formulario se limpie o se cierre.
+    setTimeout(() => form.removeAttribute("aria-busy"), 0);
+  }
+}
+
+async function sendRequest(path, options) {
   const skipAuthRedirect = options.skipAuthRedirect;
   const requestOptions = { ...options };
   delete requestOptions.skipAuthRedirect;
-  const res = await fetch(path, requestOptions);
+  let res;
+  try {
+    res = await fetch(path, requestOptions);
+  } catch (error) {
+    console.error(error);
+    throw new Error("No hubo respuesta del sistema. Revisa tu conexión y, antes de repetirlo, confirma si ya se guardó.");
+  }
   if (res.status === 401 && !skipAuthRedirect && !AUTH_DISABLED) {
     showLogin();
   }
@@ -544,11 +575,15 @@ function readableError(error) {
   // Las respuestas de error en JSON ({"ok": false, "message": "..."}) se muestran solo con el mensaje.
   try {
     const parsed = JSON.parse(text);
-    if (parsed && typeof parsed.message === "string") return parsed.message;
+    if (parsed && typeof parsed.message === "string") {
+      // El monto llega aparte para respetar el modo privacidad.
+      if (typeof parsed.limit !== "number") return parsed.message;
+      return `${parsed.message}: ${(parsed.currency === "USD" ? fmtUsd : fmtMoney).format(parsed.limit)}.`;
+    }
   } catch (parseError) {
     // No era JSON: se muestra el texto tal cual.
   }
-  return text;
+  return text.replace(/^[45]\d\d /, ""); // en el hosting (wsgi.py) el texto empieza con el codigo
 }
 
 function optionList(values, selected) {
@@ -850,14 +885,18 @@ async function loadReports() {
   renderReports();
 }
 
+// Sin monto para el mes no hay disponible que calcular (month_available en server.py).
+function availableText(available) {
+  return available === null || available === undefined ? "Sin definir" : fmtMoney.format(available);
+}
+
 function renderMonthlyControl() {
   const data = state.monthlyControl || {};
   const budget = Number(data.budget || 0);
-  const remaining = Number(data.remaining || 0);
-  $("monthlyBudgetKpi").textContent = fmtMoney.format(remaining);
-  $("monthlyDebitKpi").textContent = fmtMoney.format(Number(data.totalDebits || 0));
+  $("monthlyBudgetKpi").textContent = availableText(data.available);
+  $("monthlyDebitKpi").textContent = fmtMoney.format(Number(data.expenses || 0));
   $("monthlyBudgetAmount").value = Number.isFinite(budget) ? budget.toFixed(2) : "0.00";
-  $("monthlyBudgetCard").classList.toggle("negative", remaining < 0);
+  $("monthlyBudgetCard").classList.toggle("negative", Number(data.available || 0) < 0);
 }
 
 async function loadMonthlyControl() {
@@ -888,7 +927,7 @@ function renderDashboard() {
   renderDashboardLayout();
   $("incomeKpi").textContent = fmtMoney.format(data.income);
   $("expenseKpi").textContent = fmtMoney.format(data.expenses);
-  $("balanceKpi").textContent = fmtMoney.format(data.available);
+  $("balanceKpi").textContent = availableText(data.available);
   $("initialBalanceKpi").textContent = fmtMoney.format(data.initialBalance || 0);
   const savingsNet = monthlySavingsNet(data.savingsTransactions);
   $("rateKpi").textContent = data.income
@@ -1373,7 +1412,7 @@ function renderDashboardLayout() {
     expense: started,
     savingsMonth: savings,
     savingsTotal: savings,
-    available: usage.budget || usage.income,
+    available: usage.budget,
     net: usage.income,
     debt: usage.debts,
   };
@@ -1381,7 +1420,7 @@ function renderDashboardLayout() {
     card.hidden = !visible[card.dataset.kpi];
   });
   $("dashboardKpis").hidden = !Object.values(visible).some(Boolean);
-  $("initialBalanceRow").hidden = !usage.budget;
+  $("initialBalanceRow").hidden = !data.initialBalance;
 
   $("dashboardDuePanel").hidden = !started && !projects.length && !(state.dueSoon?.items || []).length;
   $("dashboardBankPanel").hidden = !(data.byBank || []).length;
@@ -3170,10 +3209,21 @@ $("commitBtn").addEventListener("click", async () => {
     });
     if (!confirmed) return;
   }
-  const result = await api("/api/imports/commit", {
-    method: "POST",
-    body: JSON.stringify({ debtId: state.importDebtId || "none" }),
-  });
+  const button = $("commitBtn");
+  if (button.getAttribute("aria-busy") === "true") return;
+  button.setAttribute("aria-busy", "true");
+  let result;
+  try {
+    result = await api("/api/imports/commit", {
+      method: "POST",
+      body: JSON.stringify({ debtId: state.importDebtId || "none" }),
+    });
+  } catch (error) {
+    $("importStatus").textContent = readableError(error);
+    return;
+  } finally {
+    button.removeAttribute("aria-busy");
+  }
   done("importStatus", `Se registraron ${result.count} movimientos.`);
   $("importRemapBtn").hidden = true;
   await loadImports();
@@ -3627,14 +3677,19 @@ $("monthlyBudgetForm").addEventListener("submit", async (event) => {
     month: $("monthInput").value,
     amount: Number(formData.get("amount") || 0),
   };
-  const result = await api("/api/monthly-control", {
-    method: "PUT",
-    body: JSON.stringify(body),
-    headers: { "Content-Type": "application/json" },
-  });
-  state.monthlyControl = result;
-  renderMonthlyControl();
-  done("monthlyBudgetStatus", "Monto mensual guardado.");
+  $("monthlyBudgetStatus").textContent = "Guardando...";
+  try {
+    state.monthlyControl = await api("/api/monthly-control", {
+      method: "PUT",
+      body: JSON.stringify(body),
+      headers: { "Content-Type": "application/json" },
+    });
+    renderMonthlyControl();
+    done("monthlyBudgetStatus", "Monto mensual guardado.");
+    await loadDashboard();
+  } catch (error) {
+    $("monthlyBudgetStatus").textContent = readableError(error);
+  }
 });
 
 $("cashExpenseForm").addEventListener("submit", async (event) => {

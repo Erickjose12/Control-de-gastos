@@ -1108,6 +1108,59 @@ def normalize_date(value: str) -> str:
     return text
 
 
+class InputError(ValueError):
+    """Dato no valido de quien usa el sistema: with_session_account lo responde como 400.
+
+    Lanzarla dentro de db_connection() no guarda nada (send_error + return si guardaria lo ya escrito).
+    extra viaja en la respuesta; un monto va en "limit" para que la pantalla le de formato (modo privacidad).
+    """
+
+    def __init__(self, message: str, **extra) -> None:
+        super().__init__(message)
+        self.extra = extra
+
+
+MONEY_FIELDS = (
+    "amount", "initialPayment", "budget", "usdAmount", "exchangeRate", "creditLimit", "creditLimitUsd",
+    "originalAmount", "originalAmountUsd", "interestRate", "monthlyPayment", "initialBalance", "monthlyTarget",
+)
+DATE_FIELDS = ("date", "paymentDate", "startDate", "endDate")
+TEXT_FIELDS = ("description", "name", "note", "vendor")
+MAX_MONEY = 1e12
+
+
+def check_input(body) -> dict:
+    """Revisa montos y fechas de cualquier formulario antes de tocar la base. Vacio = no se escribio."""
+    if not isinstance(body, dict):
+        raise InputError("Los datos enviados no son válidos.")
+    for key in MONEY_FIELDS:
+        value = body.get(key)
+        if value is None or value == "":
+            continue
+        try:
+            number = float(value)
+        except (TypeError, ValueError):
+            raise InputError("Escribe un monto válido, solo con números.") from None
+        if number < 0:
+            raise InputError("Los montos no pueden ser negativos.")
+        if not number <= MAX_MONEY:  # tambien descarta nan e inf
+            raise InputError("Escribe un monto válido: ese es demasiado grande.")
+    for key in DATE_FIELDS:
+        value = body.get(key)
+        if value is None or value == "":
+            continue
+        try:
+            year = datetime.strptime(normalize_date(value), "%Y-%m-%d").year
+        except ValueError:
+            raise InputError("Esa fecha no existe. Revísala e inténtalo de nuevo.") from None
+        if not 1950 <= year <= 2100:
+            raise InputError("Revisa el año de la fecha.")
+    for key in TEXT_FIELDS:
+        if key in body and not isinstance(body[key], str):
+            body[key] = "" if body[key] is None else str(body[key])
+    return body
+
+
 def _display_date(date_str: str) -> str:
     year, month, day = date_str[:10].split("-")
     return f"{day}/{month}/{year}"
@@ -1875,6 +1928,16 @@ def own_account_rows(rows: list[dict], chosen: str) -> list[dict]:
             same_bank = [name for name in accounts if name.upper().startswith(f"{str(row['bank']).upper()} - ")]
             row["account"] = next((name for name in same_bank if ("Tarjeta cr" in name) == card), chosen)
     return rows
+
+
+def pdf_needs_password(path: Path) -> bool:
+    encrypted = False
+    try:
+        reader = PdfReader(str(path))
+        encrypted = reader.is_encrypted
+        return bool(encrypted and not reader.decrypt(""))
+    except Exception:
+        return encrypted  # cifrado de un tipo que pypdf no puede abrir
 
 
 def parse_pdf_upload(
@@ -2734,6 +2797,29 @@ def serialize_debt(
     }
 
 
+def debt_owed(conn: sqlite3.Connection, debt: sqlite3.Row, currency: str, month: str) -> float | None:
+    """Lo que falta pagar, con las mismas reglas que build_debts_state. None si no hay saldo registrado."""
+    if debt["type"] == "Tarjeta de credito":
+        # Una tarjeta es un ciclo mensual: cuenta el saldo y los pagos del mes del abono.
+        card_month = conn.execute(
+            "SELECT * FROM debt_card_months WHERE debt_id=? AND month=?", (debt["id"], month)
+        ).fetchone()
+        original = card_month["original_amount_usd" if currency == "USD" else "original_amount"] if card_month else None
+        condition, params = "AND substr(date,1,7)=?", (month,)
+    else:
+        original, condition, params = debt["original_amount"], "", ()
+    if not original:
+        return None
+    paid = conn.execute(
+        f"""
+        SELECT COALESCE(SUM(amount), 0) FROM debt_payments
+        WHERE debt_id=? AND (currency = 'USD') = ? {condition}
+        """,
+        (debt["id"], int(currency == "USD"), *params),
+    ).fetchone()[0]
+    return round(max(float(original) - float(paid), 0), 2)
+
+
 def serialize_debt_payment(row: sqlite3.Row) -> dict:
     return {
         "id": row["id"],
@@ -2836,6 +2922,26 @@ def serialize_ahorro(row: sqlite3.Row) -> dict:
         "current_balance": float(row["initial_balance"]) + float(row["net_movement"]),
         "created_at": row["created_at"],
     }
+
+
+def ahorro_balance(conn: sqlite3.Connection, ahorro_id: int) -> float:
+    """Saldo de un ahorro; debe coincidir con net_movement de build_ahorros_state."""
+    row = conn.execute(
+        """
+        SELECT a.initial_balance + COALESCE(SUM(
+          CASE
+            WHEN a.type='Fondo' AND t.type='Transferencia' THEN t.amount
+            WHEN a.type='Ahorro' AND t.type IN ('Ahorro', 'Venta USD') THEN t.amount
+            WHEN a.type='Ahorro' AND t.type='Gasto' THEN -t.amount
+            ELSE 0
+          END
+        ), 0)
+        FROM ahorros a LEFT JOIN transactions t ON t.ahorro_id = a.id
+        WHERE a.id=? GROUP BY a.id
+        """,
+        (ahorro_id,),
+    ).fetchone()
+    return round(float(row[0]), 2) if row else 0.0
 
 
 def build_ahorros_state() -> dict:
@@ -3175,6 +3281,17 @@ MAX_ATTACHMENT_BYTES = 15 * 1024 * 1024
 # Topes del cuerpo de la solicitud para no cargar bloques enormes en memoria.
 MAX_JSON_BYTES = 1 * 1024 * 1024
 MAX_UPLOAD_BYTES = MAX_ATTACHMENT_BYTES + 5 * 1024 * 1024  # margen para overhead multipart
+
+
+def check_attachment(file: dict | None) -> dict | None:
+    """Rechaza el comprobante antes de guardar el movimiento al que acompaña. Sin archivo devuelve None."""
+    if not file or not file.get("filename"):
+        return None
+    if Path(safe_filename(file["filename"])).suffix.lower() not in ATTACHMENT_EXTENSIONS:
+        raise InputError("Solo se permiten archivos PDF o imágenes. No se guardó nada.")
+    if len(file.get("data", b"")) > MAX_ATTACHMENT_BYTES:
+        raise InputError("El archivo supera el límite de 15 MB. No se guardó nada.")
+    return file
 
 
 def save_attachment(base_dir: Path, prefix: str, file: dict) -> tuple[str, Path, str]:
@@ -4428,7 +4545,10 @@ def with_session_account(method):
     @functools.wraps(method)
     def wrapper(self):
         with use_account(self.cookie_account()):
-            return method(self)
+            try:
+                return method(self)
+            except InputError as error:
+                self.send_json({"ok": False, "message": str(error), **error.extra}, status=400)
 
     return wrapper
 
@@ -5557,6 +5677,16 @@ class App(BaseHTTPRequestHandler):
                 rows = parse_pdf_upload(
                     tmp_path, name, bank, product, account, exchange_rate, keep_account=debt_id is None
                 )
+            except Exception as error:
+                # Sin esto la conexion se cortaba y la pantalla no decia por que.
+                print(f"No se pudo leer un PDF de estado de cuenta: {type(error).__name__}: {error}")
+                if pdf_needs_password(tmp_path):
+                    refuse("Este PDF tiene contraseña. Ábrelo con tu clave, guárdalo sin contraseña "
+                           "(Imprimir > Guardar como PDF) y súbelo de nuevo.")
+                else:
+                    refuse("No se pudo leer este PDF: puede estar dañado o incompleto. Descárgalo otra vez "
+                           "de tu banco o prueba con Excel o CSV.")
+                return
             finally:
                 tmp_path.unlink(missing_ok=True)
         else:
@@ -5618,33 +5748,25 @@ class App(BaseHTTPRequestHandler):
         content_type = self.headers.get("Content-Type", "")
         if content_type.startswith("multipart/form-data"):
             fields, files = parse_multipart(self)
-            file = files.get("attachment")
-            if file and not file.get("filename"):
-                file = None
-            return fields, file
+            return check_input(fields), check_attachment(files.get("attachment"))
         return self.read_json(), None
 
     def read_wedding_expense_create_payload(self) -> tuple[dict, dict | None, dict | None]:
         content_type = self.headers.get("Content-Type", "")
         if content_type.startswith("multipart/form-data"):
             fields, files = parse_multipart(self)
-            file = files.get("attachment")
-            if file and not file.get("filename"):
-                file = None
-            initial_payment_file = files.get("initialPaymentAttachment")
-            if initial_payment_file and not initial_payment_file.get("filename"):
-                initial_payment_file = None
-            return fields, file, initial_payment_file
+            return (
+                check_input(fields),
+                check_attachment(files.get("attachment")),
+                check_attachment(files.get("initialPaymentAttachment")),
+            )
         return self.read_json(), None, None
 
     def read_transaction_payload(self) -> tuple[dict, dict | None]:
         content_type = self.headers.get("Content-Type", "")
         if content_type.startswith("multipart/form-data"):
             fields, files = parse_multipart(self)
-            file = files.get("attachment")
-            if file and not file.get("filename"):
-                file = None
-            return fields, file
+            return check_input(fields), check_attachment(files.get("attachment"))
         return self.read_json(), None
 
     def update_monthly_control(self, body: dict) -> None:
@@ -6330,6 +6452,8 @@ class App(BaseHTTPRequestHandler):
 
     def update_transaction(self, transaction_id: int, body: dict) -> None:
         tx_type = body.get("type", "Gasto")
+        if tx_type not in TRANSACTION_TYPES:
+            raise InputError("Elige un tipo de movimiento de la lista.")
         amount = float(body.get("amount") or 0)
         if amount <= 0:
             self.send_error(400, "El monto debe ser mayor a cero")
@@ -6371,6 +6495,8 @@ class App(BaseHTTPRequestHandler):
                 if not usd_amount and old_row:
                     usd_amount_value = old_row["usd_amount"]
             description = description[:75]
+            withdrawal = bool(old_row and old_row["ahorro_id"] is not None and category == AHORRO_CATEGORY_OUT)
+            balance_before = ahorro_balance(conn, old_row["ahorro_id"]) if withdrawal else 0
             cursor = conn.execute(
                 """
                 UPDATE transactions
@@ -6379,6 +6505,10 @@ class App(BaseHTTPRequestHandler):
                 """,
                 (date, tx_type, category, description, account, amount, usd_amount_value, transaction_id),
             )
+            if withdrawal:
+                balance = ahorro_balance(conn, old_row["ahorro_id"])
+                if balance < 0 and balance < balance_before:
+                    raise InputError("Ese retiro es mayor a lo que tienes en el ahorro.")
             if old_row and old_row["project_expense_id"] is not None and account != old_row["account"]:
                 # El abono de un proyecto pagado desde un ahorro sigue a la cuenta elegida.
                 ahorro = conn.execute("SELECT id FROM ahorros WHERE account=? LIMIT 1", (account,)).fetchone()
@@ -6396,6 +6526,8 @@ class App(BaseHTTPRequestHandler):
 
     def create_transaction(self, body: dict, file: dict | None = None) -> None:
         tx_type = body.get("type", "Gasto")
+        if tx_type not in TRANSACTION_TYPES:
+            raise InputError("Elige un tipo de movimiento de la lista.")
         if tx_type == "Ahorro":
             # "Ahorro" solo se crea desde el modulo de Ahorros (vincula ahorro_id);
             # por este endpoint generico se reclasifica para no dejar un movimiento huerfano.
@@ -8044,7 +8176,7 @@ class App(BaseHTTPRequestHandler):
         now = datetime.now().isoformat(timespec="seconds")
         with db_connection() as conn:
             debt = conn.execute(
-                "SELECT id, type, name, current_balance, balance_usd FROM debts WHERE id=?", (debt_id,)
+                "SELECT id, type, name, current_balance, balance_usd, original_amount FROM debts WHERE id=?", (debt_id,)
             ).fetchone()
             if not debt:
                 self.send_error(404, "Deuda no encontrada")
@@ -8053,6 +8185,12 @@ class App(BaseHTTPRequestHandler):
                 # El pago en dolares solo aplica a tarjetas de credito; cualquier otra
                 # deuda solo maneja saldo en Quetzales.
                 currency = "GTQ"
+
+            owed = debt_owed(conn, debt, currency, date[:7])
+            if owed is not None and round(amount, 2) > owed:
+                if owed <= 0:
+                    raise InputError("Esta deuda ya está pagada: no tiene saldo pendiente.")
+                raise InputError("El abono es mayor a lo que debes. Saldo pendiente", limit=owed, currency=currency)
 
             exchange_rate = None
             gtq_amount = amount
@@ -8219,6 +8357,12 @@ class App(BaseHTTPRequestHandler):
                 tx_type = "Ahorro" if direction == "Entrada" else "Gasto"
                 category = AHORRO_CATEGORY_IN if direction == "Entrada" else AHORRO_CATEGORY_OUT
                 description = (body.get("description", "").strip() or "Movimiento de ahorro")[:75]
+                if tx_type == "Gasto":
+                    balance = ahorro_balance(conn, ahorro_id)
+                    if round(amount, 2) > balance:
+                        raise InputError(
+                            "No puedes retirar más de lo que tienes en este ahorro. Saldo", limit=max(balance, 0)
+                        )
             cursor = conn.execute(
                 """
                 INSERT INTO transactions
@@ -8738,7 +8882,11 @@ class App(BaseHTTPRequestHandler):
 
     def read_json(self) -> dict:
         length = int(self.headers.get("Content-Length", "0"))
-        return json.loads(self.rfile.read(length) or b"{}")
+        try:
+            body = json.loads(self.rfile.read(length) or b"{}")
+        except ValueError:
+            raise InputError("Los datos enviados no son válidos.") from None
+        return check_input(body)
 
     def send_json(self, data, status: int = 200) -> None:
         payload = json.dumps(data, ensure_ascii=False).encode("utf-8")
@@ -8781,6 +8929,15 @@ def parse_multipart(handler: BaseHTTPRequestHandler) -> tuple[dict, dict]:
     return fields, files
 
 
+def month_available(budget: float, expenses: float) -> float | None:
+    """Lo que queda del monto que la persona aparto para gastar en el mes.
+
+    Los ingresos no suman (el monto ya sale de ellos) y las transferencias, como el pago de una tarjeta,
+    no restan: ese gasto ya se conto al comprar. None si el mes no tiene monto.
+    """
+    return round(budget - expenses, 2) if budget > 0 else None
+
+
 def build_monthly_control(month: str) -> dict:
     if not re.match(r"^\d{4}-\d{2}$", month or ""):
         month = datetime.now().strftime("%Y-%m")
@@ -8804,6 +8961,7 @@ def build_monthly_control(month: str) -> dict:
     manual_cash_expenses = 0.0
     total_credits = 0.0
     total_debits = 0.0
+    expenses = 0.0
 
     for row in rows:
         amount = float(row["amount"] or 0)
@@ -8815,6 +8973,8 @@ def build_monthly_control(month: str) -> dict:
                 imported_credits += amount
         elif row_type in {"Gasto", "Transferencia"}:
             total_debits += amount
+            if row_type == "Gasto":
+                expenses += amount
             if is_imported:
                 imported_debits += amount
             elif row_type == "Gasto" and row["account"] == "Efectivo":
@@ -8828,7 +8988,8 @@ def build_monthly_control(month: str) -> dict:
         "manualCashExpenses": round(manual_cash_expenses, 2),
         "totalCredits": round(total_credits, 2),
         "totalDebits": round(total_debits, 2),
-        "remaining": round(budget - total_debits, 2),
+        "expenses": round(expenses, 2),
+        "available": month_available(budget, expenses),
         "recordCount": len(rows),
     }
 
@@ -8900,7 +9061,7 @@ def build_dashboard(month: str) -> dict:
         "transfers": transfers,
         "initialBalance": round(initial_balance, 2),
         "balance": income - expenses - savings,
-        "available": round(initial_balance + income - expenses - savings, 2),
+        "available": month_available(initial_balance, expenses),
         "savingsRate": savings / income if income else 0,
         "byCategory": sorted(by_category.items(), key=lambda x: x[1], reverse=True),
         "byAccount": sorted(by_account.items(), key=lambda x: x[0]),
@@ -9632,7 +9793,8 @@ def build_transactions_xlsx(dashboard: dict, month: str) -> bytes:
         {"values": []},
         {"values": ["Ingresos", "Gastos", "Ahorro", "Disponible"], "style": 2},
         {
-            "values": [dashboard["income"], dashboard["expenses"], dashboard["savings"], dashboard["available"]],
+            "values": [dashboard["income"], dashboard["expenses"], dashboard["savings"],
+                       "Sin definir" if dashboard["available"] is None else dashboard["available"]],
             "styles": [4, 5, 3, 3],
         },
         {"values": []},
