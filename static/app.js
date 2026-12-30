@@ -895,7 +895,12 @@ function renderMonthlyControl() {
   const budget = Number(data.budget || 0);
   $("monthlyBudgetKpi").textContent = availableText(data.available);
   $("monthlyDebitKpi").textContent = fmtMoney.format(Number(data.expenses || 0));
-  $("monthlyBudgetAmount").value = Number.isFinite(budget) ? budget.toFixed(2) : "0.00";
+  $("monthlyBudgetAmount").value = budget > 0 ? budget.toFixed(2) : "";
+  const suggestion = data.suggestedBudget;
+  $("monthlyBudgetSuggestion").hidden = !suggestion;
+  if (suggestion) {
+    $("monthlyBudgetSuggestion").textContent = `Usar ${fmtMoney.format(suggestion.amount)}, como en ${longMonthLabel(suggestion.month)}`;
+  }
   $("monthlyBudgetCard").classList.toggle("negative", Number(data.available || 0) < 0);
 }
 
@@ -1004,7 +1009,7 @@ function renderDashboard() {
   );
   $("transactionsBody").innerHTML =
     movementsThisSection.length === 0
-      ? emptyRow(9, { icon: "inbox", title: "Aún no hay movimientos en este mes", text: "Registra un gasto en efectivo o importa un estado de cuenta. Si esperabas ver datos, revisa el mes en el selector de arriba.", actions: [{ label: "Registrar gasto", type: "focus", target: "cashExpenseDescription", primary: true }] })
+      ? emptyRow(9, { icon: "inbox", title: "Aún no hay movimientos en este mes", text: "Registra un gasto o importa un estado de cuenta. Si esperabas ver datos, revisa el mes en el selector de arriba.", actions: [{ label: "Registrar", type: "click", target: "quickAddBtn", primary: true }] })
       : filteredTransactions.length === 0
         ? emptyRow(9, { icon: "search", title: "No encontramos movimientos", text: "Prueba con otra palabra o quita los filtros.", actions: [{ label: "Limpiar búsqueda y filtros", type: "clear", target: "transactionsSearch,transactionsTypeFilter,transactionsCategoryFilter,transactionsAccountFilter,transactionsOriginFilter" }] })
         : pagedTransactions
@@ -1294,6 +1299,12 @@ function renderDashboardExtras() {
   renderDashboardRecurring();
 }
 
+// «noviembre de 2026», para textos corridos.
+function longMonthLabel(month) {
+  const [year, number] = month.split("-").map(Number);
+  return new Intl.DateTimeFormat("es-GT", { month: "long", year: "numeric" }).format(new Date(year, number - 1, 1));
+}
+
 function reportMonthLabel(month) {
   if (!month) return "";
   const [year, monthNumber] = month.split("-").map(Number);
@@ -1421,6 +1432,7 @@ function renderDashboardLayout() {
   });
   $("dashboardKpis").hidden = !Object.values(visible).some(Boolean);
   $("initialBalanceRow").hidden = !data.initialBalance;
+  $("setBudgetBtn").hidden = Boolean(data.initialBalance);
 
   $("dashboardDuePanel").hidden = !started && !projects.length && !(state.dueSoon?.items || []).length;
   $("dashboardBankPanel").hidden = !(data.byBank || []).length;
@@ -3055,9 +3067,28 @@ async function showEditTransaction(transactionId) {
   form.elements.amount.value = tx.amount;
   form.elements.usdAmount.value = tx.usd_amount || "";
   form.elements.description.value = tx.description;
+  form.dataset.categoryLocked = tx.category_locked ? "1" : "";
+  form.dataset.category = tx.category;
+  form.dataset.type = tx.type;
+  $("editTransactionStatus").textContent = "";
+  syncEditCategory();
   syncEditUsdField();
   openModal("editTransactionModal");
 }
+
+// Los movimientos de otras secciones (ahorros, casa, boda, proyectos) conservan la categoria del sistema.
+function syncEditCategory() {
+  const form = $("editTransactionForm");
+  const type = form.elements.type.value;
+  const select = form.elements.category;
+  const locked = Boolean(form.dataset.categoryLocked) || type === "Ahorro";
+  $("editCategoryField").hidden = locked;
+  select.disabled = locked; // deshabilitado no se envia
+  const names = importCategories(type);
+  const other = type === "Ingreso" ? "Otros ingresos" : type === "Gasto" ? "Otros gastos" : names[0];
+  select.innerHTML = optionList(names, type === form.dataset.type ? form.dataset.category : other);
+}
+$("editTransactionForm").elements.type.addEventListener("change", syncEditCategory);
 
 // Los dolares se muestran si el movimiento ya los tiene o si la cuenta es en dolares.
 function syncEditUsdField() {
@@ -3690,6 +3721,133 @@ $("monthlyBudgetForm").addEventListener("submit", async (event) => {
   } catch (error) {
     $("monthlyBudgetStatus").textContent = readableError(error);
   }
+});
+
+$("monthlyBudgetSuggestion").addEventListener("click", () => {
+  const suggestion = state.monthlyControl?.suggestedBudget;
+  if (!suggestion) return;
+  $("monthlyBudgetAmount").value = suggestion.amount;
+  $("monthlyBudgetForm").requestSubmit();
+});
+
+// «+ Registrar»: gasto o ingreso de cualquier cuenta desde cualquier pantalla. Recuerda la ultima cuenta y
+// categoria de cada tipo en este navegador, por usuario.
+let quickType = "Gasto";
+const quickKey = () => `finanzas-quick:${state.profile?.username || ""}`;
+
+function quickMemory() {
+  try {
+    return JSON.parse(localStorage.getItem(quickKey())) || {};
+  } catch (error) {
+    return {};
+  }
+}
+
+function quickSaving() {
+  const [, id] = $("quickAddForm").elements.account.value.match(/^ahorro:(\d+)$/) || [];
+  return id ? (state.ahorros?.ahorros || []).find((item) => String(item.id) === id) : null;
+}
+
+function setQuickType(type) {
+  quickType = type;
+  document.querySelectorAll("[data-quick-type]").forEach((button) => {
+    const active = button.dataset.quickType === type;
+    button.classList.toggle("active", active);
+    button.setAttribute("aria-pressed", String(active));
+  });
+  const form = $("quickAddForm");
+  const memory = quickMemory()[type] || {};
+  const savings = (state.ahorros?.ahorros || []).filter((item) => item.type === "Ahorro");
+  // La cuenta de ahorro se elige como ahorro: anotada como cuenta comun, su saldo no cambiaria.
+  const covered = savings.some((item) => item.account === roleAccount("savings")) ? roleAccount("savings") : "";
+  const accounts = state.meta.accounts.filter((name) => name === "Efectivo" || name !== covered);
+  const fallback = type === "Ingreso" && accounts.includes(roleAccount("main")) ? roleAccount("main") : "Efectivo";
+  form.elements.account.innerHTML =
+    optionList(accounts, accounts.includes(memory.account) ? memory.account : fallback) +
+    (savings.length
+      ? `<optgroup label="Tus ahorros">${savings.map((item) => `<option value="ahorro:${item.id}">${escapeHtml(item.name)}</option>`).join("")}</optgroup>`
+      : "");
+  // Las ventas de dolares piden tipo de cambio: van en su propia seccion.
+  const categories = importCategories(type).filter((name) => name !== "Venta USD");
+  const other = type === "Ingreso" ? "Otros ingresos" : "Otros gastos";
+  form.elements.category.innerHTML = optionList(categories, categories.includes(memory.category) ? memory.category : other);
+  $("quickAccountLabel").textContent = type === "Ingreso" ? "¿Dónde lo recibiste?" : "¿Con qué pagaste?";
+  syncQuickAccount();
+}
+
+function syncQuickAccount() {
+  const saving = quickSaving();
+  $("quickCategoryField").hidden = Boolean(saving);
+  let hint = "";
+  if (saving && quickType === "Gasto") hint = "Se anota como retiro: baja el saldo de tu ahorro y no se resta de tu disponible del mes.";
+  else if (saving) hint = "Se anota como aporte a tu ahorro, no como ingreso.";
+  else if (quickType === "Ingreso" && state.jobs?.jobs?.length) hint = "Si es un pago que ya registraste en Trabajos, no lo repitas aquí.";
+  $("quickAddHint").textContent = hint;
+  $("quickAddHint").hidden = !hint;
+}
+
+$("quickAddBtn").addEventListener("click", () => {
+  const form = $("quickAddForm");
+  form.reset();
+  form.elements.date.value = todayLocalIso();
+  $("quickAddStatus").textContent = "";
+  setQuickType("Gasto");
+  openModal("quickAddModal");
+  form.elements.amount.focus();
+});
+document.querySelectorAll("[data-quick-type]").forEach((button) => {
+  button.addEventListener("click", () => setQuickType(button.dataset.quickType));
+});
+$("quickAddForm").elements.account.addEventListener("change", syncQuickAccount);
+$("quickAddModal").addEventListener("keydown", (event) => {
+  if (event.key === "Escape") closeModals();
+});
+
+$("quickAddForm").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const more = event.submitter?.value === "more";
+  const saving = quickSaving();
+  const type = quickType;
+  const data = new FormData(form);
+  if (saving) {
+    data.set("direction", type === "Ingreso" ? "Entrada" : "Salida");
+    data.delete("category");
+    data.delete("account");
+  } else {
+    data.set("type", type);
+    if (!data.get("description").trim()) data.set("description", data.get("category"));
+  }
+  $("quickAddStatus").textContent = "Guardando...";
+  try {
+    await api(saving ? `/api/ahorros/${saving.id}/movements` : "/api/transactions", { method: "POST", body: data });
+  } catch (error) {
+    $("quickAddStatus").textContent = readableError(error);
+    return;
+  }
+  if (!saving) {
+    const memory = { ...quickMemory(), [type]: { account: data.get("account"), category: data.get("category") } };
+    localStorage.setItem(quickKey(), JSON.stringify(memory));
+  }
+  const month = data.get("date").slice(0, 7);
+  const label = saving ? (type === "Ingreso" ? "Aporte guardado" : "Retiro guardado") : `${type} guardado`;
+  $("quickAddStatus").textContent = "";
+  if (month === $("monthInput").value) toast(`${label}.`);
+  else {
+    // Si no, parece que no se guardo: la pantalla muestra otro mes.
+    toast(`${label} en ${longMonthLabel(month)}.`, {
+      actionLabel: "Ver ese mes",
+      onAction: () => {
+        $("monthInput").value = month;
+        $("monthInput").dispatchEvent(new Event("change", { bubbles: true }));
+      },
+    });
+  }
+  if (more) {
+    ["amount", "description", "attachment"].forEach((name) => { form.elements[name].value = ""; });
+    form.elements.amount.focus();
+  } else closeModals();
+  await Promise.all([refreshMonthlyData(), loadReports()]);
 });
 
 $("cashExpenseForm").addEventListener("submit", async (event) => {
@@ -5080,14 +5238,20 @@ $("editTransactionForm").addEventListener("submit", async (event) => {
   const data = Object.fromEntries(new FormData(form).entries());
   const transactionId = data.id;
   delete data.id;
-  await api(`/api/transactions/${transactionId}`, {
-    method: "PUT",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(data),
-  });
+  $("editTransactionStatus").textContent = "Guardando...";
+  try {
+    await api(`/api/transactions/${transactionId}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(data),
+    });
+  } catch (error) {
+    $("editTransactionStatus").textContent = readableError(error);
+    return;
+  }
   closeModals();
   toast("Movimiento actualizado.");
-  await refreshMonthlyData();
+  await Promise.all([refreshMonthlyData(), loadReports()]);
 });
 
 $("confirmDeleteBtn").addEventListener("click", async () => {

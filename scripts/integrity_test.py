@@ -148,4 +148,24 @@ writer.write(locked)
 for content, text in ((b"no soy un pdf", "dañado"), (locked.getvalue(), "contraseña")):
     rejected(form("/api/import", {"bank": "GYT", "account": "Efectivo"}, file=("estado.pdf", content)), text)
 print("6) PDF dañado o con contraseña: mensaje claro OK")
+
+# 7) La categoria se puede corregir, salvo en movimientos que nacen en otra seccion
+tx = add(amount=25, category="Transporte")[1]["id"]
+change = lambda tx_id, **data: req("PUT", f"/api/transactions/{tx_id}", {"type": "Gasto", "account": "Efectivo", "date": DAY, "amount": 25, "description": "x", **data})
+read = lambda tx_id: req("GET", f"/api/transactions/{tx_id}")[1]
+assert change(tx, category="Salud")[0] == 200 and read(tx)["category"] == "Salud" and not read(tx)["category_locked"]
+assert change(tx)[0] == 200 and read(tx)["category"] == "Salud"
+form("/api/house/payments", {"amount": "25", "paymentDate": DAY, "account": "Efectivo"})
+with server.db_connection() as conn:
+    house = conn.execute("SELECT id FROM transactions WHERE category='Pago casa'").fetchone()["id"]
+for linked in (out, house):
+    old = read(linked)
+    assert old["category_locked"] and change(linked, category="Salud")[0] == 200 and read(linked)["category"] == old["category"]
+print("7) Categoria editable, sin romper ahorros ni pagos de la casa OK")
+
+# 8) Un mes sin monto sugiere el ultimo usado y no lo guarda solo
+control = lambda month: req("GET", f"/api/monthly-control?month={month}")[1]
+assert control("2027-02")["suggestedBudget"] == {"month": "2026-12", "amount": 7000} and control("2027-02")["budget"] == 0
+assert control("2026-12")["suggestedBudget"] is None and control("2026-11")["suggestedBudget"] is None
+print("8) Monto sugerido del mes anterior OK")
 print("TODO OK")

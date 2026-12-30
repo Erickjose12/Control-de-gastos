@@ -207,6 +207,10 @@
                 <path d="M4 7h16M4 12h16M4 17h16" />
               </svg>
             </button>
+            <button id="quickAddBtn" class="primary quick-add" type="button" title="Registrar un gasto o un ingreso">
+              <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+              Registrar
+            </button>
             <div class="topbar-user">
               <button id="profileChip" class="profile-chip" type="button" aria-label="Mi perfil" title="Mi perfil">
                 <span id="profileAvatar" class="avatar" aria-hidden="true">?</span>
@@ -250,7 +254,7 @@
             </div>
             <div class="start-steps">
               <button type="button" data-empty-action="focus" data-empty-target="monthlyBudgetAmount"><strong>Anota tu dinero del mes</strong><span>Cuánto tienes disponible para gastar.</span></button>
-              <button type="button" data-empty-action="focus" data-empty-target="cashExpenseDescription"><strong>Registra un gasto</strong><span>Lo que pagas en efectivo.</span></button>
+              <button type="button" data-empty-action="click" data-empty-target="quickAddBtn"><strong>Registra un gasto o ingreso</strong><span>De cualquier cuenta o en efectivo.</span></button>
               <button type="button" data-empty-action="focus" data-empty-target="debtNewBtn"><strong>Agrega una tarjeta o préstamo</strong><span>Para avisarte antes de que venza.</span></button>
               <button type="button" data-empty-action="click" data-empty-target="accountImportBtn"><strong>Importa un estado de cuenta</strong><span>PDF, Excel o CSV de tu banco.</span></button>
             </div>
@@ -273,6 +277,7 @@
               <span>Disponible para gastar</span>
               <strong id="balanceKpi">Q0.00</strong>
               <div id="initialBalanceRow" class="kpi-initial">De tu monto del mes: <em id="initialBalanceKpi">Q0.00</em></div>
+              <button id="setBudgetBtn" class="ghost kpi-action" type="button" data-empty-action="focus" data-empty-target="monthlyBudgetAmount" hidden>Definir monto</button>
             </article>
             <article class="kpi accent-blue" data-kpi="net">
               <span>Balance neto del mes</span>
@@ -407,6 +412,7 @@
                   <input id="monthlyBudgetAmount" name="amount" type="number" min="0" step="0.01" placeholder="0.00" />
                 </label>
                 <button class="primary" type="submit">Guardar monto</button>
+                <button id="monthlyBudgetSuggestion" class="ghost" type="button" hidden></button>
                 <p id="monthlyBudgetStatus" class="status"></p>
               </form>
             </section>
@@ -1758,6 +1764,52 @@
       </section>
     </div>
 
+    <div id="quickAddModal" class="modal" hidden>
+      <div class="modal-backdrop" data-close-modal></div>
+      <section class="modal-card small" role="dialog" aria-modal="true" aria-labelledby="quickAddTitle">
+        <div class="modal-head">
+          <h2 id="quickAddTitle">Registrar</h2>
+          <button class="icon-button" type="button" data-close-modal aria-label="Cerrar">X</button>
+        </div>
+        <form id="quickAddForm" class="modal-form" enctype="multipart/form-data">
+          <div class="segmented wide-field quick-type" role="group" aria-label="Qué vas a registrar">
+            <button type="button" data-quick-type="Gasto" class="active" aria-pressed="true">Gasto</button>
+            <button type="button" data-quick-type="Ingreso" aria-pressed="false">Ingreso</button>
+          </div>
+          <label>
+            Monto Q
+            <input name="amount" type="number" inputmode="decimal" min="0.01" step="0.01" placeholder="0.00" required />
+          </label>
+          <label>
+            Fecha
+            <input name="date" type="date" required />
+          </label>
+          <label class="wide-field">
+            <span id="quickAccountLabel">¿Con qué pagaste?</span>
+            <select name="account"></select>
+          </label>
+          <label id="quickCategoryField" class="wide-field">
+            Categoría
+            <select name="category"></select>
+          </label>
+          <label class="wide-field">
+            Descripción (opcional)
+            <input name="description" type="text" maxlength="75" />
+          </label>
+          <label class="wide-field">
+            Comprobante (opcional)
+            <input name="attachment" type="file" accept=".pdf,.png,.jpg,.jpeg,.jfif,.webp,.gif,.bmp,.tif,.tiff,.heic,.heif,application/pdf,image/*" />
+          </label>
+          <p id="quickAddHint" class="wide-field quick-hint" hidden></p>
+          <p id="quickAddStatus" class="status wide-field" role="status"></p>
+          <div class="modal-actions form-actions">
+            <button class="ghost" type="submit" value="more">Guardar y agregar otro</button>
+            <button class="primary" type="submit">Guardar</button>
+          </div>
+        </form>
+      </section>
+    </div>
+
     <div id="editTransactionModal" class="modal" hidden>
       <div class="modal-backdrop" data-close-modal></div>
       <section class="modal-card" role="dialog" aria-modal="true" aria-labelledby="editTransactionTitle">
@@ -1783,6 +1835,10 @@
             Monto Q
             <input name="amount" type="number" min="0.01" step="0.01" required />
           </label>
+          <label id="editCategoryField">
+            Categoría
+            <select name="category"></select>
+          </label>
           <label id="editUsdField" hidden>
             Monto USD
             <input name="usdAmount" type="number" min="0" step="0.01" placeholder="Opcional" />
@@ -1791,6 +1847,7 @@
             Descripción
             <input name="description" type="text" maxlength="75" required />
           </label>
+          <p id="editTransactionStatus" class="status wide-field" role="status"></p>
           <div class="modal-actions form-actions">
             <button class="ghost" type="button" data-close-modal>Cancelar</button>
             <button class="primary" type="submit">Guardar cambios</button>

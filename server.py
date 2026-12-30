@@ -1301,6 +1301,14 @@ def suggest_type(description: str, signed_amount: float, product: str = "") -> s
     return "Gasto"
 
 
+def category_locked(row: sqlite3.Row) -> bool:
+    """Movimientos que nacen en otra seccion (ahorros, casa, boda, proyectos): su categoria la pone el sistema."""
+    return (
+        any(row[key] is not None for key in ("ahorro_id", "fund_id", "project_expense_id"))
+        or row["category"] in (HOUSE_PAYMENT_CATEGORY, WEDDING_PAYMENT_CATEGORY, PROJECT_PAYMENT_CATEGORY)
+    )
+
+
 def default_category_for_type(tx_type: str, account: str = "") -> str:
     if tx_type == "Venta USD":
         return "Venta USD"
@@ -5523,7 +5531,7 @@ class App(BaseHTTPRequestHandler):
                 if row is None:
                     self.send_error(404, "Movimiento no encontrado")
                 else:
-                    self.send_json(rowdict(row))
+                    self.send_json({**rowdict(row), "category_locked": category_locked(row)})
         elif path == "/api/monthly-control":
             month = query.get("month", [datetime.now().strftime("%Y-%m")])[0]
             self.send_json(build_monthly_control(month))
@@ -6460,7 +6468,7 @@ class App(BaseHTTPRequestHandler):
             return
         with db_connection() as conn:
             old_row = conn.execute(
-                "SELECT debt_id, ahorro_id, type, amount, usd_amount, category, account, project_expense_id "
+                "SELECT debt_id, ahorro_id, fund_id, type, amount, usd_amount, category, account, project_expense_id "
                 "FROM transactions WHERE id=?",
                 (transaction_id,),
             ).fetchone()
@@ -6470,9 +6478,10 @@ class App(BaseHTTPRequestHandler):
                 # un movimiento "ahorrado" que no aparece en ninguna cuenta de Ahorros.
                 tx_type = "Transferencia"
             account = body.get("account", "Otro")
-            # La ventana de edicion no manda categoria: se conserva mientras no cambie el tipo.
+            # Sin categoria en el envio, se conserva mientras no cambie el tipo.
             same_type = old_row is not None and old_row["type"] == tx_type
-            category = body.get("category") or (
+            wanted = None if old_row is not None and category_locked(old_row) else body.get("category")
+            category = wanted or (
                 old_row["category"] if same_type else default_category_for_type(tx_type, account)
             )
             description = (body.get("description", "").strip() or "Movimiento manual")[:75]
@@ -8946,6 +8955,11 @@ def build_monthly_control(month: str) -> dict:
             "SELECT amount FROM monthly_budgets WHERE month = ?",
             (month,),
         ).fetchone()
+        # Mes sin monto: se ofrece el ultimo que la persona uso. Solo es una sugerencia, no se guarda sola.
+        last_budget = conn.execute(
+            "SELECT month, amount FROM monthly_budgets WHERE month < ? AND amount > 0 ORDER BY month DESC LIMIT 1",
+            (month,),
+        ).fetchone()
         all_rows = conn.execute(
             "SELECT type, account, amount, source_import_id, ahorro_id, fund_id FROM transactions WHERE substr(date, 1, 7) = ?",
             (month,),
@@ -8983,6 +8997,7 @@ def build_monthly_control(month: str) -> dict:
     return {
         "month": month,
         "budget": round(budget, 2),
+        "suggestedBudget": rowdict(last_budget) if last_budget and budget <= 0 else None,
         "importedCredits": round(imported_credits, 2),
         "importedDebits": round(imported_debits, 2),
         "manualCashExpenses": round(manual_cash_expenses, 2),

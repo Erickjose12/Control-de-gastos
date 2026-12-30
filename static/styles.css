@@ -5802,3 +5802,68 @@ button[aria-busy="true"] {
   opacity: 0.6;
   cursor: progress;
 }
+
+/* «+ Registrar»: en el encabezado; en pantallas chicas flota abajo para tenerlo siempre a mano. */
+.quick-add {
+  align-items: center;
+  align-self: center;
+  display: inline-flex;
+  gap: 6px;
+  margin-left: auto;
+}
+
+.quick-type button {
+  flex: 1;
+  min-height: 40px;
+}
+
+.quick-hint {
+  color: var(--muted);
+  font-size: 13px;
+  margin: 0;
+}
+
+.kpi-action {
+  margin-top: 8px;
+}
+
+.monthly-budget-form #monthlyBudgetSuggestion {
+  grid-column: 1 / -1;
+  justify-self: start;
+}
+
+.monthly-budget-form #monthlyBudgetSuggestion[hidden],
+.kpi-action[hidden] {
+  display: none;
+}
+
+@media (max-width: 980px) {
+  .topbar {
+    backdrop-filter: none; /* con filtro, el boton fijo se ubicaria respecto al encabezado */
+  }
+
+  .quick-add {
+    border-radius: 999px;
+    bottom: calc(16px + env(safe-area-inset-bottom));
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.32);
+    min-height: 50px;
+    padding: 0 20px;
+    position: fixed;
+    right: 16px;
+    z-index: 15;
+  }
+
+  main.app {
+    padding-bottom: 88px;
+  }
+
+  .toast-region {
+    bottom: 80px;
+  }
+}
+
+@media print {
+  .quick-add {
+    display: none;
+  }
+}
