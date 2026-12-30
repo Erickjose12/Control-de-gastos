@@ -84,15 +84,21 @@ with server.use_account(mid):
 assert {k for k, v in counts.items() if v} <= {"profile", "app_settings", "wedding_settings"}, counts
 for path in ("/api/wedding", "/api/dashboard?month=2026-12", "/api/dashboard/due-soon", "/api/transactions/export", "/api/ahorros", "/api/debts", "/api/reports?month=2026-12"):
     st, body = maria.req("GET", path); assert "SECRETO" not in str(body) and "123.45" not in str(body), (path, body)
-assert prof["preferences"] == {"theme": None, "navOrder": None}, prof["preferences"]
+assert prof["preferences"] == {"theme": None, "navOrder": None, "hiddenViews": []}, prof["preferences"]
 order = ["jobsView", "dashboardView"]
+for who in (owner, maria):  # todos ven todos los bancos definidos, tambien el dueño
+    for path in ("/api/meta", "/api/debts/state", "/api/ahorros/state"):
+        banks = who.req("GET", path)[1]["banks"]
+        assert set(server.BANK_CHOICES) <= set(banks), (path, banks)
 assert owner.req("PUT", "/api/preferences", {"theme": "light", "navOrder": order})[0] == 200
 assert maria.req("PUT", "/api/preferences", {"theme": "dark"})[0] == 200
-assert owner.req("GET", "/api/profile")[1]["preferences"] == {"theme": "light", "navOrder": order}
-assert maria.req("GET", "/api/profile")[1]["preferences"] == {"theme": "dark", "navOrder": None}
+assert maria.req("PUT", "/api/preferences", {"hiddenViews": ["jobsView"]})[0] == 200
+assert owner.req("GET", "/api/profile")[1]["preferences"] == {"theme": "light", "navOrder": order, "hiddenViews": []}
+assert maria.req("GET", "/api/profile")[1]["preferences"] == {"theme": "dark", "navOrder": None, "hiddenViews": ["jobsView"]}
+assert owner.req("PUT", "/api/preferences", {"hiddenViews": ["summaryView"]})[0] == 400
 for bad_prefs in ({"theme": "azul"}, {"theme": None}, {"navOrder": ["<script>"]}, {"navOrder": ["a", "a"]}, {"navOrder": "x"}):
     assert owner.req("PUT", "/api/preferences", bad_prefs)[0] == 400, bad_prefs
-assert owner.req("PUT", "/api/preferences", {"navOrder": None})[1]["preferences"] == {"theme": "light", "navOrder": None}
+assert owner.req("PUT", "/api/preferences", {"navOrder": None})[1]["preferences"] == {"theme": "light", "navOrder": None, "hiddenViews": []}
 assert Client("10.0.0.50").req("PUT", "/api/preferences", {"theme": "light"})[0] == 401
 print("2) cuenta nueva vacia: nada del dueño (ni datos viejos de boda) OK")
 

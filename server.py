@@ -52,6 +52,7 @@ TRANSACTION_FILES = DATA / "transaction_files"
 DEBT_FILES = DATA / "debt_files"
 JOB_FILES = DATA / "job_files"
 PROFILE_FILES = DATA / "profile_files"
+PROJECT_FILES = DATA / "project_files"
 DEMO_MODE = os.environ.get("FINANZAS_DEMO", "").lower() in {"1", "true", "yes", "demo"}
 EXCHANGE_RATE_URL = "https://open.er-api.com/v6/latest/USD"
 DEFAULT_USD_GTQ_RATE = 7.8
@@ -160,10 +161,22 @@ WEDDING_CATEGORIES = [
     "Otro",
 ]
 DEBT_TYPES = ["Tarjeta de credito", "Prestamo", "Otro pago"]
-DEBT_BANKS = ["Banrural", "GYT", "BAC", "Banco Industrial", "Banco Promerica"]
 DEBT_PAYMENT_CATEGORY = "Pago tarjeta"
 HOUSE_PAYMENT_CATEGORY = "Pago casa"
 WEDDING_PAYMENT_CATEGORY = "Pago boda"
+
+# Secciones de proyecto con presupuesto que cada quien crea. El tipo es libre: estos solo sugieren categorias.
+PROJECT_PAYMENT_CATEGORY = "Pago proyecto"
+PROJECT_KINDS = {
+    "viaje": ("Viaje o vacaciones", ["Boletos", "Hospedaje", "Alimentación", "Transporte", "Actividades", "Otro"]),
+    "obra": ("Construcción o remodelación", ["Materiales", "Mano de obra", "Muebles", "Permisos", "Herramientas", "Otro"]),
+    "estudios": ("Estudios o colegiatura", ["Inscripción", "Colegiatura", "Libros y útiles", "Uniforme", "Transporte", "Otro"]),
+    "evento": ("Evento o celebración", ["Lugar", "Comida y bebida", "Decoración", "Invitaciones", "Música", "Fotografía", "Vestuario", "Otro"]),
+    "vehiculo": ("Vehículo", ["Enganche", "Cuota", "Seguro", "Mantenimiento", "Repuestos", "Trámites", "Otro"]),
+    "otro": ("Otro proyecto", ["General", "Otro"]),
+}
+PROJECT_ICONS = ("folder", "plane", "hammer", "book", "gift", "car", "heart", "home", "paw", "phone")
+MAX_PROJECTS = 15
 JOB_CONCEPTS = ["Sueldo mensual", "Aguinaldo", "Bono 14", "Otro"]
 JOB_CURRENCIES = ["GTQ", "USD"]
 WEDDING_SAMPLE_EXPENSES = [
@@ -609,6 +622,40 @@ def init_db() -> None:
         ensure_column(conn, "imports", "usd_amount", "REAL")
         ensure_column(conn, "imports", "rule_key", "TEXT")
         ensure_column(conn, "imports", "edited", "INTEGER")
+        ensure_column(conn, "imports", "code", "TEXT")
+        # AUTOINCREMENT: un gasto nuevo no debe heredar los abonos de uno eliminado.
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS projects (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              name TEXT NOT NULL,
+              icon TEXT NOT NULL,
+              kind TEXT NOT NULL,
+              budget REAL NOT NULL DEFAULT 0,
+              created_at TEXT NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS project_expenses (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              project_id INTEGER NOT NULL,
+              date TEXT NOT NULL DEFAULT '',
+              description TEXT NOT NULL,
+              category TEXT NOT NULL,
+              vendor TEXT NOT NULL DEFAULT '',
+              amount REAL NOT NULL,
+              attachment_name TEXT,
+              attachment_path TEXT,
+              attachment_mime TEXT,
+              created_at TEXT NOT NULL
+            )
+            """
+        )
+        # El abono de un proyecto es un movimiento normal que apunta a su gasto.
+        ensure_column(conn, "transactions", "project_expense_id", "INTEGER")
+        ensure_column(conn, "transactions_trash", "project_expense_id", "INTEGER")
         ensure_column(conn, "transactions", "debt_id", "INTEGER")
         ensure_column(conn, "debts", "balance_usd", "REAL")
         ensure_column(conn, "debts", "credit_limit_usd", "REAL")
@@ -1503,7 +1550,7 @@ STATEMENT_MONTHS = {
     "JUL": 7, "AGO": 8, "AUG": 8, "SEP": 9, "SET": 9, "OCT": 10, "NOV": 11, "DIC": 12, "DEC": 12,
 }
 STATEMENT_DATE = (
-    r"(?:\d{4}-\d{2}-\d{2}|\d{1,2}[/-]\d{1,2}[/-](?:\d{4}|\d{2})|"
+    r"(?:\d{4}[-/]\d{2}[-/]\d{2}|\d{1,2}[/-]\d{1,2}[/-](?:\d{4}|\d{2})|"
     r"\d{1,2}[/ -](?:ENE|JAN|FEB|MAR|ABR|APR|MAY|JUN|JUL|AGO|AUG|SEP|SET|OCT|NOV|DIC|DEC)[A-Z]*\.?[/ -](?:\d{4}|\d{2}))"
     r"(?![\d/])"
 )
@@ -1531,7 +1578,8 @@ COLUMN_ALIASES = {
                     "nombre del establecimiento", "transaccion", "movimiento"),
     "debit": ("debito", "debitos", "cargo", "cargos", "retiro", "retiros", "debe"),
     "credit": ("credito", "creditos", "abono", "abonos", "deposito", "depositos", "haber"),
-    "amount": ("monto", "amount", "importe", "valor"),
+    "amount": ("monto", "amount", "importe", "valor", "quetzales", "monto quetzales", "monto en quetzales"),
+    "usd": ("dolares", "monto dolares", "monto en dolares", "us$", "monto us$", "usd", "monto usd"),
     "balance": ("saldo", "balance"),
     "document": ("documento", "no. documento", "no documento", "doc", "referencia", "no. referencia"),
 }
@@ -1547,7 +1595,7 @@ def parse_statement_date(value) -> str:
     """Fecha de un estado de cuenta en formato AAAA-MM-DD; "" si no es una fecha."""
     text = str(value).strip()
     year = month = day = 0
-    if match := re.match(r"(\d{4})-(\d{1,2})-(\d{1,2})", text):
+    if match := re.match(r"(\d{4})[-/](\d{1,2})[-/](\d{1,2})", text):
         year, month, day = (int(part) for part in match.groups())
     elif match := re.match(r"(\d{1,2})[/-](\d{1,2})[/-](\d{4}|\d{2})(?!\d)", text):
         day, month, year = (int(part) for part in match.groups())
@@ -1635,11 +1683,12 @@ def statement_row(source_name, bank, product, account, document, date, descripti
 
 
 def convert_dollars(rows: list[dict], exchange_rate: float) -> list[dict]:
-    """Los movimientos se guardan en quetzales; el monto original queda en usd_amount."""
+    """Los movimientos se guardan en quetzales; el monto original queda en usd_amount.
+
+    El saldo de la fila se deja como lo trae el estado (en dolares): solo se muestra."""
     for row in rows:
         row["usd_amount"] = row["amount"]
         row["amount"] = round(row["amount"] * exchange_rate, 2)
-        row["balance"] = None
         row["notes"] += f" - USD convertido con TC {exchange_rate:.4f}"
     return rows
 
@@ -1655,6 +1704,17 @@ def statement_columns(text: str) -> dict | None:
                 "debit_first": debit.start() < credit.start(),
                 "balance": bool(re.search(r"\b(saldo|balance)\b", words)),
             }
+    return None
+
+
+def dual_currency_columns(text: str) -> dict | None:
+    """Tarjetas con una columna en quetzales y otra en dolares: cual va de ultima."""
+    for line in text.splitlines():
+        words = plain_header(line)
+        quetzales = re.search(r"\b(quetzales|gtq|monto q)\b", words)
+        dollars = re.search(r"\b(dolares|usd|us\$)", words)
+        if quetzales and dollars and re.search(r"fecha|descripcion|concepto|detalle|comercio", words):
+            return {"dollars_last": dollars.start() > quetzales.start()}
     return None
 
 
@@ -1735,8 +1795,27 @@ def parse_generic_pdf(
     if movements and movements[0][1] > movements[-1][1]:
         movements.reverse()
 
-    rows = []
+    has_code = any(
+        re.search(r"\bcodigo\b", line) and re.search(r"\bdescripcion\b", line)
+        for line in plain_header(text).splitlines()
+    )
+    dual = None if columns else dual_currency_columns(text)
+    entries = []
     for document, date, description, amounts in movements:
+        if dual and len(amounts) >= 2:
+            # Cada columna con monto es un movimiento; la que va en cero no cuenta.
+            pair = amounts[-2:] if dual["dollars_last"] else amounts[-2:][::-1]
+            entries += [
+                (document, date, description, [token], is_dollar)
+                for token, is_dollar in zip(pair, (False, True))
+                if statement_amount(token)
+            ]
+        else:
+            entries.append((document, date, description, amounts, False))
+
+    rows = []
+    dollar_rows = []
+    for document, date, description, amounts, is_dollar in entries:
         values = [statement_amount(token) or 0.0 for token in amounts]
         signed = balance = None
         debit = credit = None
@@ -1770,10 +1849,17 @@ def parse_generic_pdf(
             previous = balance
         if not signed:
             continue
-        rows.append(
-            statement_row(source_name, bank, product, account, document, date, description, signed, balance, "Extraido de PDF")
+        row = statement_row(
+            source_name, bank, product, account, document, date, description, signed, balance, "Extraido de PDF"
         )
-    if statement_currency(text, currency_account(product, account)) == "USD":
+        code = re.match(r"([A-Z]{2,3})\s+\S", description) if has_code else None
+        row["code"] = code.group(1) if code else None
+        rows.append(row)
+        if is_dollar:
+            dollar_rows.append(row)
+    if dual:
+        convert_dollars(dollar_rows, exchange_rate)
+    elif statement_currency(text, currency_account(product, account)) == "USD":
         convert_dollars(rows, exchange_rate)
     return rows
 
@@ -1949,6 +2035,16 @@ def guess_columns(headers: list[str]) -> dict:
     guess: dict = {}
     used: set[int] = set()
     for exact in (True, False):
+        if not exact:
+            # "Valor Debito" o "Monto Credito" son de debito o credito, no un monto unico.
+            for field, word in (("debit", r"\b(debitos?|cargos?|retiros?)\b"), ("credit", r"\b(creditos?|abonos?|depositos?)\b")):
+                if field in guess:
+                    continue
+                for index, header in enumerate(cleaned):
+                    if index not in used and re.search(word, header) and not header.startswith(("fecha", "saldo")):
+                        guess[field] = index
+                        used.add(index)
+                        break
         for field, aliases in COLUMN_ALIASES.items():
             if field in guess:
                 continue
@@ -1987,7 +2083,7 @@ def clean_mapping(raw, columns: int) -> dict | None:
             mapping[field] = value
     if "date" not in mapping or "description" not in mapping:
         return None
-    if not {"debit", "credit", "amount"} & set(mapping):
+    if not {"debit", "credit", "amount", "usd"} & set(mapping):
         return None
     mapping["positive"] = "expense" if raw.get("positive") == "expense" else "income"
     return mapping
@@ -2024,6 +2120,7 @@ def table_rows(
     # El formato de CSV de este sistema puede traer estas columnas ademas de las del banco.
     extra = {name: headers.index(name) for name in ("cuenta", "banco", "producto", "categoria") if name in headers}
     rows = []
+    dollar_rows = []
     for cells in table[header_index + 1:]:
         def cell(index):
             return cells[index].strip() if index is not None and index < len(cells) else ""
@@ -2044,6 +2141,12 @@ def table_rows(
                 signed = -signed
             elif cell(mapping.get("amount")).upper().endswith("CR"):
                 signed = abs(signed)
+        dollars = False
+        if not signed and "usd" in mapping:
+            signed = statement_amount(cell(mapping["usd"])) or 0.0
+            if mapping.get("positive") == "expense":
+                signed = -signed
+            dollars = True
         if not signed:
             continue
         row = statement_row(
@@ -2061,8 +2164,12 @@ def table_rows(
         if cell(extra.get("categoria")):
             row["suggested_category"] = cell(extra["categoria"])
         rows.append(row)
+        if dollars:
+            dollar_rows.append(row)
     preamble = "\n".join(" ".join(row) for row in table[: header_index + 1])
-    if statement_currency(preamble, currency_account(product, account)) == "USD":
+    if "usd" in mapping:
+        convert_dollars(dollar_rows, exchange_rate)
+    elif statement_currency(preamble, currency_account(product, account)) == "USD":
         convert_dollars(rows, exchange_rate)
     return rows
 
@@ -2138,12 +2245,18 @@ def save_imports(rows: list[dict]) -> int:
                 """
                 INSERT INTO imports
                 (source_name, bank, product, account, document, date, description, suggested_type,
-                 suggested_category, amount, usd_amount, balance, action, notes, debt_id, rule_key, created_at)
+                 suggested_category, amount, usd_amount, balance, action, notes, debt_id, rule_key, code, created_at)
                 VALUES
                 (:source_name, :bank, :product, :account, :document, :date, :description, :suggested_type,
-                 :suggested_category, :amount, :usd_amount, :balance, :action, :notes, :debt_id, :rule_key, :created_at)
+                 :suggested_category, :amount, :usd_amount, :balance, :action, :notes, :debt_id, :rule_key, :code, :created_at)
                 """,
-                {**row, "usd_amount": row.get("usd_amount"), "created_at": now, "debt_id": row.get("debt_id")},
+                {
+                    **row,
+                    "usd_amount": row.get("usd_amount"),
+                    "code": row.get("code"),
+                    "created_at": now,
+                    "debt_id": row.get("debt_id"),
+                },
             )
             inserted += 1
     return inserted
@@ -2289,6 +2402,94 @@ def build_house_state(month: str) -> dict:
         "count": len(payments),
         "payments": payments,
         "dueDay": int(due_day_row["value"]) if due_day_row else None,
+    }
+
+
+def project_kind(value: object) -> str:
+    """Clave del tipo sugerido, o el nombre que la persona escribio. Vacio = otro proyecto."""
+    text = " ".join(str(value or "").split())
+    if not text:
+        return "otro"
+    for key, (label, _) in PROJECT_KINDS.items():
+        if text == key or text.casefold() == label.casefold():
+            return key
+    if len(text) > 40:
+        raise ValueError("El tipo de proyecto admite hasta 40 caracteres")
+    return clean_catalog_name(text)
+
+
+def list_projects() -> list[dict]:
+    with db_connection() as conn:
+        rows = conn.execute("SELECT id, name, icon, kind, budget FROM projects ORDER BY id").fetchall()
+    return [dict(row) for row in rows]
+
+
+def build_project_state(project_id: int) -> dict | None:
+    """Mismos campos que la boda; los abonos son los movimientos ligados a cada gasto."""
+    with db_connection() as conn:
+        project = conn.execute("SELECT id, name, icon, kind, budget FROM projects WHERE id=?", (project_id,)).fetchone()
+        if not project:
+            return None
+        rows = conn.execute(
+            "SELECT * FROM project_expenses WHERE project_id=? ORDER BY date='', date, id", (project_id,)
+        ).fetchall()
+        payment_rows = conn.execute(
+            """
+            SELECT t.* FROM transactions t JOIN project_expenses e ON e.id = t.project_expense_id
+            WHERE e.project_id=? ORDER BY t.date DESC, t.id DESC
+            """,
+            (project_id,),
+        ).fetchall()
+    payments: dict[int, list[dict]] = {}
+    for row in payment_rows:
+        payments.setdefault(row["project_expense_id"], []).append(
+            {
+                "id": row["id"],
+                "date": row["date"],
+                "amount": round(float(row["amount"]), 2),
+                "account": row["account"],
+                "description": row["description"],
+                "attachment_name": row["attachment_name"],
+                "attachment_mime": row["attachment_mime"],
+                "has_attachment": bool(row["attachment_path"]),
+            }
+        )
+    expenses = []
+    for row in rows:
+        amount = round(float(row["amount"]), 2)
+        paid = round(sum(payment["amount"] for payment in payments.get(row["id"], [])), 2)
+        expenses.append(
+            {
+                "id": row["id"],
+                "date": row["date"],
+                "description": row["description"],
+                "category": row["category"],
+                "vendor": row["vendor"],
+                "amount": amount,
+                "paid_amount": paid,
+                "pending_amount": round(max(amount - paid, 0), 2),
+                "status": "Pagado" if paid >= amount else "Abonado" if paid > 0 else "Pendiente",
+                "attachment_name": row["attachment_name"],
+                "attachment_mime": row["attachment_mime"],
+                "has_attachment": bool(row["attachment_path"]),
+                "payments": payments.get(row["id"], []),
+            }
+        )
+    budget = round(float(project["budget"]), 2)
+    spent = round(sum(expense["amount"] for expense in expenses), 2)
+    paid = round(sum(expense["paid_amount"] for expense in expenses), 2)
+    categories = list(PROJECT_KINDS.get(project["kind"], PROJECT_KINDS["otro"])[1])
+    categories += sorted({expense["category"] for expense in expenses} - set(categories))
+    return {
+        **dict(project),
+        "budget": budget,
+        "spent": spent,
+        "paid": paid,
+        "pending": round(sum(expense["pending_amount"] for expense in expenses), 2),
+        "available": round(budget - paid, 2),
+        "progress": spent / budget if budget else 0,
+        "categories": categories,
+        "expenses": expenses,
     }
 
 
@@ -2889,6 +3090,16 @@ def build_due_soon_state(days: int = 15, today: datetime | None = None) -> dict:
             expense["pending_amount"], "pendiente", due, "weddingView",
         )
 
+    for project in list_projects():
+        for expense in build_project_state(project["id"])["expenses"]:
+            due = parse_day(expense["date"]) if expense["date"] else None
+            if expense["status"] == "Pagado" or not due:
+                continue
+            add(
+                "project", project["name"], expense["id"], expense["description"], expense["category"],
+                expense["pending_amount"], "pendiente", due, f'project-{project["id"]}',
+            )
+
     items.sort(key=lambda item: (item["days"], item["title"].lower()))
     return {"today": today.strftime("%Y-%m-%d"), "windowDays": days, "items": items}
 
@@ -3020,6 +3231,10 @@ def save_wedding_attachment(expense_id: int, file: dict) -> tuple[str, Path, str
 
 def save_wedding_payment_attachment(payment_id: int, file: dict) -> tuple[str, Path, str]:
     return save_attachment(user_path(WEDDING_FILES), f"payment_{payment_id}_", file)
+
+
+def save_project_attachment(expense_id: int, file: dict) -> tuple[str, Path, str]:
+    return save_attachment(user_path(PROJECT_FILES), f"{expense_id}_", file)
 
 
 def save_house_attachment(payment_id: int, file: dict) -> tuple[str, Path, str]:
@@ -3410,11 +3625,9 @@ def role_account(role: str) -> str:
 
 
 def user_banks(catalog: dict | None = None) -> list[str]:
-    """Bancos para deudas y ahorros: primero los de las cuentas del usuario."""
+    """Todos los bancos definidos, para cualquier usuario: primero los de sus cuentas."""
     catalog = catalog or load_catalog()
     own = [name.split(" - ")[0] for name in catalog["accounts"] if " - " in name]
-    if account_id() is None:
-        return unique_names([*DEBT_BANKS, *own])
     return unique_names([*own, *BANK_CHOICES, OTHER_BANK])
 
 
@@ -3446,7 +3659,7 @@ def name_taken(catalog: dict, kind: str, name: str, ignore: str = "") -> bool:
     else:
         # Una categoria no puede repetirse entre ingresos y gastos ni usar las del sistema.
         others = [*catalog["income"], *catalog["expense"], *SAVINGS_CATEGORIES, *TRANSFER_CATEGORIES,
-                  DEBT_PAYMENT_CATEGORY, HOUSE_PAYMENT_CATEGORY, WEDDING_PAYMENT_CATEGORY]
+                  DEBT_PAYMENT_CATEGORY, HOUSE_PAYMENT_CATEGORY, WEDDING_PAYMENT_CATEGORY, PROJECT_PAYMENT_CATEGORY]
     return any(other.casefold() == name.casefold() for other in others if other != ignore)
 
 
@@ -3509,7 +3722,12 @@ def change_catalog(body: dict) -> None:
 
 
 UI_THEMES = ("dark", "light")
-NAV_VIEW_RE = re.compile(r"^[A-Za-z]{1,40}$")
+NAV_VIEW_RE = re.compile(r"^[A-Za-z]{1,40}(-\d{1,12})?$")
+PROJECT_VIEW_RE = re.compile(r"^project-\d{1,12}$")
+
+
+def hideable_view(view: object) -> bool:
+    return view in HIDEABLE_VIEWS or (isinstance(view, str) and bool(PROJECT_VIEW_RE.match(view)))
 
 
 def valid_nav_order(order: object) -> bool:
@@ -3521,16 +3739,25 @@ def valid_nav_order(order: object) -> bool:
     )
 
 
+# Secciones del menu que cada quien puede ocultar; el Dashboard siempre se ve.
+HIDEABLE_VIEWS = ("movementsView", "savingsAccountView", "savingsView", "jobsView", "houseView", "reportsView")
+
+
 def build_preferences() -> dict:
-    """Tema y orden del menu de la cuenta actual; None = sin elegir (se usa el normal)."""
+    """Tema, orden y secciones ocultas del menu; None = sin elegir (se usa el normal)."""
     with db_connection() as conn:
         theme = get_setting(conn, "ui_theme")
         saved = get_setting(conn, "ui_nav_order")
+        hidden = saved_dict(conn, "ui_hidden_views").get("views", [])
     try:
         order = json.loads(saved) if saved else None
     except ValueError:
         order = None
-    return {"theme": theme if theme in UI_THEMES else None, "navOrder": order if valid_nav_order(order) else None}
+    return {
+        "theme": theme if theme in UI_THEMES else None,
+        "navOrder": order if valid_nav_order(order) else None,
+        "hiddenViews": [view for view in hidden if hideable_view(view)],
+    }
 
 
 def build_profile_state() -> dict:
@@ -3748,7 +3975,7 @@ class RestoreError(Exception):
 
 
 def attachment_folders() -> list[Path]:
-    return [user_path(folder) for folder in (WEDDING_FILES, HOUSE_FILES, TRANSACTION_FILES, DEBT_FILES, JOB_FILES, PROFILE_FILES)]
+    return [user_path(folder) for folder in (WEDDING_FILES, HOUSE_FILES, TRANSACTION_FILES, DEBT_FILES, JOB_FILES, PROFILE_FILES, PROJECT_FILES)]
 
 
 def snapshot_database(dest: Path) -> None:
@@ -4397,6 +4624,10 @@ class App(BaseHTTPRequestHandler):
 
     def update_preferences(self, body: dict) -> None:
         """Cambia solo lo que venga. navOrder vacio o null vuelve al orden normal."""
+        hidden = body.get("hiddenViews")
+        if "hiddenViews" in body and not (isinstance(hidden, list) and all(hideable_view(view) for view in hidden)):
+            self.send_validation_error({"hiddenViews": "Sección del menú no válida"})
+            return
         theme = body.get("theme")
         order = body.get("navOrder")
         if "theme" in body and theme not in UI_THEMES:
@@ -4410,6 +4641,9 @@ class App(BaseHTTPRequestHandler):
                 set_setting(conn, "ui_theme", theme)
             if "navOrder" in body:
                 set_setting(conn, "ui_nav_order", json.dumps(order) if order else None)
+            if "hiddenViews" in body:
+                views = list(dict.fromkeys(hidden))
+                set_setting(conn, "ui_hidden_views", json.dumps({"views": views}) if views else None)
         self.send_json({"ok": True, "preferences": build_preferences()})
 
     def update_profile_login(self, body: dict) -> None:
@@ -4758,6 +4992,8 @@ class App(BaseHTTPRequestHandler):
                 return
             _, file = self.read_transaction_payload()
             self.update_transaction_attachment(transaction_id, file)
+        elif parsed.path == "/api/projects" or parsed.path.startswith("/api/projects/"):
+            self.handle_projects("POST", parsed.path)
         elif parsed.path == "/api/wedding/expenses":
             body, file, initial_payment_file = self.read_wedding_expense_create_payload()
             self.create_wedding_expense(body, file, initial_payment_file)
@@ -4896,6 +5132,8 @@ class App(BaseHTTPRequestHandler):
                 return
             body = self.read_json()
             self.update_transaction(transaction_id, body)
+        elif parsed.path.startswith("/api/projects/"):
+            self.handle_projects("PUT", parsed.path)
         elif parsed.path == "/api/wedding/budget":
             body = self.read_json()
             self.update_wedding_budget(body)
@@ -4997,6 +5235,8 @@ class App(BaseHTTPRequestHandler):
                 return
             month = parse_qs(parsed.query).get("month", [current_month()])[0]
             self.delete_job_payment(payment_id, month)
+        elif parsed.path.startswith("/api/projects/"):
+            self.handle_projects("DELETE", parsed.path)
         elif parsed.path.startswith("/api/jobs/"):
             job_id = parse_id_segment(parsed.path.rsplit("/", 1)[-1])
             if job_id is None:
@@ -5142,6 +5382,8 @@ class App(BaseHTTPRequestHandler):
             self.serve_sales_export(month)
         elif path == "/api/exchange-rate":
             self.send_json(fetch_usd_gtq_rate())
+        elif path == "/api/projects" or path.startswith("/api/projects/"):
+            self.handle_projects("GET", path)
         elif path == "/api/wedding/state":
             self.send_json(build_wedding_state())
         elif path == "/api/wedding/export":
@@ -5618,8 +5860,8 @@ class App(BaseHTTPRequestHandler):
                 (original_id, date, type, category, description, account, amount,
                  source_import_id, created_at, attachment_name, attachment_path, attachment_mime,
                  usd_amount, debt_id, ahorro_id, fund_id, deleted_at, delete_reason,
-                 source_debt_trash_id, source_ahorro_trash_id)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 source_debt_trash_id, source_ahorro_trash_id, project_expense_id)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     row["id"],
@@ -5642,6 +5884,7 @@ class App(BaseHTTPRequestHandler):
                     reason,
                     source_debt_trash_id,
                     source_ahorro_trash_id,
+                    row["project_expense_id"],
                 ),
             )
             trash_id_by_original[row["id"]] = cursor.lastrowid
@@ -5754,7 +5997,7 @@ class App(BaseHTTPRequestHandler):
         columns = [
             "date", "type", "category", "description", "account", "amount",
             "source_import_id", "created_at", "attachment_name", "attachment_path",
-            "attachment_mime", "usd_amount", "debt_id", "ahorro_id", "fund_id",
+            "attachment_mime", "usd_amount", "debt_id", "ahorro_id", "fund_id", "project_expense_id",
         ]
         values = {
             "date": row["date"],
@@ -5772,6 +6015,7 @@ class App(BaseHTTPRequestHandler):
             "debt_id": debt_id if debt_id is not None else row["debt_id"],
             "ahorro_id": ahorro_id if ahorro_id is not None else row["ahorro_id"],
             "fund_id": row["fund_id"],
+            "project_expense_id": row["project_expense_id"],
         }
         ordered = [values[col] for col in columns]
         try:
@@ -6059,7 +6303,8 @@ class App(BaseHTTPRequestHandler):
             return
         with db_connection() as conn:
             old_row = conn.execute(
-                "SELECT debt_id, ahorro_id, type, amount, usd_amount FROM transactions WHERE id=?",
+                "SELECT debt_id, ahorro_id, type, amount, usd_amount, category, account, project_expense_id "
+                "FROM transactions WHERE id=?",
                 (transaction_id,),
             ).fetchone()
             if tx_type == "Ahorro" and not (old_row and old_row["ahorro_id"] is not None):
@@ -6068,7 +6313,11 @@ class App(BaseHTTPRequestHandler):
                 # un movimiento "ahorrado" que no aparece en ninguna cuenta de Ahorros.
                 tx_type = "Transferencia"
             account = body.get("account", "Otro")
-            category = body.get("category") or default_category_for_type(tx_type, account)
+            # La ventana de edicion no manda categoria: se conserva mientras no cambie el tipo.
+            same_type = old_row is not None and old_row["type"] == tx_type
+            category = body.get("category") or (
+                old_row["category"] if same_type else default_category_for_type(tx_type, account)
+            )
             description = (body.get("description", "").strip() or "Movimiento manual")[:75]
             date = normalize_date(body.get("date", datetime.now().strftime("%Y-%m-%d")))
             usd_amount = body.get("usdAmount")
@@ -6097,6 +6346,12 @@ class App(BaseHTTPRequestHandler):
                 """,
                 (date, tx_type, category, description, account, amount, usd_amount_value, transaction_id),
             )
+            if old_row and old_row["project_expense_id"] is not None and account != old_row["account"]:
+                # El abono de un proyecto pagado desde un ahorro sigue a la cuenta elegida.
+                ahorro = conn.execute("SELECT id FROM ahorros WHERE account=? LIMIT 1", (account,)).fetchone()
+                conn.execute(
+                    "UPDATE transactions SET ahorro_id=? WHERE id=?", (ahorro["id"] if ahorro else None, transaction_id)
+                )
             if cursor.rowcount and old_row and old_row["debt_id"] is not None:
                 old_delta = self._debt_delta(old_row["type"], old_row["amount"])
                 new_delta = self._debt_delta(tx_type, amount)
@@ -6902,6 +7157,311 @@ class App(BaseHTTPRequestHandler):
         else:
             delete_house_attachment(row["attachment_path"] if row else None)
             self.send_json({"ok": True})
+
+    def handle_projects(self, method: str, path: str) -> None:
+        number = r"(\d{1,12})"
+        if path == "/api/projects":
+            if method == "GET":
+                kinds = [{"key": key, "label": label} for key, (label, _) in PROJECT_KINDS.items()]
+                self.send_json({"projects": list_projects(), "kinds": kinds})
+            elif method == "POST":
+                self.save_project(None, self.read_json())
+            else:
+                self.send_error(404, "No encontrado")
+        elif match := re.fullmatch(f"/api/projects/{number}", path):
+            if method == "GET":
+                self.send_project(int(match[1]))
+            elif method == "PUT":
+                self.save_project(int(match[1]), self.read_json())
+            elif method == "DELETE":
+                self.delete_project(int(match[1]))
+            else:
+                self.send_error(404, "No encontrado")
+        elif method == "GET" and (match := re.fullmatch(f"/api/projects/{number}/export", path)):
+            self.serve_project_export(int(match[1]))
+        elif method == "POST" and (match := re.fullmatch(f"/api/projects/{number}/expenses", path)):
+            body, file, payment_file = self.read_wedding_expense_create_payload()
+            self.save_project_expense(int(match[1]), None, body, file, payment_file)
+        elif method == "PUT" and (match := re.fullmatch(f"/api/projects/expenses/{number}", path)):
+            self.save_project_expense(None, int(match[1]), self.read_json())
+        elif method == "DELETE" and (match := re.fullmatch(f"/api/projects/expenses/{number}", path)):
+            self.delete_project_expense(int(match[1]))
+        elif method == "POST" and (match := re.fullmatch(f"/api/projects/expenses/{number}/payments", path)):
+            body, file = self.read_wedding_expense_payload()
+            self.create_project_payment(int(match[1]), body, file)
+        elif method == "POST" and (match := re.fullmatch(f"/api/projects/expenses/{number}/attachment", path)):
+            _, file = self.read_wedding_expense_payload()
+            self.update_project_attachment(int(match[1]), file)
+        elif method == "GET" and (match := re.fullmatch(f"/api/projects/expenses/{number}/attachment", path)):
+            self.serve_project_attachment(int(match[1]))
+        else:
+            self.send_error(404, "No encontrado")
+
+    def send_project(self, project_id: int, status: int = 200) -> None:
+        state = build_project_state(project_id)
+        if state is None:
+            self.send_error(404, "Sección no encontrada")
+            return
+        self.send_json(state, status=status)
+
+    def save_project(self, project_id: int | None, body: dict) -> None:
+        try:
+            name = clean_catalog_name(body.get("name"))
+            kind = project_kind(body.get("kind"))
+        except ValueError as exc:
+            self.send_error(400, str(exc))
+            return
+        icon = body.get("icon")
+        budget = optional_float(body.get("budget")) or 0
+        if len(name) > 30:
+            self.send_error(400, "Usa un nombre de hasta 30 caracteres")
+        elif icon not in PROJECT_ICONS:
+            self.send_error(400, "Elige un icono de la lista")
+        elif not 0 <= budget < 1e12:
+            self.send_error(400, "El presupuesto no es válido")
+        else:
+            with db_connection() as conn:
+                others = conn.execute("SELECT id, name FROM projects").fetchall()
+                if any(row["name"].casefold() == name.casefold() and row["id"] != project_id for row in others):
+                    self.send_error(400, "Ya tienes una sección con ese nombre")
+                    return
+                if project_id is None:
+                    if len(others) >= MAX_PROJECTS:
+                        self.send_error(400, f"Puedes tener hasta {MAX_PROJECTS} secciones")
+                        return
+                    project_id = conn.execute(
+                        "INSERT INTO projects (name, icon, kind, budget, created_at) VALUES (?, ?, ?, ?, ?)",
+                        (name, icon, kind, budget, datetime.now().isoformat(timespec="seconds")),
+                    ).lastrowid
+                elif not conn.execute(
+                    "UPDATE projects SET name=?, icon=?, kind=?, budget=? WHERE id=?",
+                    (name, icon, kind, budget, project_id),
+                ).rowcount:
+                    self.send_error(404, "Sección no encontrada")
+                    return
+            self.send_json({"ok": True, "id": project_id, "projects": list_projects()})
+
+    def delete_project(self, project_id: int) -> None:
+        """Quita la seccion; los abonos ya anotados se quedan en Movimientos porque ese dinero si se gasto."""
+        with db_connection() as conn:
+            paths = [
+                row["attachment_path"]
+                for row in conn.execute("SELECT attachment_path FROM project_expenses WHERE project_id=?", (project_id,))
+            ]
+            for table in ("transactions", "transactions_trash"):
+                conn.execute(
+                    f"UPDATE {table} SET project_expense_id=NULL "
+                    "WHERE project_expense_id IN (SELECT id FROM project_expenses WHERE project_id=?)",
+                    (project_id,),
+                )
+            conn.execute("DELETE FROM project_expenses WHERE project_id=?", (project_id,))
+            found = conn.execute("DELETE FROM projects WHERE id=?", (project_id,)).rowcount
+        if not found:
+            self.send_error(404, "Sección no encontrada")
+            return
+        for relative_path in paths:
+            delete_attachment(user_path(PROJECT_FILES), relative_path)
+        self.send_json({"ok": True, "projects": list_projects()})
+
+    def _insert_project_payment(
+        self, conn: sqlite3.Connection, expense_id: int, date: str, amount: float, account: str, note: str
+    ) -> int:
+        expense = conn.execute(
+            "SELECT e.description, p.name FROM project_expenses e JOIN projects p ON p.id = e.project_id WHERE e.id=?",
+            (expense_id,),
+        ).fetchone()
+        ahorro = conn.execute("SELECT id FROM ahorros WHERE account=? LIMIT 1", (account,)).fetchone()
+        description = f"{expense['name']}: {expense['description']}" + (f" - {note}" if note else "")
+        return conn.execute(
+            """
+            INSERT INTO transactions
+            (date, type, category, description, account, amount, ahorro_id, project_expense_id, created_at)
+            VALUES (?, 'Gasto', ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                date, PROJECT_PAYMENT_CATEGORY, description[:75], account, amount,
+                ahorro["id"] if ahorro else None, expense_id, datetime.now().isoformat(timespec="seconds"),
+            ),
+        ).lastrowid
+
+    def _attach_to(self, conn: sqlite3.Connection, table: str, row_id: int, save, file: dict) -> str:
+        filename, file_path, mime = save(row_id, file)
+        relative_path = stored_path(file_path)
+        conn.execute(
+            f"UPDATE {table} SET attachment_name=?, attachment_path=?, attachment_mime=? WHERE id=?",
+            (filename, relative_path, mime, row_id),
+        )
+        return relative_path
+
+    def save_project_expense(
+        self, project_id: int | None, expense_id: int | None, body: dict,
+        file: dict | None = None, payment_file: dict | None = None,
+    ) -> None:
+        amount = round(optional_float(body.get("amount")) or 0, 2)
+        initial = round(optional_float(body.get("initialPayment")) or 0, 2)
+        description = str(body.get("description") or "").strip()[:90]
+        category = str(body.get("category") or "").strip()[:40] or "Otro"
+        vendor = str(body.get("vendor") or "").strip()[:90]
+        date = normalize_date(body["date"]) if body.get("date") else ""
+        account = body.get("originAccount") or role_account("main")
+        if not description:
+            self.send_error(400, "Escribe el concepto del gasto")
+            return
+        if not 0 < amount < 1e12:
+            self.send_error(400, "El monto debe ser mayor a cero")
+            return
+        if not 0 <= initial <= amount:
+            self.send_error(400, "El abono inicial no puede ser mayor al monto del gasto")
+            return
+        if initial and account not in load_catalog()["accounts"]:
+            self.send_error(400, "Elige la cuenta de la que salió el abono")
+            return
+        with db_connection() as conn:
+            if expense_id is None:
+                if not conn.execute("SELECT 1 FROM projects WHERE id=?", (project_id,)).fetchone():
+                    self.send_error(404, "Sección no encontrada")
+                    return
+                expense_id = conn.execute(
+                    """
+                    INSERT INTO project_expenses (project_id, date, description, category, vendor, amount, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (project_id, date, description, category, vendor, amount, datetime.now().isoformat(timespec="seconds")),
+                ).lastrowid
+                try:
+                    if file:
+                        self._attach_to(conn, "project_expenses", expense_id, save_project_attachment, file)
+                    if initial:
+                        payment_date = normalize_date(body.get("paymentDate") or datetime.now().strftime("%Y-%m-%d"))
+                        tx_id = self._insert_project_payment(conn, expense_id, payment_date, initial, account, "")
+                        if payment_file:
+                            self._attach_to(conn, "transactions", tx_id, save_transaction_attachment, payment_file)
+                except ValueError as exc:
+                    conn.rollback()
+                    self.send_error(400, str(exc))
+                    return
+                status = 201
+            else:
+                row = conn.execute("SELECT project_id FROM project_expenses WHERE id=?", (expense_id,)).fetchone()
+                if not row:
+                    self.send_error(404, "Gasto no encontrado")
+                    return
+                project_id = row["project_id"]
+                paid = conn.execute(
+                    "SELECT COALESCE(SUM(amount), 0) FROM transactions WHERE project_expense_id=?", (expense_id,)
+                ).fetchone()[0]
+                if amount < round(paid, 2):
+                    self.send_error(400, f"El monto no puede ser menor a lo ya abonado (Q{paid:.2f})")
+                    return
+                conn.execute(
+                    "UPDATE project_expenses SET date=?, description=?, category=?, vendor=?, amount=? WHERE id=?",
+                    (date, description, category, vendor, amount, expense_id),
+                )
+                status = 200
+        self.send_project(project_id, status=status)
+
+    def create_project_payment(self, expense_id: int, body: dict, file: dict | None = None) -> None:
+        amount = round(optional_float(body.get("amount")) or 0, 2)
+        date = normalize_date(body.get("date") or datetime.now().strftime("%Y-%m-%d"))
+        note = str(body.get("note") or "").strip()[:40]
+        account = body.get("originAccount") or role_account("main")
+        if not 0 < amount < 1e12:
+            self.send_error(400, "El abono debe ser mayor a cero")
+            return
+        if account not in load_catalog()["accounts"]:
+            self.send_error(400, "Elige la cuenta de la que salió el abono")
+            return
+        with db_connection() as conn:
+            expense = conn.execute(
+                "SELECT project_id, amount FROM project_expenses WHERE id=?", (expense_id,)
+            ).fetchone()
+            if not expense:
+                self.send_error(404, "Gasto no encontrado")
+                return
+            paid = conn.execute(
+                "SELECT COALESCE(SUM(amount), 0) FROM transactions WHERE project_expense_id=?", (expense_id,)
+            ).fetchone()[0]
+            pending = round(float(expense["amount"]) - float(paid), 2)
+            if amount > pending:
+                self.send_error(400, f"El abono excede el monto pendiente (Q{max(pending, 0):.2f})")
+                return
+            tx_id = self._insert_project_payment(conn, expense_id, date, amount, account, note)
+            if file:
+                try:
+                    self._attach_to(conn, "transactions", tx_id, save_transaction_attachment, file)
+                except ValueError as exc:
+                    conn.rollback()
+                    self.send_error(400, str(exc))
+                    return
+        self.send_project(expense["project_id"], status=201)
+
+    def update_project_attachment(self, expense_id: int, file: dict | None) -> None:
+        if not file:
+            self.send_error(400, "Debes seleccionar un archivo PDF o imagen")
+            return
+        with db_connection() as conn:
+            existing = conn.execute(
+                "SELECT project_id, attachment_path FROM project_expenses WHERE id=?", (expense_id,)
+            ).fetchone()
+            if not existing:
+                self.send_error(404, "Gasto no encontrado")
+                return
+            try:
+                relative_path = self._attach_to(conn, "project_expenses", expense_id, save_project_attachment, file)
+            except ValueError as exc:
+                self.send_error(400, str(exc))
+                return
+        if existing["attachment_path"] != relative_path:
+            delete_attachment(user_path(PROJECT_FILES), existing["attachment_path"])
+        self.send_project(existing["project_id"])
+
+    def delete_project_expense(self, expense_id: int) -> None:
+        now = datetime.now().isoformat(timespec="seconds")
+        with db_connection() as conn:
+            expense = conn.execute(
+                "SELECT project_id, attachment_path FROM project_expenses WHERE id=?", (expense_id,)
+            ).fetchone()
+            if not expense:
+                self.send_error(404, "Gasto no encontrado")
+                return
+            # Los abonos van a la Papelera, igual que al eliminar un gasto de boda.
+            rows = conn.execute("SELECT * FROM transactions WHERE project_expense_id=?", (expense_id,)).fetchall()
+            self._archive_transactions(conn, rows, now)
+            conn.execute("DELETE FROM transactions WHERE project_expense_id=?", (expense_id,))
+            conn.execute("DELETE FROM project_expenses WHERE id=?", (expense_id,))
+        delete_attachment(user_path(PROJECT_FILES), expense["attachment_path"])
+        self.send_project(expense["project_id"])
+
+    def serve_project_attachment(self, expense_id: int) -> None:
+        with db_connection() as conn:
+            row = conn.execute(
+                "SELECT attachment_name, attachment_path, attachment_mime FROM project_expenses WHERE id=?",
+                (expense_id,),
+            ).fetchone()
+        file_path = attachment_file(row["attachment_path"]) if row and row["attachment_path"] else None
+        if not file_path or not file_path.is_file():
+            self.send_error(404, "Archivo no encontrado")
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", row["attachment_mime"] or "application/octet-stream")
+        self.send_header("Content-Disposition", f'inline; filename="{row["attachment_name"]}"')
+        self.send_header("Content-Length", str(file_path.stat().st_size))
+        self.end_headers()
+        self.wfile.write(file_path.read_bytes())
+
+    def serve_project_export(self, project_id: int) -> None:
+        state = build_project_state(project_id)
+        if state is None:
+            self.send_error(404, "Sección no encontrada")
+            return
+        payload = build_wedding_xlsx(state, title=state["name"], sheet="Proyecto")
+        filename = f'{safe_filename(state["name"])}-{datetime.now().strftime("%Y-%m-%d")}.xlsx'
+        self.send_response(200)
+        self.send_header("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+        self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
 
     def create_wedding_expense(
         self, body: dict, file: dict | None = None, initial_payment_file: dict | None = None
@@ -8832,10 +9392,10 @@ def build_report_xlsx(report: dict) -> bytes:
     return build_xlsx_workbook(sheets, widths)
 
 
-def build_wedding_xlsx(wedding: dict) -> bytes:
+def build_wedding_xlsx(wedding: dict, title: str = "Gastos de boda", sheet: str = "Gastos de boda") -> bytes:
     today = datetime.now().strftime("%d/%m/%Y")
     rows = [
-        {"values": ["Gastos de boda", today], "style": 1, "height": 24},
+        {"values": [title, today], "style": 1, "height": 24},
         {"values": []},
         {"values": ["Presupuesto", "Gastado", "Pagado", "Pendiente", "Disponible"], "style": 2},
         {
@@ -8902,8 +9462,8 @@ def build_wedding_xlsx(wedding: dict) -> bytes:
     else:
         total_values = ["Totales", "", "", "", 0, 0, 0, ""]
     rows.append({"values": total_values, "styles": [2, 2, 2, 2, 3, 4, 5, 2]})
-    widths = {"Gastos de boda": [14, 34, 16, 26, 14, 14, 14, 14]}
-    return build_xlsx_workbook({"Gastos de boda": rows}, widths)
+    widths = {sheet: [14, 34, 16, 26, 14, 14, 14, 14]}
+    return build_xlsx_workbook({sheet: rows}, widths)
 
 
 def build_jobs_xlsx(state: dict) -> bytes:

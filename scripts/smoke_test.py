@@ -21,7 +21,10 @@ def main() -> None:
         server.DEBT_FILES = data / "debt_files"
         server.JOB_FILES = data / "job_files"
         server.PROFILE_FILES = data / "profile_files"
+        server.PROJECT_FILES = data / "project_files"
         server.BACKUP_DIR = data / "respaldos"
+        # Si falta una carpeta arriba, la prueba moveria archivos reales al restaurar.
+        assert all(data in folder.parents for folder in server.attachment_folders()), "carpeta de adjuntos fuera de la prueba"
         server.init_db()
         with server.db_connection() as conn:
             server.seed_examples(conn)

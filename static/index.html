@@ -176,6 +176,7 @@
           <button class="nav-item" type="button" data-view="houseView" title="Gastos de la casa"><svg class="nav-icon" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8"/><path d="M3 10a2 2 0 0 1 .709-1.528l7-5.999a2 2 0 0 1 2.582 0l7 5.999A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg><span class="nav-label">Gastos de la casa</span></button>
           <button class="nav-item" type="button" data-view="reportsView" title="Reportes"><svg class="nav-icon" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v16a2 2 0 0 0 2 2h16"/><path d="M18 17V9M13 17V5M8 17v-3"/></svg><span class="nav-label">Reportes</span></button>
         </nav>
+        <button id="navNewSectionBtn" class="nav-add" type="button" title="Nueva sección"><svg class="nav-icon" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg><span class="nav-label">Nueva sección</span></button>
         <div class="nav-order-tools">
           <span>Arrastra las opciones para ordenar el menú.</span>
           <button id="navOrderReset" class="nav-order-reset" type="button" hidden>Restablecer orden</button>
@@ -1173,6 +1174,145 @@
           </section>
         </section>
 
+        <section id="projectView" class="view-section">
+          <section class="panel wedding-dashboard-card">
+            <div class="panel-head">
+              <div>
+                <h2>Presupuesto del proyecto</h2>
+                <p id="projectKindText"></p>
+              </div>
+              <div class="project-head-actions">
+                <button id="projectEditBtn" class="ghost" type="button">Editar sección</button>
+                <button id="projectDeleteBtn" class="ghost danger-soft" type="button">Eliminar sección</button>
+              </div>
+            </div>
+            <section class="kpis compact-kpis" aria-label="Resumen del proyecto">
+              <article class="kpi">
+                <span>Presupuesto</span>
+                <strong id="projectBudgetKpi">Q0.00</strong>
+              </article>
+              <article class="kpi expense">
+                <span>Debo</span>
+                <strong id="projectPendingKpi">Q0.00</strong>
+              </article>
+              <article class="kpi income">
+                <span>Pagado</span>
+                <strong id="projectPaidKpi">Q0.00</strong>
+              </article>
+              <article class="kpi balance">
+                <span>Disponible</span>
+                <strong id="projectAvailableKpi">Q0.00</strong>
+              </article>
+            </section>
+            <div class="wedding-progress">
+              <div class="bar-label">
+                <span>Gastos frente al presupuesto</span>
+                <span id="projectProgressText">0%</span>
+              </div>
+              <div class="bar-track"><div id="projectProgressBar" class="bar-fill"></div></div>
+            </div>
+          </section>
+
+          <section class="panel">
+            <div class="panel-head">
+              <h2 id="projectFormTitle">Agregar gasto</h2>
+            </div>
+            <form id="projectExpenseForm" class="wedding-form" enctype="multipart/form-data">
+              <input name="id" type="hidden" />
+              <label>
+                Concepto
+                <input name="description" type="text" maxlength="90" placeholder="Ej. Boletos de avión" required />
+              </label>
+              <label>
+                Categoría
+                <span class="combo">
+                  <input name="category" type="text" maxlength="40" placeholder="Elige o escribe una" autocomplete="off" role="combobox" aria-label="Categoría" aria-expanded="false" aria-autocomplete="list" aria-controls="projectCategoryList" />
+                  <span id="projectCategoryList" class="combo-list" role="listbox" hidden></span>
+                </span>
+              </label>
+              <label>
+                Fecha límite
+                <input name="date" type="date" />
+              </label>
+              <label>
+                Monto total
+                <input name="amount" type="number" min="0.01" step="0.01" placeholder="0.00" required />
+              </label>
+              <label>
+                Proveedor
+                <input name="vendor" type="text" maxlength="90" placeholder="Opcional" />
+              </label>
+              <label data-new-only>
+                Abono inicial
+                <input name="initialPayment" type="number" min="0" step="0.01" placeholder="0.00" />
+              </label>
+              <label data-new-only>
+                Fecha de abono
+                <input name="paymentDate" type="date" />
+              </label>
+              <label data-new-only>
+                Cuenta de origen
+                <select name="originAccount"></select>
+              </label>
+              <label data-new-only>
+                Boleta del abono inicial
+                <input name="initialPaymentAttachment" type="file" accept=".pdf,.png,.jpg,.jpeg,.jfif,.webp,.gif,.bmp,.tif,.tiff,.heic,.heif,application/pdf,image/*" />
+              </label>
+              <label data-new-only>
+                Documento o cotización
+                <input name="attachment" type="file" accept=".pdf,.png,.jpg,.jpeg,.jfif,.webp,.gif,.bmp,.tif,.tiff,.heic,.heif,application/pdf,image/*" />
+              </label>
+              <div class="wedding-form-actions">
+                <button id="projectSaveBtn" class="primary" type="submit">Guardar gasto</button>
+                <button id="projectCancelBtn" class="ghost" type="button" hidden>Cancelar edición</button>
+              </div>
+              <p id="projectStatus" class="status wide-field"></p>
+            </form>
+          </section>
+
+          <section class="panel">
+            <div class="panel-head">
+              <h2>Gastos registrados</h2>
+              <button id="projectExportBtn" class="ghost" type="button">Exportar Excel</button>
+            </div>
+            <div class="table-tools">
+              <label>
+                Buscar en el proyecto
+                <input id="projectSearch" type="search" placeholder="Concepto, categoría, proveedor, estado..." />
+              </label>
+            </div>
+            <div class="table-wrap">
+              <table class="wedding-table">
+                <colgroup>
+                  <col class="wedding-col-date" />
+                  <col class="wedding-col-concept" />
+                  <col class="wedding-col-category" />
+                  <col class="wedding-col-vendor" />
+                  <col class="wedding-col-money" />
+                  <col class="wedding-col-money" />
+                  <col class="wedding-col-money" />
+                  <col class="wedding-col-status" />
+                  <col class="wedding-col-actions" />
+                </colgroup>
+                <thead>
+                  <tr>
+                    <th>Fecha límite</th>
+                    <th>Concepto</th>
+                    <th>Categoría</th>
+                    <th>Proveedor</th>
+                    <th>Total</th>
+                    <th>Abonado</th>
+                    <th>Pendiente</th>
+                    <th>Estado</th>
+                    <th>Acciones</th>
+                  </tr>
+                </thead>
+                <tbody id="projectExpensesBody"></tbody>
+              </table>
+            </div>
+          </section>
+        </section>
+
         <section id="houseView" class="view-section">
           <section class="kpis compact-kpis" aria-label="Resumen de pagos de casa">
             <article class="kpi expense">
@@ -1332,6 +1472,20 @@
                     <button class="primary" type="submit">Guardar datos</button>
                   </div>
                 </form>
+              </div>
+            </article>
+
+            <article class="panel profile-section" data-profile-tab-panel="apariencia" role="tabpanel">
+              <div class="profile-section-info">
+                <h2>Secciones del menú</h2>
+                <p>Desmarca las que no uses. No se borra nada: puedes volver a mostrarlas cuando quieras.</p>
+              </div>
+              <div class="profile-section-body">
+                <div id="menuSections" class="menu-sections"></div>
+                <div class="profile-actions">
+                  <p class="profile-status">Crea tus propios proyectos con presupuesto: un viaje, una remodelación, la colegiatura…</p>
+                  <button id="newSectionBtn" class="primary" type="button">+ Nueva sección</button>
+                </div>
               </div>
             </article>
 
@@ -1500,7 +1654,7 @@
             <article class="panel profile-section" data-profile-tab-panel="usuarios" role="tabpanel" hidden>
               <div class="profile-section-info">
                 <h2>Usuarios</h2>
-                <p>Quién puede crear una cuenta desde la pantalla de inicio de sesión. Cada persona tiene sus propios datos; aquí solo ves su nombre y correo.</p>
+                <p><strong>Solo tú ves esta pestaña, porque eres el administrador.</strong> Aquí decides quién puede crear una cuenta desde la pantalla de inicio de sesión. Cada persona tiene sus propios datos; aquí solo ves su nombre y correo.</p>
               </div>
               <div class="profile-section-body">
                 <div class="profile-form">
@@ -1831,6 +1985,80 @@
         </form>
       </section>
     </div>
+    <div id="projectModal" class="modal" hidden>
+      <div class="modal-backdrop" data-close-modal></div>
+      <section class="modal-card small" role="dialog" aria-modal="true" aria-labelledby="projectModalTitle">
+        <div class="modal-head">
+          <h2 id="projectModalTitle">Nueva sección</h2>
+          <button class="icon-button" type="button" data-close-modal aria-label="Cerrar">X</button>
+        </div>
+        <form id="projectForm" class="modal-form">
+          <label class="wide-field">
+            Tipo de proyecto
+            <span class="combo">
+              <input name="kind" type="text" maxlength="40" placeholder="Escríbelo o elige uno (opcional)" autocomplete="off" role="combobox" aria-label="Tipo de proyecto" aria-expanded="false" aria-autocomplete="list" aria-controls="projectKindList" />
+              <span id="projectKindList" class="combo-list" role="listbox" hidden></span>
+            </span>
+          </label>
+          <label>
+            Nombre en el menú
+            <input name="name" type="text" minlength="2" maxlength="30" placeholder="Ej. Viaje a Petén" required />
+          </label>
+          <label>
+            Presupuesto
+            <input name="budget" type="number" min="0" step="0.01" placeholder="Opcional" />
+          </label>
+          <fieldset class="wide-field icon-picker">
+            <legend>Icono</legend>
+            <div id="projectIconOptions"></div>
+          </fieldset>
+          <p id="projectFormStatus" class="status wide-field"></p>
+          <div class="modal-actions form-actions">
+            <button class="ghost" type="button" data-close-modal>Cancelar</button>
+            <button id="projectFormSubmit" class="primary" type="submit">Crear sección</button>
+          </div>
+        </form>
+      </section>
+    </div>
+
+    <div id="projectPaymentsModal" class="modal" hidden>
+      <div class="modal-backdrop" data-close-modal></div>
+      <section class="modal-card" role="dialog" aria-modal="true" aria-labelledby="projectPaymentsTitle">
+        <div class="modal-head">
+          <h2 id="projectPaymentsTitle">Abonos</h2>
+          <button class="icon-button" type="button" data-close-modal aria-label="Cerrar">X</button>
+        </div>
+        <div id="projectPaymentList" class="wedding-payment-history"></div>
+        <form id="projectPaymentForm" class="modal-form">
+          <label>
+            Fecha
+            <input name="date" type="date" required />
+          </label>
+          <label>
+            Monto
+            <input name="amount" type="number" min="0.01" step="0.01" required />
+          </label>
+          <label>
+            Cuenta de origen
+            <select name="originAccount"></select>
+          </label>
+          <label>
+            Nota
+            <input name="note" type="text" maxlength="40" placeholder="Opcional" />
+          </label>
+          <label class="wide-field">
+            Boleta
+            <input name="attachment" type="file" accept=".pdf,.png,.jpg,.jpeg,.jfif,.webp,.gif,.bmp,.tif,.tiff,.heic,.heif,application/pdf,image/*" />
+          </label>
+          <p id="projectPaymentStatus" class="status wide-field"></p>
+          <div class="modal-actions form-actions">
+            <button class="primary" type="submit">Agregar abono</button>
+          </div>
+        </form>
+      </section>
+    </div>
+    <input id="projectFileInput" type="file" accept=".pdf,.png,.jpg,.jpeg,.jfif,.webp,.gif,.bmp,.tif,.tiff,.heic,.heif,application/pdf,image/*" hidden />
+
     <div id="weddingReceiptsModal" class="modal" hidden>
       <div class="modal-backdrop" data-close-modal></div>
       <section class="modal-card" role="dialog" aria-modal="true" aria-labelledby="weddingReceiptsTitle">
@@ -2080,12 +2308,7 @@
                 <div id="importAccountCard" class="import-detected-card" hidden>
                   <div hidden>
                     <span class="detected-label">Banco</span>
-                    <select id="bankSelect" name="bank">
-                      <option>GYT</option>
-                      <option>BAC</option>
-                      <option>Banrural</option>
-                      <option>Banco Industrial</option>
-                    </select>
+                    <select id="bankSelect" name="bank"></select>
                   </div>
                   <div>
                     <span class="detected-label">Cuenta destino</span>

@@ -1,6 +1,10 @@
 ﻿const AUTH_DISABLED = false;
 
 const state = {
+  projects: [],
+  projectKinds: [],
+  project: null,
+  projectId: null,
   meta: {
     accounts: [],
     incomeCategories: [],
@@ -654,9 +658,8 @@ function fillMetaSelects() {
   $("weddingPaymentAccount").innerHTML = optionList(accounts, roleAccount("savings"));
   $("weddingInitialPaymentAccount").innerHTML = optionList(accounts, roleAccount("savings"));
   $("cashExpenseCategory").innerHTML = optionList(expenseCategories, "Otros gastos");
-  // Importar: primero los bancos del usuario y luego los que se saben leer.
-  const own = accounts.filter((name) => name.includes(" - ")).map((name) => name.split(" - ")[0]);
-  const banks = [...new Set([...own, "GYT", "BAC", "Banrural", "Banco Industrial"])];
+  // Importar: la misma lista de bancos que deudas y ahorros (los del usuario primero).
+  const banks = state.meta.banks || [];
   $("bankSelect").innerHTML = optionList(banks, banks[0]);
 }
 
@@ -697,6 +700,7 @@ async function refreshAll() {
     loadPapelera(),
     loadDueSoon(),
     loadJobs(),
+    loadProject(),
   ]);
 }
 
@@ -857,7 +861,7 @@ async function loadMonthlyControl() {
 }
 
 async function refreshMonthlyData() {
-  await Promise.all([loadDashboard(), loadMonthlyControl(), loadDebts(), loadAhorros(), loadPapelera(), loadJobs()]);
+  await Promise.all([loadDashboard(), loadMonthlyControl(), loadDebts(), loadAhorros(), loadPapelera(), loadJobs(), loadProject()]);
 }
 function monthlySavingsNet(transactions) {
   // Los movimientos de Ahorro/Fondo quedan vinculados a ahorro_id y por eso build_dashboard()
@@ -1946,6 +1950,25 @@ function importTypes(row) {
   return !state.importDebtId && row.usd_amount ? [...IMPORT_TYPES, "Venta USD"] : IMPORT_TYPES;
 }
 
+// Como viene en el estado: codigo, descripcion y referencia.
+function importDescription(row) {
+  const code = row.code && row.description.startsWith(`${row.code} `) ? row.code : "";
+  const text = code ? row.description.slice(code.length + 1) : row.description;
+  return `${code ? `<span class="import-code" title="Código del banco">${escapeHtml(code)}</span> ` : ""}${escapeHtml(text)}${
+    row.document ? `<small class="import-ref">Ref. ${escapeHtml(row.document)}</small>` : ""
+  }`;
+}
+
+// El monto en la moneda del estado manda; los quetzales y el saldo van debajo.
+function importAmount(row) {
+  const format = row.usd_amount ? fmtUsd : fmtMoney;
+  const main = format.format(row.usd_amount || row.amount);
+  const gtq = row.usd_amount ? `<small class="import-sub">${fmtMoney.format(row.amount)}</small>` : "";
+  const hasBalance = row.balance !== null && row.balance !== undefined;
+  const balance = hasBalance ? `<small class="import-sub">Saldo ${format.format(row.balance)}</small>` : "";
+  return `${main}${gtq}${balance}`;
+}
+
 function duplicateNote(row) {
   if (!row.duplicate) return "";
   // La descripcion de lo ya registrado puede traer montos: no se muestra en modo privacidad.
@@ -1971,6 +1994,7 @@ function renderImports() {
           row.date,
           row.account,
           row.description,
+          row.document,
           row.suggested_type,
           row.suggested_category,
           fmtMoney.format(row.amount),
@@ -1998,10 +2022,10 @@ function renderImports() {
             (row) => `
             <tr data-id="${row.id}"${row.duplicate ? ' class="is-duplicate"' : ""}>
               <td>${escapeHtml(row.date)}</td>
-              <td class="description">${escapeHtml(row.description)}${row.remembered ? '<small class="import-remembered">Como tu corrección anterior</small>' : ""}${duplicateNote(row)}</td>
+              <td class="description">${importDescription(row)}${row.remembered ? '<small class="import-remembered">Como tu corrección anterior</small>' : ""}${duplicateNote(row)}</td>
               <td><select class="import-edit" data-import-field="suggested_type" aria-label="Tipo">${optionList(importTypes(row), row.suggested_type)}</select></td>
               <td><select class="import-edit" data-import-field="suggested_category" aria-label="Categoría">${optionList(importCategories(row.suggested_type), row.suggested_category)}</select></td>
-              <td class="money ${amountClassForType(row.suggested_type)}">${fmtMoney.format(row.amount)}${row.usd_amount ? `<br><small class="muted-text">${fmtUsd.format(row.usd_amount)}</small>` : ""}</td>
+              <td class="money ${amountClassForType(row.suggested_type)}">${importAmount(row)}</td>
               <td class="actions-cell">
                 <button class="table-action danger-text" type="button" data-import-action="delete">Eliminar</button>
               </td>
@@ -2371,8 +2395,10 @@ function calculateGtqFromUsd() {
 }
 
 function setActiveView(viewId) {
+  const project = (state.projects || []).find((item) => `project-${item.id}` === viewId);
+  const sectionId = project ? "projectView" : viewId;
   document.querySelectorAll(".view-section").forEach((section) => {
-    section.classList.toggle("active", section.id === viewId);
+    section.classList.toggle("active", section.id === sectionId);
   });
   document.querySelectorAll(".nav-item").forEach((button) => {
     button.classList.toggle("active", button.dataset.view === viewId);
@@ -2389,11 +2415,15 @@ function setActiveView(viewId) {
     profileView: ["Mi perfil", "Tus datos, la apariencia del sistema, tu acceso y tus respaldos."],
   };
   if (viewId === "profileView") loadBackups();
-  const [title, subtitle] = titles[viewId] || titles.summaryView;
+  state.projectId = project?.id ?? null;
+  if (project) openProject();
+  const [title, subtitle] = project
+    ? [project.name, "Presupuesto, gastos y abonos de este proyecto."]
+    : titles[viewId] || titles.summaryView;
   $("viewTitle").textContent = title;
   $("viewSubtitle").textContent = subtitle;
   // El perfil no depende del mes: se oculta el selector y el chip queda marcado.
-  document.querySelector(".page-heading .month-picker").hidden = viewId === "profileView";
+  document.querySelector(".page-heading .month-picker").hidden = viewId === "profileView" || Boolean(project);
   $("profileChip").classList.toggle("active", viewId === "profileView");
 }
 
@@ -2722,6 +2752,7 @@ const IMPORT_COLUMNS = [
   ["debit", "Débito (sale)"],
   ["credit", "Crédito (entra)"],
   ["amount", "Monto en una sola columna"],
+  ["usd", "Monto en dólares (columna aparte)"],
   ["balance", "Saldo"],
   ["document", "Documento o referencia"],
 ];
@@ -5406,7 +5437,15 @@ function renderOwnerOptions(isOwner) {
 
 async function loadProfile() {
   try {
-    state.profile = await profileRequest("/api/profile");
+    const [profile, projects] = await Promise.all([
+      profileRequest("/api/profile"),
+      // Un servidor sin reiniciar aun no conoce las secciones: el perfil debe cargar igual.
+      api("/api/projects").catch(() => ({ projects: [], kinds: [] })),
+    ]);
+    state.profile = profile;
+    state.projects = projects.projects;
+    state.projectKinds = projects.kinds;
+    syncProjectNav();
     applyBrand(state.profile.brand);
     applyPreferences(state.profile);
     if (!$("brandSwatches").children.length) buildBrandSwatches();
@@ -5742,6 +5781,34 @@ const navMenuEl = document.querySelector(".nav-menu");
 const navButtons = () => [...navMenuEl.querySelectorAll(".nav-item")];
 const DEFAULT_NAV_ORDER = navButtons().map((button) => button.dataset.view);
 let draggedNavItem = null;
+// Lo que ya viene oculto de fabrica (Gastos de boda) no es una eleccion de la persona.
+const BUILTIN_HIDDEN_VIEWS = navButtons().filter((button) => button.hidden).map((button) => button.dataset.view);
+// Las secciones de proyecto van al final (junto al boton para crear otra) mientras no se reordene el menu.
+function defaultNavOrder() {
+  return [...DEFAULT_NAV_ORDER, ...(state.projects || []).map((project) => `project-${project.id}`)];
+}
+const hideableViews = () => defaultNavOrder().filter((view) => view !== "summaryView" && !BUILTIN_HIDDEN_VIEWS.includes(view));
+
+function applyHiddenViews(hidden) {
+  navButtons().forEach((button) => {
+    const view = button.dataset.view;
+    button.hidden = BUILTIN_HIDDEN_VIEWS.includes(view) || hidden.includes(view);
+  });
+  // En el orden normal de la lista, aunque el menu este reordenado.
+  $("menuSections").innerHTML = hideableViews()
+    .map((view) => {
+      const label = navMenuEl.querySelector(`[data-view="${view}"] .nav-label`).textContent;
+      return `<label><input type="checkbox" value="${view}"${hidden.includes(view) ? "" : " checked"} /> ${escapeHtml(label)}</label>`;
+    })
+    .join("");
+}
+
+$("menuSections").addEventListener("change", () => {
+  const hidden = [...$("menuSections").querySelectorAll("input:not(:checked)")].map((input) => input.value);
+  applyHiddenViews(hidden);
+  if (state.profile?.preferences) state.profile.preferences.hiddenViews = hidden;
+  savePreferences({ hiddenViews: hidden });
+});
 
 function currentNavOrder() {
   return navButtons().map((button) => button.dataset.view);
@@ -5752,18 +5819,19 @@ function applyNavOrder(order) {
   // Lo que no este en el orden guardado (por ejemplo una opcion nueva) queda al final en su orden normal.
   const finalOrder = [
     ...order.filter((view) => byView.has(view)),
-    ...DEFAULT_NAV_ORDER.filter((view) => !order.includes(view)),
+    ...defaultNavOrder().filter((view) => !order.includes(view)),
   ];
   finalOrder.forEach((view) => navMenuEl.appendChild(byView.get(view)));
 }
 
 function syncNavOrderReset() {
-  $("navOrderReset").hidden = currentNavOrder().join() === DEFAULT_NAV_ORDER.join();
+  $("navOrderReset").hidden = currentNavOrder().join() === defaultNavOrder().join();
 }
 
 function saveNavOrder() {
   syncNavOrderReset();
-  const isDefault = currentNavOrder().join() === DEFAULT_NAV_ORDER.join();
+  const isDefault = currentNavOrder().join() === defaultNavOrder().join();
+  if (state.profile?.preferences) state.profile.preferences.navOrder = isDefault ? null : currentNavOrder();
   savePreferences({ navOrder: isDefault ? null : currentNavOrder() });
 }
 
@@ -5789,9 +5857,10 @@ function legacyNavOrder() {
 // Cada cuenta ve su tema y su menu. Lo que habia en el navegador pasa a la cuenta del dueño una sola vez.
 function applyPreferences(profile) {
   if (!profile.preferences) return;
-  const { theme, navOrder } = profile.preferences;
+  const { theme, navOrder, hiddenViews } = profile.preferences;
+  applyHiddenViews(hiddenViews || []);
   const legacyOrder = profile.isOwner && !navOrder ? legacyNavOrder() : null;
-  applyNavOrder(navOrder || legacyOrder || DEFAULT_NAV_ORDER);
+  applyNavOrder(navOrder || legacyOrder || defaultNavOrder());
   syncNavOrderReset();
   const previousTheme = state.theme;
   const chosen = sessionStorage.getItem(THEME_CHOICE_KEY);
@@ -5820,7 +5889,7 @@ function moveNavItem(button, direction) {
   saveNavOrder();
 }
 
-navButtons().forEach((button) => {
+function bindNavDrag(button) {
   button.draggable = true;
   button.addEventListener("dragstart", (event) => {
     draggedNavItem = button;
@@ -5838,7 +5907,8 @@ navButtons().forEach((button) => {
     event.preventDefault();
     moveNavItem(button, event.key === "ArrowUp" ? -1 : 1);
   });
-});
+}
+navButtons().forEach(bindNavDrag);
 
 navMenuEl.addEventListener("dragover", (event) => {
   if (!draggedNavItem) return;
@@ -5857,7 +5927,7 @@ navMenuEl.addEventListener("drop", (event) => {
 });
 
 $("navOrderReset").addEventListener("click", () => {
-  applyNavOrder(DEFAULT_NAV_ORDER);
+  applyNavOrder(defaultNavOrder());
   saveNavOrder();
 });
 
@@ -5889,3 +5959,472 @@ boot().catch((error) => {
 
 
 
+
+// ---------------------------------------------------------------------------
+// Secciones de proyecto con presupuesto que crea cada persona (Perfil > Apariencia).
+const PROJECT_ICONS = {
+  folder: ["Carpeta", '<path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>'],
+  plane: ["Viaje", '<path d="M17.8 19.2 16 11l3.5-3.5C21 6 21.5 4 21 3c-1-.5-3 0-4.5 1.5L13 8 4.8 6.2c-.5-.1-.9.1-1.1.5l-.3.5c-.2.5-.1 1 .3 1.3L9 12l-2 3H4l-1 1 3 2 2 3 1-1v-3l3-2 3.5 5.3c.3.4.8.5 1.3.3l.5-.2c.4-.3.6-.7.5-1.2z"/>'],
+  hammer: ["Obra", '<path d="m15 12-8.5 8.5a2.12 2.12 0 0 1-3-3L12 9"/><path d="m18 15 4-4"/><path d="m21.5 11.5-1.9-1.9A2 2 0 0 1 19 8.2V7l-3.6-3.6A5 5 0 0 0 11.9 2H9l1.8 1.6A6 6 0 0 1 13 8.2V9l2 2h1.2a2 2 0 0 1 1.4.6l1.9 1.9"/>'],
+  book: ["Estudios", '<path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"/>'],
+  gift: ["Celebración", '<rect x="3" y="8" width="18" height="4" rx="1"/><path d="M12 8v13M19 12v7a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2v-7M7.5 8a2.5 2.5 0 0 1 0-5C11 3 12 8 12 8s1-5 4.5-5a2.5 2.5 0 0 1 0 5"/>'],
+  car: ["Vehículo", '<path d="M19 17h2v-4l-2-5H5l-2 5v4h2"/><circle cx="7" cy="17" r="2"/><circle cx="17" cy="17" r="2"/><path d="M9 17h6M3 13h18"/>'],
+  heart: ["Corazón", '<path d="M19 14c1.5-1.5 3-3.2 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.8 0-3 .5-4.5 2-1.5-1.5-2.7-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4 3 5.5l7 7Z"/>'],
+  home: ["Casa", '<path d="M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8"/><path d="M3 10a2 2 0 0 1 .7-1.5l7-6a2 2 0 0 1 2.6 0l7 6A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>'],
+  paw: ["Mascota", '<circle cx="11" cy="4" r="2"/><circle cx="18" cy="8" r="2"/><circle cx="20" cy="16" r="2"/><path d="M9 10a5 5 0 0 1 5 5v3.5a3.5 3.5 0 0 1-6.84 1.05q-.64-2.43-3.34-3.6a3.5 3.5 0 0 1 .53-6.53A5 5 0 0 1 9 10Z"/>'],
+  phone: ["Tecnología", '<rect x="5" y="2" width="14" height="20" rx="2"/><path d="M12 18h.01"/>'],
+};
+const KIND_ICONS = { viaje: "plane", obra: "hammer", estudios: "book", evento: "gift", vehiculo: "car", otro: "folder" };
+
+function projectIcon(key) {
+  const [, paths] = PROJECT_ICONS[key] || PROJECT_ICONS.folder;
+  return `<svg class="nav-icon" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${paths}</svg>`;
+}
+
+// Una opcion del menu por cada seccion de la cuenta.
+function syncProjectNav() {
+  navButtons()
+    .filter((button) => button.dataset.view.startsWith("project-"))
+    .forEach((button) => button.remove());
+  (state.projects || []).forEach((project) => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "nav-item";
+    button.dataset.view = `project-${project.id}`;
+    button.title = project.name;
+    button.innerHTML = `${projectIcon(project.icon)}<span class="nav-label">${escapeHtml(project.name)}</span>`;
+    button.addEventListener("click", () => setActiveView(button.dataset.view));
+    bindNavDrag(button);
+    navMenuEl.appendChild(button);
+  });
+}
+
+function refreshProjectNav(projects) {
+  state.projects = projects;
+  syncProjectNav();
+  const preferences = state.profile?.preferences || {};
+  applyNavOrder(preferences.navOrder || defaultNavOrder());
+  applyHiddenViews(preferences.hiddenViews || []);
+  syncNavOrderReset();
+}
+
+function openProject() {
+  if (state.project?.id !== state.projectId) {
+    state.project = null;
+    resetProjectExpenseForm();
+    $("projectSearch").value = "";
+    $("projectExpensesBody").innerHTML = "";
+  }
+  loadProject();
+}
+
+async function loadProject() {
+  const id = state.projectId;
+  if (!id) return;
+  const project = await api(`/api/projects/${id}`);
+  if (state.projectId !== id) return;
+  state.project = project;
+  renderProject();
+}
+
+function showProject(project) {
+  state.project = project;
+  renderProject();
+  loadDueSoon();
+}
+
+function resetProjectExpenseForm() {
+  const form = $("projectExpenseForm");
+  form.reset();
+  form.elements.id.value = "";
+  form.querySelectorAll("[data-new-only]").forEach((field) => (field.hidden = false));
+  form.elements.originAccount.innerHTML = optionList(state.meta.accounts || [], roleAccount("main"));
+  form.elements.paymentDate.value = todayLocalIso();
+  $("projectFormTitle").textContent = "Agregar gasto";
+  $("projectSaveBtn").textContent = "Guardar gasto";
+  $("projectCancelBtn").hidden = true;
+  $("projectStatus").textContent = "";
+}
+
+function renderProject() {
+  const data = state.project;
+  if (!data) return;
+  const progress = Math.min(data.progress || 0, 1);
+  const hasBudget = Number(data.budget) > 0;
+  $("projectKindText").textContent = projectKindLabel(data.kind);
+  $("projectBudgetKpi").textContent = hasBudget ? fmtMoney.format(data.budget) : "Sin definir";
+  $("projectPendingKpi").textContent = fmtMoney.format(data.pending);
+  $("projectPaidKpi").textContent = fmtMoney.format(data.paid);
+  $("projectAvailableKpi").textContent = hasBudget ? fmtMoney.format(data.available) : "—";
+  $("projectProgressText").textContent = hasBudget ? `${Math.round((data.progress || 0) * 100)}%` : "Sin presupuesto";
+  $("projectProgressBar").style.width = `${hasBudget ? progress * 100 : 0}%`;
+
+  const query = normalizeSearch($("projectSearch").value);
+  const expenses = data.expenses.filter((expense) =>
+    matchesSearch(
+      [expense.date, expense.description, expense.category, expense.vendor, expense.status, fmtMoney.format(expense.amount)],
+      query,
+    ),
+  );
+  const paged = paginate("project", expenses, $("projectExpensesBody"), renderProject, pagerSignature(data.id, query));
+  $("projectExpensesBody").innerHTML =
+    data.expenses.length === 0
+      ? emptyRow(9, { icon: "inbox", title: "Aún no hay gastos en este proyecto", text: "Anota lo que vas a pagar y luego registra tus abonos.", actions: [{ label: "Agregar gasto", type: "focus", target: "projectExpenseForm:description", primary: true }] })
+      : expenses.length === 0
+        ? emptyRow(9, { icon: "search", title: "No encontramos gastos", text: "Prueba con otra palabra.", actions: [{ label: "Limpiar búsqueda", type: "clear", target: "projectSearch" }] })
+        : paged
+            .map(
+              (expense) => `
+            <tr data-project-expense="${expense.id}">
+              <td>${escapeHtml(expense.date ? formatDisplayDate(expense.date) : "Sin fecha")}</td>
+              <td>${escapeHtml(expense.description)}</td>
+              <td>${escapeHtml(expense.category)}</td>
+              <td>${escapeHtml(expense.vendor || "-")}</td>
+              <td class="money">${fmtMoney.format(expense.amount)}</td>
+              <td class="money">${fmtMoney.format(expense.paid_amount)}</td>
+              <td class="money">${fmtMoney.format(expense.pending_amount)}</td>
+              <td><span class="pill ${statusClass(expense.status)}">${escapeHtml(expense.status)}</span></td>
+              <td class="actions-cell">
+                <button class="table-action success-text" type="button" data-project-action="payments">Abonos</button>
+                ${
+                  expense.has_attachment
+                    ? '<button class="table-action info-text" type="button" data-project-action="view">Ver documento</button>'
+                    : ""
+                }
+                <button class="table-action" type="button" data-project-action="attach">${expense.has_attachment ? "Cambiar documento" : "Adjuntar"}</button>
+                <button class="table-action warning-text" type="button" data-project-action="edit">Editar</button>
+                <button class="table-action danger-text" type="button" data-project-action="delete">Eliminar</button>
+              </td>
+            </tr>`,
+            )
+            .join("");
+  if (!$("projectPaymentsModal").hidden) renderProjectPayments();
+}
+
+function projectExpense(expenseId) {
+  return state.project?.expenses.find((expense) => String(expense.id) === String(expenseId));
+}
+
+function renderProjectPayments() {
+  const expense = projectExpense($("projectPaymentsModal").dataset.expense);
+  if (!expense) {
+    $("projectPaymentsModal").hidden = true;
+    return;
+  }
+  $("projectPaymentsTitle").textContent = `Abonos: ${expense.description}`;
+  $("projectPaymentList").innerHTML = expense.payments.length
+    ? expense.payments
+        .map(
+          (payment) => `
+            <div class="wedding-payment-row" data-project-payment="${payment.id}">
+              <div class="wedding-payment-row-main">
+                <strong>${fmtMoney.format(payment.amount)}</strong>
+                <small>${escapeHtml(formatDisplayDate(payment.date))} · ${escapeHtml(payment.account)}</small>
+              </div>
+              <div class="wedding-payment-row-actions">
+                ${payment.has_attachment ? '<button class="table-action success-text" type="button" data-payment-do="view">Ver boleta</button>' : ""}
+                <button class="table-action" type="button" data-payment-do="attach">${payment.has_attachment ? "Cambiar" : "Adjuntar boleta"}</button>
+                <button class="table-action warning-text" type="button" data-payment-do="edit">Editar</button>
+                <button class="table-action danger-text" type="button" data-payment-do="delete">Eliminar</button>
+              </div>
+            </div>`,
+        )
+        .join("")
+    : '<p class="wedding-payment-history-empty">Aún no hay abonos para este gasto.</p>';
+  const form = $("projectPaymentForm");
+  form.hidden = Number(expense.pending_amount) <= 0;
+  form.elements.amount.max = expense.pending_amount;
+}
+
+function openProjectPayments(expense) {
+  const form = $("projectPaymentForm");
+  form.reset();
+  form.elements.date.value = todayLocalIso();
+  form.elements.amount.value = expense.pending_amount || "";
+  form.elements.originAccount.innerHTML = optionList(state.meta.accounts, roleAccount("main"));
+  $("projectPaymentStatus").textContent = "";
+  $("projectPaymentsModal").dataset.expense = expense.id;
+  openModal("projectPaymentsModal");
+  renderProjectPayments();
+}
+
+// Un solo selector de archivo para adjuntar el documento de un gasto o la boleta de un abono.
+function pickProjectFile(upload) {
+  const input = $("projectFileInput");
+  input.value = "";
+  input.onchange = async () => {
+    const file = input.files[0];
+    if (!file) return;
+    const body = new FormData();
+    body.append("attachment", file);
+    try {
+      await upload(body);
+      toast("Archivo guardado.", { type: "success" });
+      await loadProject();
+    } catch (error) {
+      toast(readableError(error), { type: "error" });
+    }
+  };
+  input.click();
+}
+
+function showProjectDocument(expense) {
+  const url = `/api/projects/expenses/${expense.id}/attachment`;
+  const name = expense.attachment_name || "Documento";
+  $("weddingAttachmentViewTitle").textContent = name;
+  $("weddingAttachmentOpenLink").href = url;
+  $("weddingAttachmentViewer").innerHTML = (expense.attachment_mime || "").startsWith("image/")
+    ? `<img src="${url}" alt="${escapeHtml(name)}" />`
+    : `<iframe src="${url}" title="${escapeHtml(name)}"></iframe>`;
+  state.weddingAttachmentViewerExpenseId = null;
+  $("weddingAttachmentViewChangeBtn").hidden = true;
+  openModal("weddingAttachmentViewModal");
+}
+
+$("projectExpensesBody").addEventListener("click", async (event) => {
+  const button = event.target.closest("[data-project-action]");
+  if (!button) return;
+  const expense = projectExpense(button.closest("[data-project-expense]").dataset.projectExpense);
+  const action = button.dataset.projectAction;
+  if (action === "payments") {
+    openProjectPayments(expense);
+  } else if (action === "view") {
+    showProjectDocument(expense);
+  } else if (action === "attach") {
+    pickProjectFile((body) => api(`/api/projects/expenses/${expense.id}/attachment`, { method: "POST", body }));
+  } else if (action === "edit") {
+    resetProjectExpenseForm();
+    const form = $("projectExpenseForm");
+    ["id", "description", "category", "date", "amount", "vendor"].forEach((name) => (form.elements[name].value = expense[name] ?? ""));
+    form.querySelectorAll("[data-new-only]").forEach((field) => (field.hidden = true));
+    $("projectFormTitle").textContent = "Editar gasto";
+    $("projectSaveBtn").textContent = "Guardar cambios";
+    $("projectCancelBtn").hidden = false;
+    form.scrollIntoView({ behavior: "smooth", block: "center" });
+    form.elements.description.focus();
+  } else if (action === "delete") {
+    const ok = await askDialog({
+      title: "Eliminar gasto",
+      message: `Se eliminará «${expense.description}» con su documento. Sus abonos pasan a la Papelera.`,
+      confirmLabel: "Eliminar",
+      danger: true,
+    });
+    if (!ok) return;
+    try {
+      showProject(await api(`/api/projects/expenses/${expense.id}`, { method: "DELETE" }));
+      toast("Gasto eliminado.");
+      await refreshMonthlyData();
+    } catch (error) {
+      toast(readableError(error), { type: "error" });
+    }
+  }
+});
+
+$("projectPaymentList").addEventListener("click", async (event) => {
+  const button = event.target.closest("[data-payment-do]");
+  if (!button) return;
+  const expense = projectExpense($("projectPaymentsModal").dataset.expense);
+  const id = button.closest("[data-project-payment]").dataset.projectPayment;
+  const payment = expense.payments.find((item) => String(item.id) === id);
+  const action = button.dataset.paymentDo;
+  if (action === "attach") {
+    pickProjectFile((body) => api(`/api/transactions/${id}/attachment`, { method: "POST", body }));
+    return;
+  }
+  if (action === "delete") {
+    const ok = await askDialog({ title: "Eliminar abono", message: "El movimiento pasa a la Papelera.", confirmLabel: "Eliminar", danger: true });
+    if (!ok) return;
+    try {
+      const result = await api(`/api/transactions/${id}`, { method: "DELETE" });
+      toastDeleted("Abono eliminado.", result.undo);
+      await Promise.all([refreshMonthlyData(), loadDueSoon()]);
+    } catch (error) {
+      toast(readableError(error), { type: "error" });
+    }
+    return;
+  }
+  // Ver y editar usan las ventanas de Movimientos.
+  closeModals();
+  if (action === "view") showTransactionAttachment(id, payment.attachment_name, payment.attachment_mime || "");
+  else await showEditTransaction(id);
+});
+
+$("projectExpenseForm").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const id = form.elements.id.value;
+  $("projectStatus").textContent = "Guardando...";
+  try {
+    const project = id
+      ? await api(`/api/projects/expenses/${id}`, jsonRequest("PUT", Object.fromEntries(["description", "category", "date", "amount", "vendor"].map((name) => [name, form.elements[name].value]))))
+      : await api(`/api/projects/${state.projectId}/expenses`, { method: "POST", body: new FormData(form) });
+    resetProjectExpenseForm();
+    showProject(project);
+    done("projectStatus", id ? "Gasto actualizado." : "Gasto guardado.");
+    await refreshMonthlyData();
+  } catch (error) {
+    $("projectStatus").textContent = readableError(error);
+  }
+});
+
+$("projectPaymentForm").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const expenseId = $("projectPaymentsModal").dataset.expense;
+  $("projectPaymentStatus").textContent = "Guardando...";
+  try {
+    const project = await api(`/api/projects/expenses/${expenseId}/payments`, { method: "POST", body: new FormData(form) });
+    form.elements.note.value = "";
+    form.elements.attachment.value = "";
+    showProject(project);
+    form.elements.amount.value = projectExpense(expenseId)?.pending_amount || "";
+    done("projectPaymentStatus", "Abono guardado.");
+    await refreshMonthlyData();
+  } catch (error) {
+    $("projectPaymentStatus").textContent = readableError(error);
+  }
+});
+
+$("projectCancelBtn").addEventListener("click", resetProjectExpenseForm);
+$("projectSearch").addEventListener("input", renderProject);
+$("projectExportBtn").addEventListener("click", () => {
+  window.location.href = `/api/projects/${state.projectId}/export`;
+});
+
+function selectProjectIcon(key) {
+  const input = $("projectIconOptions").querySelector(`input[value="${key}"]`);
+  if (input) input.checked = true;
+}
+
+// Campo para escribir con sugerencias. La lista es propia porque la de <datalist> la pinta el navegador
+// con sus colores. Al hacer clic salen todas; al escribir se filtran.
+function bindCombo(input, list, options) {
+  let active = -1;
+  const items = () => [...list.children];
+  const close = () => {
+    list.hidden = true;
+    input.setAttribute("aria-expanded", "false");
+  };
+  const open = (filter = "") => {
+    const query = normalizeSearch(filter);
+    const matches = options().filter((option) => normalizeSearch(option).includes(query));
+    active = -1;
+    list.innerHTML = matches
+      .map((option) => `<button type="button" role="option" tabindex="-1">${escapeHtml(option)}</button>`)
+      .join("");
+    list.hidden = !matches.length;
+    input.setAttribute("aria-expanded", String(!list.hidden));
+  };
+  const choose = (value) => {
+    input.value = value;
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    close();
+  };
+  input.addEventListener("click", () => open());
+  input.addEventListener("input", () => open(input.value));
+  input.addEventListener("blur", close);
+  input.addEventListener("keydown", (event) => {
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      if (list.hidden) open();
+      const step = event.key === "ArrowDown" ? 1 : -1;
+      active = (active + step + items().length) % items().length;
+      items().forEach((item, index) => item.setAttribute("aria-selected", String(index === active)));
+      items()[active]?.scrollIntoView({ block: "nearest" });
+    } else if (event.key === "Enter" && !list.hidden && active >= 0) {
+      event.preventDefault();
+      choose(items()[active].textContent);
+    } else if (event.key === "Escape" && !list.hidden) {
+      event.preventDefault();
+      event.stopPropagation();
+      close();
+    }
+  });
+  // Sin esto el clic en la lista le quita el foco al campo y se cierra antes de elegir.
+  list.addEventListener("mousedown", (event) => event.preventDefault());
+  list.addEventListener("click", (event) => {
+    event.preventDefault();
+    const option = event.target.closest("[role=option]");
+    if (option) choose(option.textContent);
+  });
+}
+
+bindCombo($("projectForm").elements.kind, $("projectKindList"), () => (state.projectKinds || []).map((kind) => kind.label));
+bindCombo($("projectExpenseForm").elements.category, $("projectCategoryList"), () => state.project?.categories || []);
+
+// Los tipos sugeridos se guardan con clave; los que escribe la persona, con su nombre.
+function projectKindLabel(kind) {
+  return (state.projectKinds || []).find((item) => item.key === kind)?.label || kind;
+}
+
+function openProjectForm(project = null) {
+  const form = $("projectForm");
+  form.reset();
+  form.dataset.id = project?.id || "";
+  $("projectIconOptions").innerHTML = Object.entries(PROJECT_ICONS)
+    .map(([key, [label]]) => `<label title="${label}"><input type="radio" name="icon" value="${key}" aria-label="${label}" />${projectIcon(key)}</label>`)
+    .join("");
+  if (project) {
+    form.elements.kind.value = projectKindLabel(project.kind);
+    form.elements.name.value = project.name;
+    form.elements.budget.value = project.budget || "";
+  }
+  selectProjectIcon(project?.icon || "folder");
+  $("projectModalTitle").textContent = project ? "Editar sección" : "Nueva sección";
+  $("projectFormSubmit").textContent = project ? "Guardar cambios" : "Crear sección";
+  $("projectFormStatus").textContent = "";
+  openModal("projectModal");
+  form.elements.name.focus();
+}
+
+function startNewSection() {
+  if (state.projectKinds.length) openProjectForm();
+  else toast("Reinicia el servidor para poder crear secciones.", { type: "error" });
+}
+$("newSectionBtn").addEventListener("click", startNewSection);
+$("navNewSectionBtn").addEventListener("click", startNewSection);
+$("projectEditBtn").addEventListener("click", () => state.project && openProjectForm(state.project));
+// Al elegir un tipo sugerido se propone su icono.
+$("projectForm").elements.kind.addEventListener("input", (event) => {
+  const kind = (state.projectKinds || []).find((item) => item.label === event.target.value);
+  if (kind) selectProjectIcon(KIND_ICONS[kind.key]);
+});
+
+$("projectForm").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const id = form.dataset.id;
+  const data = Object.fromEntries(new FormData(form).entries());
+  try {
+    const result = await api(id ? `/api/projects/${id}` : "/api/projects", jsonRequest(id ? "PUT" : "POST", data));
+    closeModals();
+    refreshProjectNav(result.projects);
+    setActiveView(`project-${result.id}`);
+    await loadDueSoon();
+    toast(id ? "Sección actualizada." : "Sección creada. La encuentras en el menú.", { type: "success" });
+  } catch (error) {
+    $("projectFormStatus").textContent = readableError(error);
+  }
+});
+
+$("projectDeleteBtn").addEventListener("click", async () => {
+  const project = state.project;
+  if (!project) return;
+  const ok = await askDialog({
+    title: "Eliminar sección",
+    message: `Se eliminará «${project.name}» con sus gastos y documentos. Los abonos ya anotados se quedan en Movimientos.`,
+    confirmLabel: "Eliminar sección",
+    danger: true,
+  });
+  if (!ok) return;
+  try {
+    const result = await api(`/api/projects/${project.id}`, { method: "DELETE" });
+    state.project = null;
+    refreshProjectNav(result.projects);
+    setActiveView("summaryView");
+    await loadDueSoon();
+    toast("Sección eliminada.");
+  } catch (error) {
+    toast(readableError(error), { type: "error" });
+  }
+});
