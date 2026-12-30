@@ -607,6 +607,8 @@ def init_db() -> None:
         ensure_column(conn, "debt_payments_trash", "exchange_rate", "REAL")
         ensure_column(conn, "imports", "debt_id", "INTEGER")
         ensure_column(conn, "imports", "usd_amount", "REAL")
+        ensure_column(conn, "imports", "rule_key", "TEXT")
+        ensure_column(conn, "imports", "edited", "INTEGER")
         ensure_column(conn, "transactions", "debt_id", "INTEGER")
         ensure_column(conn, "debts", "balance_usd", "REAL")
         ensure_column(conn, "debts", "credit_limit_usd", "REAL")
@@ -1519,6 +1521,8 @@ SALARY_RE = re.compile(r"PLANILLA|SALARIO|SUELDO")
 MAX_TABLE_ROWS = 5000
 MAX_TABLE_XML_BYTES = 20 * 1024 * 1024
 MAPPING_SETTING = "import_mappings"
+RULES_SETTING = "import_rules"
+MAX_IMPORT_RULES = 500
 COLUMN_ALIASES = {
     "date": ("fecha", "f. movimiento", "fecha movimiento", "fecha de movimiento", "fecha transaccion",
              "fecha de transaccion", "fecha operacion", "fecha de operacion", "fecha consumo",
@@ -1989,9 +1993,9 @@ def clean_mapping(raw, columns: int) -> dict | None:
     return mapping
 
 
-def saved_mappings(conn: sqlite3.Connection) -> dict:
+def saved_dict(conn: sqlite3.Connection, setting: str) -> dict:
     try:
-        saved = json.loads(get_setting(conn, MAPPING_SETTING) or "{}")
+        saved = json.loads(get_setting(conn, setting) or "{}")
     except ValueError:
         return {}
     return saved if isinstance(saved, dict) else {}
@@ -1999,7 +2003,7 @@ def saved_mappings(conn: sqlite3.Connection) -> dict:
 
 def remember_mapping(signature: str, mapping: dict) -> None:
     with db_connection() as conn:
-        saved = saved_mappings(conn)
+        saved = saved_dict(conn, MAPPING_SETTING)
         saved.pop(signature, None)
         saved[signature] = mapping
         set_setting(conn, MAPPING_SETTING, json.dumps(dict(list(saved.items())[-50:])))
@@ -2063,13 +2067,55 @@ def table_rows(
     return rows
 
 
+def import_rule_key(row) -> str:
+    """Identifica "el mismo movimiento" entre estados: la descripcion y si el dinero entra o sale."""
+    side = "in" if row["suggested_type"] == "Ingreso" else "out"
+    return f"{side}|{' '.join(plain_header(row['description']).split())}"
+
+
+def remember_correction(conn: sqlite3.Connection, key: str, row: sqlite3.Row) -> int:
+    """Guarda como quiere la persona este movimiento y lo aplica a las filas iguales sin corregir."""
+    rules = saved_dict(conn, RULES_SETTING)
+    rules.pop(key, None)
+    rules[key] = {"type": row["suggested_type"], "category": row["suggested_category"]}
+    set_setting(conn, RULES_SETTING, json.dumps(dict(list(rules.items())[-MAX_IMPORT_RULES:])))
+    others = conn.execute(
+        """
+        SELECT * FROM imports
+        WHERE id != ? AND action NOT IN ('Registrado', 'Ignorar / transferencia')
+          AND COALESCE(edited, 0) = 0 AND COALESCE(debt_id, 0) = COALESCE(?, 0)
+        """,
+        (row["id"], row["debt_id"]),
+    ).fetchall()
+    applied = 0
+    for other in others:
+        if (other["rule_key"] or import_rule_key(other)) != key:
+            continue
+        if (other["suggested_type"], other["suggested_category"]) == (row["suggested_type"], row["suggested_category"]):
+            continue
+        conn.execute(
+            "UPDATE imports SET suggested_type=?, suggested_category=?, rule_key=? WHERE id=?",
+            (row["suggested_type"], row["suggested_category"], key, other["id"]),
+        )
+        applied += 1
+    return applied
+
+
 def save_imports(rows: list[dict]) -> int:
     now = datetime.now().isoformat(timespec="seconds")
     inserted = 0
     existing: dict[tuple, int] = {}
     seen: dict[tuple, int] = {}
+    catalog = load_catalog()
+    # Una categoria que ya no existe en la lista de la persona no se vuelve a usar.
+    valid = {"Ingreso": catalog["income"], "Gasto": catalog["expense"], "Transferencia": TRANSFER_CATEGORIES}
     with db_connection() as conn:
+        rules = saved_dict(conn, RULES_SETTING)
         for row in rows:
+            row["rule_key"] = import_rule_key(row)
+            rule = rules.get(row["rule_key"])
+            if rule and rule.get("category") in valid.get(rule.get("type"), []):
+                row["suggested_type"], row["suggested_category"] = rule["type"], rule["category"]
             # Con dolares se compara el monto original: el tipo de cambio puede variar entre cargas.
             amount = row.get("usd_amount") or row["amount"]
             key = (row["source_name"], row["date"], row["account"], row["description"], amount, row.get("document") or "")
@@ -2092,10 +2138,10 @@ def save_imports(rows: list[dict]) -> int:
                 """
                 INSERT INTO imports
                 (source_name, bank, product, account, document, date, description, suggested_type,
-                 suggested_category, amount, usd_amount, balance, action, notes, debt_id, created_at)
+                 suggested_category, amount, usd_amount, balance, action, notes, debt_id, rule_key, created_at)
                 VALUES
                 (:source_name, :bank, :product, :account, :document, :date, :description, :suggested_type,
-                 :suggested_category, :amount, :usd_amount, :balance, :action, :notes, :debt_id, :created_at)
+                 :suggested_category, :amount, :usd_amount, :balance, :action, :notes, :debt_id, :rule_key, :created_at)
                 """,
                 {**row, "usd_amount": row.get("usd_amount"), "created_at": now, "debt_id": row.get("debt_id")},
             )
@@ -5060,6 +5106,11 @@ class App(BaseHTTPRequestHandler):
                     params,
                 ).fetchall()
                 pending = mark_duplicates(conn, [rowdict(row) for row in rows])
+                rules = saved_dict(conn, RULES_SETTING)
+            for row in pending:
+                rule = rules.get(row["rule_key"] or import_rule_key(row))
+                current = {"type": row["suggested_type"], "category": row["suggested_category"]}
+                row["remembered"] = not row["edited"] and rule == current
             self.send_json(pending)
         elif path == "/api/transactions":
             with db_connection() as conn:
@@ -5257,7 +5308,7 @@ class App(BaseHTTPRequestHandler):
                     return
             elif not fields.get("remap"):
                 with db_connection() as conn:
-                    mapping = clean_mapping(saved_mappings(conn).get(signature), len(headers))
+                    mapping = clean_mapping(saved_dict(conn, MAPPING_SETTING).get(signature), len(headers))
             rows = []
             if mapping:
                 bank_name = account.split(" - ")[0] if " - " in account else bank_from_account(account)
@@ -5352,7 +5403,7 @@ class App(BaseHTTPRequestHandler):
         import_id = int(body["id"])
         rate = optional_float(body.get("exchange_rate"))
         with db_connection() as conn:
-            row = conn.execute("SELECT usd_amount FROM imports WHERE id=?", (import_id,)).fetchone()
+            row = conn.execute("SELECT * FROM imports WHERE id=?", (import_id,)).fetchone()
             usd_amount = row["usd_amount"] if row else None
             if updates.get("suggested_type") == "Venta USD" and not (usd_amount and rate and rate > 0):
                 self.send_json(
@@ -5365,7 +5416,16 @@ class App(BaseHTTPRequestHandler):
             if updates:
                 assignments = ", ".join(f"{key}=?" for key in updates)
                 conn.execute(f"UPDATE imports SET {assignments} WHERE id=?", [*updates.values(), import_id])
-        self.send_json({"ok": True, "amount": updates.get("amount")})
+            also, remembered = 0, False
+            if row and {"suggested_type", "suggested_category"} & set(updates):
+                # La clave sale de como venia la fila, antes de la correccion.
+                key = row["rule_key"] or import_rule_key(row)
+                conn.execute("UPDATE imports SET rule_key=?, edited=1 WHERE id=?", (key, import_id))
+                changed = conn.execute("SELECT * FROM imports WHERE id=?", (import_id,)).fetchone()
+                # Una venta no se repite sola: cada una tiene su propio tipo de cambio.
+                if changed["suggested_type"] != "Venta USD":
+                    also, remembered = remember_correction(conn, key, changed), True
+        self.send_json({"ok": True, "amount": updates.get("amount"), "also": also, "remembered": remembered})
 
     def delete_import(self, import_id: int) -> None:
         with db_connection() as conn:
@@ -6013,7 +6073,11 @@ class App(BaseHTTPRequestHandler):
             date = normalize_date(body.get("date", datetime.now().strftime("%Y-%m-%d")))
             usd_amount = body.get("usdAmount")
             exchange_rate = body.get("exchangeRate")
-            usd_amount_value = float(usd_amount) if usd_amount else None
+            # Si el formulario no manda los dolares se conservan; vacios, se quitan.
+            if "usdAmount" in body:
+                usd_amount_value = optional_float(usd_amount) or None
+            else:
+                usd_amount_value = old_row["usd_amount"] if old_row else None
             if tx_type == "Venta USD":
                 details = []
                 if usd_amount:
@@ -6024,8 +6088,6 @@ class App(BaseHTTPRequestHandler):
                     description = f"{description} ({', '.join(details)})"
                 if not usd_amount and old_row:
                     usd_amount_value = old_row["usd_amount"]
-            else:
-                usd_amount_value = None
             description = description[:75]
             cursor = conn.execute(
                 """
@@ -6060,7 +6122,7 @@ class App(BaseHTTPRequestHandler):
             return
         usd_amount = body.get("usdAmount")
         exchange_rate = body.get("exchangeRate")
-        usd_amount_value = float(usd_amount) if usd_amount and tx_type == "Venta USD" else None
+        usd_amount_value = optional_float(usd_amount) or None
         if tx_type == "Venta USD":
             details = []
             if usd_amount:

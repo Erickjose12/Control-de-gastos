@@ -849,7 +849,7 @@ input[type="file"] {
 }
 
 .review-panel .review-table {
-  min-width: 740px;
+  min-width: 780px;
   table-layout: fixed;
   width: 100%;
 }
@@ -875,11 +875,11 @@ input[type="file"] {
 }
 
 .review-panel .review-table .col-type {
-  width: 144px;
+  width: 138px;
 }
 
 .review-panel .review-table .col-category {
-  width: 172px;
+  width: 214px;
 }
 
 .review-panel .review-table .col-money {
@@ -892,6 +892,13 @@ input[type="file"] {
 
 .review-table tr.is-duplicate td {
   background: rgba(201, 138, 18, 0.12);
+}
+
+.import-remembered {
+  color: var(--muted);
+  display: block;
+  font-size: 12px;
+  margin-top: 3px;
 }
 
 .import-duplicate {
@@ -2436,6 +2443,10 @@ td select {
   min-height: 38px;
   padding: 7px 9px;
   width: 100%;
+}
+
+.modal-form label[hidden] {
+  display: none;
 }
 
 .modal-form .wide-field,

@@ -1998,7 +1998,7 @@ function renderImports() {
             (row) => `
             <tr data-id="${row.id}"${row.duplicate ? ' class="is-duplicate"' : ""}>
               <td>${escapeHtml(row.date)}</td>
-              <td class="description">${escapeHtml(row.description)}${duplicateNote(row)}</td>
+              <td class="description">${escapeHtml(row.description)}${row.remembered ? '<small class="import-remembered">Como tu corrección anterior</small>' : ""}${duplicateNote(row)}</td>
               <td><select class="import-edit" data-import-field="suggested_type" aria-label="Tipo">${optionList(importTypes(row), row.suggested_type)}</select></td>
               <td><select class="import-edit" data-import-field="suggested_category" aria-label="Categoría">${optionList(importCategories(row.suggested_type), row.suggested_category)}</select></td>
               <td class="money ${amountClassForType(row.suggested_type)}">${fmtMoney.format(row.amount)}${row.usd_amount ? `<br><small class="muted-text">${fmtUsd.format(row.usd_amount)}</small>` : ""}</td>
@@ -2634,6 +2634,7 @@ async function showTransactionDetail(transactionId) {
       ${detailItem("Fecha", formatDetailDate(tx.date))}
       ${detailItem("Categoría", `<span class="detail-tag">${escapeHtml(tx.category)}</span>`)}
       ${detailItem("Cuenta", escapeHtml(tx.account))}
+      ${tx.usd_amount ? detailItem("Monto en dólares", escapeHtml(fmtUsd.format(tx.usd_amount))) : ""}
       ${detailItem("Creado", formatDetailDateTime(tx.created_at))}
       ${detailItem("Origen", `<span class="detail-origin">${escapeHtml(origin)}</span>`)}
     </div>`;
@@ -2681,9 +2682,18 @@ async function showEditTransaction(transactionId) {
   form.elements.type.innerHTML = optionList(editableTypes, tx.type);
   form.elements.account.innerHTML = optionList(state.meta.accounts, tx.account);
   form.elements.amount.value = tx.amount;
+  form.elements.usdAmount.value = tx.usd_amount || "";
   form.elements.description.value = tx.description;
+  syncEditUsdField();
   openModal("editTransactionModal");
 }
+
+// Los dolares se muestran si el movimiento ya los tiene o si la cuenta es en dolares.
+function syncEditUsdField() {
+  const form = $("editTransactionForm");
+  $("editUsdField").hidden = !form.elements.usdAmount.value && !form.elements.account.value.includes("USD");
+}
+$("editTransactionForm").elements.account.addEventListener("change", syncEditUsdField);
 
 $("importSubmitBtn").addEventListener("click", (event) => {
   // Antes de elegir un archivo este boton dice "Selecciona un archivo" pero es el submit
@@ -3648,13 +3658,17 @@ $("importsBody").addEventListener("change", async (event) => {
   }
   try {
     const result = await api("/api/imports/update", { method: "POST", body: JSON.stringify({ id: row.id, ...changes }) });
-    Object.assign(row, changes);
-    if (result.amount) row.amount = result.amount;
-    renderImports();
+    if (result.remembered) {
+      toast(
+        result.also
+          ? `Lo recordaré. También lo apliqué a ${result.also === 1 ? "otro movimiento igual" : `otros ${result.also} movimientos iguales`}.`
+          : "Lo recordaré para los próximos estados.",
+      );
+    }
   } catch (error) {
     toast(readableError(error), { type: "error" });
-    await loadImports();
   }
+  await loadImports();
 });
 
 $("importsBody").addEventListener("click", async (event) => {
