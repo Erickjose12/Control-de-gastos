@@ -88,8 +88,8 @@ def make_session_token(username: str, version: int = 1) -> str:
     return base64.urlsafe_b64encode(token).decode("ascii")
 
 
-def read_session_token(token: str | None) -> tuple[str, int] | None:
-    """Devuelve (usuario, version de sesion) si el token es valido y no vencio."""
+def read_session_token(token: str | None) -> tuple[str, int, str, int] | None:
+    """Devuelve (usuario, version de sesion, identificador, vencimiento) si el token es valido y no vencio."""
     if not token:
         return None
     try:
@@ -101,9 +101,36 @@ def read_session_token(token: str | None) -> tuple[str, int] | None:
             return None
         if int(expires_at_text) < int(time.time()):
             return None
-        return username, int(version_text)
+        return username, int(version_text), nonce, int(expires_at_text)
     except Exception:
         return None
+
+
+# Solo la pagina lleva la politica completa: ponerla en un PDF impediria que el navegador lo muestre.
+# 'unsafe-inline' es para estilos (anchos de barras y color de la marca), nunca para scripts.
+PAGE_CSP = "; ".join((
+    "default-src 'self'",
+    "script-src 'self' https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.js",
+    "style-src 'self' 'unsafe-inline'",
+    "img-src 'self' data: blob:",
+    "object-src 'none'",
+    "base-uri 'none'",
+    "form-action 'self'",
+    "frame-ancestors 'self'",
+))
+
+
+def security_headers() -> list[tuple[str, str]]:
+    """Cabeceras de toda respuesta (server.py y wsgi.py). La app se incrusta a si misma para ver comprobantes."""
+    headers = [
+        ("X-Content-Type-Options", "nosniff"),
+        ("X-Frame-Options", "SAMEORIGIN"),
+        ("Referrer-Policy", "same-origin"),
+        ("Permissions-Policy", "camera=(), microphone=(), geolocation=()"),
+    ]
+    if SECURE_COOKIE:
+        headers.append(("Strict-Transport-Security", "max-age=31536000"))
+    return headers
 
 SAVINGS_ACCOUNT = "Banrural - Cuenta ahorro"
 FUND_ACCOUNT = "GYT - Cuenta ahorro sueldo"
@@ -587,6 +614,10 @@ def init_db() -> None:
             """
         )
         conn.execute("INSERT OR IGNORE INTO profile (id) VALUES (1)")
+        # Sesiones cerradas con «Salir» que aun no vencen: su cookie ya no sirve aunque alguien la haya copiado.
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS revoked_sessions (nonce TEXT PRIMARY KEY, expires_at INTEGER NOT NULL)"
+        )
         conn.execute(
             "CREATE TABLE IF NOT EXISTS app_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)"
         )
@@ -1115,8 +1146,9 @@ class InputError(ValueError):
     extra viaja en la respuesta; un monto va en "limit" para que la pantalla le de formato (modo privacidad).
     """
 
-    def __init__(self, message: str, **extra) -> None:
+    def __init__(self, message: str, status: int = 400, **extra) -> None:
         super().__init__(message)
+        self.status = status
         self.extra = extra
 
 
@@ -4325,6 +4357,9 @@ def restore_from_zip(zip_path: Path, keep_profile: bool = True) -> dict:
                 saved_profile = dict(row) if row else {}
                 saved_settings = [(r["key"], r["value"]) for r in conn.execute("SELECT key, value FROM app_settings")]
 
+        with db_connection() as conn:
+            closed_sessions = [tuple(r) for r in conn.execute("SELECT nonce, expires_at FROM revoked_sessions")]
+
         safety = create_backup_file("antes-de-restaurar")
 
         old_dir.mkdir(parents=True)
@@ -4350,6 +4385,8 @@ def restore_from_zip(zip_path: Path, keep_profile: bool = True) -> dict:
                 else:
                     folder.mkdir(parents=True, exist_ok=True)
             init_db()  # migra respaldos de versiones anteriores
+            with db_connection() as conn:  # restaurar no revive una sesion ya cerrada
+                conn.executemany("INSERT OR IGNORE INTO revoked_sessions VALUES (?, ?)", closed_sessions)
             if keep_profile:
                 with db_connection() as conn:
                     columns = {r["name"] for r in conn.execute("PRAGMA table_info(profile)")}
@@ -4556,13 +4593,19 @@ def with_session_account(method):
             try:
                 return method(self)
             except InputError as error:
-                self.send_json({"ok": False, "message": str(error), **error.extra}, status=400)
+                self.send_json({"ok": False, "message": str(error), **error.extra}, status=error.status)
 
     return wrapper
 
 
 class App(BaseHTTPRequestHandler):
-    server_version = "FinanzasLocal/0.1"
+    server_version = "FinanzasLocal"
+    sys_version = ""  # no anunciar la version de Python
+
+    def end_headers(self) -> None:
+        for name, value in security_headers():
+            self.send_header(name, value)
+        super().end_headers()
 
     # /api/brand/logo es publico: la pantalla de inicio de sesion tambien muestra el logo.
     PUBLIC_API_PATHS = {
@@ -4578,16 +4621,16 @@ class App(BaseHTTPRequestHandler):
         "/api/register/status",
     }
 
-    def read_session(self) -> tuple[str | None, str, int] | None:
-        """(cuenta, usuario, version) de la cookie, si su firma es valida y no vencio."""
+    def read_session(self) -> tuple[str | None, str, int, str, int] | None:
+        """(cuenta, usuario, version, identificador, vencimiento) de la cookie, si su firma es valida y no vencio."""
         jar = cookies.SimpleCookie(self.headers.get("Cookie", ""))
         morsel = jar.get(SESSION_COOKIE)
         session = read_session_token(morsel.value if morsel else None)
         if not session:
             return None
-        subject, version = session
+        subject, version, nonce, expires_at = session
         account, _, username = subject.rpartition(ACCOUNT_SEP)
-        return (account or None), username, version
+        return (account or None), username, version, nonce, expires_at
 
     def cookie_account(self) -> str | None:
         session = self.read_session() if AUTH_ENABLED else None
@@ -4602,13 +4645,16 @@ class App(BaseHTTPRequestHandler):
         session = self.read_session()
         if not session:
             return None
-        account, username, version = session
+        account, username, version, nonce, _ = session
         # Si la cuenta de la cookie ya no existe o esta desactivada, la sesion no vale.
         if account != account_id():
             return None
         # Cambiar la contraseña sube la version: las sesiones anteriores dejan de valer.
         if username != profile_username(profile) or version != int(profile["session_version"]):
             return None
+        with db_connection() as conn:
+            if conn.execute("SELECT 1 FROM revoked_sessions WHERE nonce=?", (nonce,)).fetchone():
+                return None
         return username
 
     def client_ip(self) -> str:
@@ -4670,7 +4716,24 @@ class App(BaseHTTPRequestHandler):
                 return
             self.send_session_json({"ok": True, "user": username}, username, int(profile["session_version"]))
 
+    def confirm_password(self, password: str, profile: dict) -> bool:
+        """Contraseña actual al cambiar el acceso. El limite es por cuenta: quien use una sesion ajena no puede
+        adivinarla probando desde varias conexiones."""
+        key = f"confirm-password:{account_id() or ''}"
+        if recent_attempts(key) >= LOGIN_MAX_FAILURES:
+            raise InputError("Demasiados intentos fallidos. Espera 10 minutos e inténtalo de nuevo.", status=429)
+        if check_password(password, profile):
+            return True
+        too_many_reset_attempts(key, LOGIN_MAX_FAILURES)  # anota el fallo
+        return False
+
     def handle_logout(self) -> None:
+        # Borrar la cookie solo la quita de este navegador: ademas se anula en el servidor.
+        session = self.read_session()
+        if session and session[0] == account_id():
+            with db_connection() as conn:
+                conn.execute("DELETE FROM revoked_sessions WHERE expires_at < ?", (int(time.time()),))
+                conn.execute("INSERT OR IGNORE INTO revoked_sessions VALUES (?, ?)", session[3:])
         payload = json.dumps({"ok": True}, ensure_ascii=False).encode("utf-8")
         self.send_response(200)
         self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -4711,7 +4774,6 @@ class App(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", IMAGE_TYPES.get(file_path.suffix.lower(), "application/octet-stream"))
         self.send_header("Content-Length", str(len(payload)))
-        self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Cache-Control", "private, max-age=31536000, immutable")
         self.end_headers()
         self.wfile.write(payload)
@@ -4820,7 +4882,7 @@ class App(BaseHTTPRequestHandler):
             errors["email"] = "Correo no válido"
         if not password:
             errors["password"] = "Confirma con tu contraseña actual"
-        elif not errors and not check_password(password, profile):
+        elif not errors and not self.confirm_password(password, profile):
             errors["password"] = "Contraseña incorrecta"
         if not errors and username == profile_username(profile) and email == (profile["email"] or ""):
             errors["form"] = "No cambiaste ni el usuario ni el correo."
@@ -4849,7 +4911,7 @@ class App(BaseHTTPRequestHandler):
         errors: dict[str, str] = {}
         if not current:
             errors["current"] = "Escribe tu contraseña actual"
-        elif not check_password(current, profile):
+        elif not self.confirm_password(current, profile):
             errors["current"] = "Contraseña incorrecta"
         problem = new_password_error(new, current, (profile_username(profile), profile["email"] or ""))
         if problem:
@@ -8885,6 +8947,8 @@ class App(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", content_type)
         self.send_header("Cache-Control", "no-cache, no-store, must-revalidate")
+        if file_path.name == "index.html":
+            self.send_header("Content-Security-Policy", PAGE_CSP)
         self.send_header("Content-Length", str(len(payload)))
         self.end_headers()
         self.wfile.write(payload)
@@ -8901,6 +8965,7 @@ class App(BaseHTTPRequestHandler):
         payload = json.dumps(data, ensure_ascii=False).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
         self.send_header("Content-Length", str(len(payload)))
         self.end_headers()
         self.wfile.write(payload)

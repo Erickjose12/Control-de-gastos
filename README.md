@@ -194,11 +194,15 @@ os.environ["FINANZAS_AUTH"] = "1"
 os.environ["FINANZAS_USER"] = "erick"
 os.environ["FINANZAS_PASSWORD"] = "pon-aqui-una-clave-fuerte"
 os.environ["FINANZAS_SESSION_SECRET"] = "pon-aqui-un-texto-largo-aleatorio"
+os.environ["FINANZAS_TRUST_PROXY"] = "1"
+os.environ["FINANZAS_SECURE_COOKIE"] = "1"
 
 from wsgi import application
 ```
 
 Tambien podes usar el archivo `pythonanywhere_wsgi_example.py` como referencia.
+
+Con `FINANZAS_SECURE_COOKIE` la sesion solo viaja por `https`: activa tambien **Force HTTPS** en la pestana `Web`, porque entrando por `http://` no se podria iniciar sesion. No la uses en tu computadora (`http://127.0.0.1`).
 
 ### 5. Recargar
 
@@ -242,7 +246,7 @@ En la pantalla de acceso está **Crear cuenta**. Cada cuenta tiene sus propios m
 
 Como administrador del servidor podrías abrir los archivos de las otras cuentas: conviene que quien se registre lo sepa. Cada persona elige sus bancos la primera vez que entra y puede agregar, renombrar o quitar cuentas y categorías en **Perfil > Cuentas y categorías** (el orden del menú y el tema también son de cada quien).
 
-Los datos de las demás cuentas quedan en `data/users/` y sus respaldos en `backups/users/` (7 copias por cuenta; `FINANZAS_BACKUP_KEEP_USERS`). Máximo 20 cuentas (`FINANZAS_MAX_ACCOUNTS`). Tras 10 intentos de contraseña fallidos, esa conexión espera 10 minutos. En PythonAnywhere agrega al WSGI `os.environ["FINANZAS_TRUST_PROXY"] = "1"` para que ese límite distinga a cada visitante.
+Los datos de las demás cuentas quedan en `data/users/` y sus respaldos en `backups/users/` (7 copias por cuenta; `FINANZAS_BACKUP_KEEP_USERS`). Máximo 20 cuentas (`FINANZAS_MAX_ACCOUNTS`). Tras 10 intentos de contraseña fallidos, esa conexión espera 10 minutos; al cambiar la contraseña o el usuario, el límite es por cuenta. **Salir** anula la sesión también en el servidor. En PythonAnywhere agrega al WSGI `os.environ["FINANZAS_TRUST_PROXY"] = "1"` para que ese límite distinga a cada visitante.
 
 ### 8. Llevar tus datos de la PC al servidor (y respaldos)
 

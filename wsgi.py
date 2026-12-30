@@ -11,7 +11,7 @@ ROOT = Path(__file__).parent
 os.environ.setdefault("FINANZAS_DATA_DIR", str(ROOT / "data"))
 os.environ.setdefault("FINANZAS_HOST", "0.0.0.0")
 
-from server import App, MAX_RESTORE_BYTES, MAX_UPLOAD_BYTES, init_all_accounts, init_db  # noqa: E402
+from server import App, MAX_RESTORE_BYTES, MAX_UPLOAD_BYTES, init_all_accounts, init_db, security_headers  # noqa: E402
 
 
 init_db()
@@ -29,7 +29,7 @@ class WsgiApp(App):
         self._response_headers.append((keyword, str(value)))
 
     def end_headers(self) -> None:
-        return None
+        self._response_headers.extend(security_headers())
 
     def send_error(self, code: int, message: str | None = None, explain: str | None = None) -> None:
         text = message or (HTTPStatus(code).phrase if code in HTTPStatus._value2member_map_ else "Error")
@@ -79,7 +79,7 @@ def application(environ, start_response):
         payload = "413 El cuerpo de la solicitud es demasiado grande".encode("utf-8")
         start_response(
             "413 Request Entity Too Large",
-            [("Content-Type", "text/plain; charset=utf-8"), ("Content-Length", str(len(payload)))],
+            [("Content-Type", "text/plain; charset=utf-8"), ("Content-Length", str(len(payload))), *security_headers()],
         )
         return [payload]
 
@@ -110,6 +110,7 @@ def application(environ, start_response):
             request._response_headers = [
                 ("Content-Type", "text/plain; charset=utf-8"),
                 ("Content-Length", str(len(payload))),
+                *security_headers(),
             ]
             request.wfile = io.BytesIO(payload)
 
