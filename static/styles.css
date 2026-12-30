@@ -723,6 +723,68 @@ input[type="file"] {
   font-size: 10.5px;
 }
 
+#ahorroGrid.goal-grid {
+  grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr));
+}
+
+.savings-card {
+  background: var(--panel);
+  display: flex;
+  flex-direction: column;
+}
+
+.savings-card .goal-actions {
+  display: grid;
+  gap: 8px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  margin-top: 14px;
+}
+
+.savings-card .card-logo {
+  border: 1px solid var(--line);
+  flex: none;
+}
+
+.savings-balance {
+  font-family: Consolas, "Courier New", monospace;
+  font-size: 24px;
+  font-weight: 800;
+  margin: 2px 0 12px;
+}
+
+.month-grid {
+  display: grid;
+  gap: 4px;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+}
+
+.month-grid i {
+  background: var(--field-strong);
+  border-radius: 4px;
+  display: block;
+  height: 22px;
+}
+
+.month-grid i.on {
+  background: var(--green);
+}
+
+.month-grid i.partial {
+  background: color-mix(in srgb, var(--green) 45%, var(--field-strong));
+}
+
+.month-grid i.now {
+  background: transparent;
+  border: 1.5px dashed var(--amber);
+}
+
+.month-names {
+  color: var(--muted);
+  font-size: 11px;
+  margin-top: 3px;
+  text-align: center;
+}
+
 .goal-bank {
   background: color-mix(in srgb, var(--teal) 14%, transparent);
   border-radius: 999px;
@@ -1107,27 +1169,6 @@ input[type="file"] {
 }
 
 
-
-.debt-rows {
-  display: grid;
-  gap: 6px;
-  margin-bottom: 12px;
-}
-
-.debt-rowline {
-  display: flex;
-  font-size: 12px;
-  justify-content: space-between;
-}
-
-.debt-rowline span {
-  color: var(--muted);
-}
-
-.debt-rowline strong {
-  font-family: Consolas, "Courier New", monospace;
-  font-weight: 700;
-}
 
 .muted-inline {
   color: var(--muted);

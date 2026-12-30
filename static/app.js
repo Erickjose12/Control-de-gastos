@@ -1943,22 +1943,62 @@ function updateAhorroFormFields() {
   });
 }
 
+// Aportado en cada uno de los últimos 12 meses; los retiros no cuentan como aporte.
+function savingsMonths(ahorro) {
+  const types = ahorro.type === "Fondo" ? ["Transferencia"] : ["Ahorro", "Venta USD"];
+  const today = new Date();
+  return Array.from({ length: 12 }, (_, index) => {
+    const date = new Date(today.getFullYear(), today.getMonth() - 11 + index, 1);
+    const key = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}`;
+    const total = ahorro.movements
+      .filter((movement) => types.includes(movement.type) && movement.date.startsWith(key))
+      .reduce((sum, movement) => sum + Number(movement.amount || 0), 0);
+    const name = date.toLocaleDateString("es-GT", { month: "long", year: "numeric" });
+    return { total, name, current: index === 11 };
+  });
+}
+
+function renderSavingsCalendar(ahorro) {
+  const target = ahorro.type === "Fondo" ? Number(ahorro.monthly_target || 0) : 0;
+  const months = savingsMonths(ahorro);
+  const cells = months
+    .map(({ total, name, current }) => {
+      let tone = "";
+      let detail = "sin aporte";
+      if (total > 0) {
+        tone = total >= target ? "on" : "partial";
+        detail = `aporte de ${fmtMoney.format(total)}`;
+      } else if (current) {
+        tone = "now";
+        detail = "aporte pendiente";
+      }
+      return `<i class="${tone}" title="${escapeHtml(`${name}: ${detail}`)}"></i>`;
+    })
+    .join("");
+  const done = months.filter((month) => month.total > 0).length;
+  return `
+      <div class="month-grid" role="img" aria-label="Meses con aporte en los últimos 12: ${done}">${cells}</div>
+      <div class="month-grid month-names" aria-hidden="true">${months.map((month) => `<span>${month.name[0].toUpperCase()}</span>`).join("")}</div>`;
+}
+
 function renderAhorroCard(ahorro) {
   const isFondo = ahorro.type === "Fondo";
+  const subtitle = [
+    isFondo ? "Fondo" : "Ahorro",
+    ahorro.account,
+    isFondo && ahorro.monthly_target ? `${fmtMoney.format(ahorro.monthly_target)} al mes` : "",
+  ].filter(Boolean).join(" · ");
   return `
-    <div class="goal-card" data-ahorro-id="${ahorro.id}">
+    <div class="goal-card savings-card" data-ahorro-id="${ahorro.id}">
       <div class="goal-card-head">
         <div>
           <p class="goal-name">${escapeHtml(ahorro.name)}</p>
-          <span class="goal-tag">${escapeHtml(isFondo ? "Fondo" : "Ahorro")} · ${escapeHtml(ahorro.account)}</span>
-          <span class="goal-bank">${escapeHtml(ahorro.bank)}</span>
+          <span class="goal-tag">${escapeHtml(subtitle)}</span>
         </div>
+        <span title="${escapeHtml(ahorro.bank)}">${renderBankLogo(ahorro.bank, "Q")}</span>
       </div>
-      <div class="debt-rows">
-        <div class="debt-rowline"><span>Saldo actual</span><strong>${fmtMoney.format(ahorro.current_balance)}</strong></div>
-        ${isFondo && ahorro.monthly_target ? `<div class="debt-rowline"><span>Aporte mensual esperado</span><strong>${fmtMoney.format(ahorro.monthly_target)}</strong></div>` : ""}
-        <div class="debt-rowline"><span>${isFondo ? "Aportes registrados" : "Movimientos"}</span><strong>${ahorro.movements.length}</strong></div>
-      </div>
+      <p class="savings-balance">${fmtMoney.format(ahorro.current_balance)}</p>
+      ${renderSavingsCalendar(ahorro)}
       <div class="goal-actions">
         <button class="table-action" type="button" data-ahorro-action="detail">Ver información</button>
         <button class="table-action success-text" type="button" data-ahorro-action="movement">${isFondo ? "Registrar aporte" : "Registrar movimiento"}</button>
