@@ -66,6 +66,7 @@ const state = {
   debtPaymentDebtId: null,
   debtAttachmentPaymentId: null,
   debtDetailDebtId: null,
+  openDebtCards: new Set(),
   importDebtId: null,
   jobs: null,
   jobPaymentJobId: null,
@@ -464,6 +465,11 @@ let resetToken = null;
     history.replaceState(null, "", location.pathname + location.search);
   }
 }
+
+// El enlace del correo pegado en esta misma pestaña solo cambia el «#»: hay que recargar para leerlo.
+window.addEventListener("hashchange", () => {
+  if (location.hash.startsWith("#reset=")) location.reload();
+});
 
 function showLoginPanel(name) {
   const forms = { login: "loginForm", request: "resetRequestForm", confirm: "resetConfirmForm", register: "registerForm" };
@@ -2356,52 +2362,134 @@ function debtDueInfo(debt) {
   return { label: "Sin fecha de pago", tone: "none", days: null };
 }
 
-function renderDebtCard(debt) {
-  const isCard = debt.type === "Tarjeta de credito";
+// Color de cada banco para la tarjeta que se dibuja cuando no hay una imagen propia.
+const BANK_CARD_COLORS = {
+  "Banco Industrial": ["#0b3d91", "#061f4d"],
+  Banrural: ["#007a3d", "#00411f"],
+  GYT: ["#12479c", "#0a2352"],
+  BAC: ["#c8102e", "#6e0718"],
+  BAM: ["#c2410c", "#6b2106"],
+  "Banco Promerica": ["#0f6b3a", "#06371d"],
+  Bantrab: ["#0369a1", "#0b2f4a"],
+  Ficohsa: ["#00708c", "#003644"],
+  CHN: ["#1d4e89", "#102a4c"],
+};
+
+function renderBankLogo(bank, fallback) {
+  const icon = BANK_ICONS[bank];
+  return `<span class="card-logo">${escapeHtml(BANK_INITIALS[bank] || fallback)}${icon ? `<img src="/bancos/${icon}" alt="" />` : ""}</span>`;
+}
+
+function renderCardFront(debt, flipped) {
+  const open = `type="button" data-debt-action="toggle" aria-label="${escapeHtml(`Ver saldos de ${debt.name}`)}"${flipped ? " inert" : ""}`;
+  if (debt.type !== "Tarjeta de credito") return renderLoanFront(debt, open);
+  return `<button class="card-side card-face" ${open}>
+      <span class="card-bank">
+        ${renderBankLogo(debt.bank, "TC")}
+        ${escapeHtml(debt.bank || "Tarjeta de crédito")}
+      </span>
+      <span class="card-chip" aria-hidden="true"></span>
+      <span class="card-title">${escapeHtml(debt.name)}</span>
+    </button>`;
+}
+
+// Préstamos y otros pagos no se ven como tarjetas de banco: ficha clara con su línea de tiempo.
+function renderLoanFront(debt, open) {
   const isLoan = debt.type === "Prestamo";
+  const kind = isLoan ? "Préstamo" : "Otro pago";
   const due = debtDueInfo(debt);
-  const alert = due.tone === "soon";
-  let pct;
-  let barColor;
-  let progressLabel;
-  if (isCard) {
-    pct = Math.round((debt.utilization || 0) * 100);
-    barColor = pct >= 70 ? "var(--red)" : pct >= 30 ? "var(--amber)" : "var(--green)";
-    progressLabel = "Utilización";
+  let progress;
+  if (debt.start_date && debt.end_date && debt.end_date > debt.start_date) {
+    // La línea es de tiempo: cuánto ha pasado entre el inicio y el final (lo pagado va al reverso).
+    const start = new Date(`${debt.start_date}T00:00:00`);
+    const end = new Date(`${debt.end_date}T00:00:00`);
+    const pct = Math.round(Math.min(1, Math.max(0, (new Date() - start) / (end - start))) * 100);
+    progress = `
+        <span class="timeline" aria-hidden="true">
+          <span class="timeline-fill" style="width:${pct}%"></span>
+          <span class="timeline-end"></span>
+          <span class="timeline-now" style="left:${pct}%"></span>
+        </span>
+        <span class="timeline-dates">
+          <span>Inicio<strong>${escapeHtml(formatDisplayDate(debt.start_date))}</strong></span>
+          <span>Finaliza<strong>${escapeHtml(formatDisplayDate(debt.end_date))}</strong></span>
+        </span>`;
   } else {
-    pct = Math.round((debt.progress || 0) * 100);
-    barColor = "var(--teal)";
-    progressLabel = "Pagado";
+    const paid = Math.round((debt.progress || 0) * 100);
+    progress = `
+        <span class="timeline" aria-hidden="true"><span class="timeline-fill" style="width:${paid}%"></span></span>
+        <span class="timeline-dates">
+          <span>Pagado<strong>${paid}%</strong></span>
+          ${debt.end_date ? `<span>Finaliza<strong>${escapeHtml(formatDisplayDate(debt.end_date))}</strong></span>` : ""}
+        </span>`;
   }
-  const typeLabel = isCard ? "Tarjeta" : isLoan ? "Préstamo" : "Otro pago";
-  const amountLabel = debt.is_other ? "Monto a pagar" : "Monto original";
+  // Si la cuota está por vencer se avisa aquí; si no, solo se recuerda el día.
+  const foot = due.tone !== "soon" && debt.due_day ? `Cuota el día ${debt.due_day} de cada mes` : due.label;
+  return `<button class="card-side card-face loan-face" ${open}>
+      <span class="loan-head">
+        <span>
+          <span class="loan-name">${escapeHtml(debt.name)}</span>
+          <span class="loan-kind">${escapeHtml([kind, debt.bank].filter(Boolean).join(" · "))}</span>
+        </span>
+        ${renderBankLogo(debt.bank, "Q")}
+      </span>
+      <span class="loan-progress">${progress}</span>
+      <span class="loan-foot ${due.tone}">${escapeHtml(foot)}</span>
+    </button>`;
+}
+
+// Reverso de la tarjeta: lo del día a día; el resto está en «Información».
+function renderCardBack(debt, flipped) {
+  const isCard = debt.type === "Tarjeta de credito";
+  const due = debtDueInfo(debt);
+  const pct = Math.round(((isCard ? debt.utilization : debt.progress) || 0) * 100);
+  const barColor = !isCard ? "#4ade80" : pct >= 70 ? "#f87171" : pct >= 30 ? "#fbbf24" : "#4ade80";
+  const row = (label, values) =>
+    values.some(Boolean) ? `<div><span>${label}</span><strong>${escapeHtml(values.filter(Boolean).join(" · "))}</strong></div>` : "";
+  const money = (value) => (value ? fmtMoney.format(value) : "");
+  const rows = isCard
+    ? [
+        row("Por pagar", [fmtMoney.format(debt.current_balance), debt.balance_usd ? fmtUsd.format(debt.balance_usd) : ""]),
+        row("Disponible", [
+          debt.available !== null ? fmtMoney.format(debt.available) : "",
+          debt.available_usd !== null ? fmtUsd.format(debt.available_usd) : "",
+        ]),
+        debt.utilization !== null ? row("Utilización", [`${pct}%`]) : "",
+      ]
+    : [
+        row("Saldo", [fmtMoney.format(debt.current_balance)]),
+        row("Cuota mensual", [debt.type === "Prestamo" ? money(debt.monthly_payment) : ""]),
+        row("Próximo pago", [debt.type === "Prestamo" && debt.due_day ? due.label : ""]),
+        row("Monto a pagar", [debt.type === "Prestamo" ? "" : money(debt.original_amount)]),
+        row("Tasa anual", [debt.interest_rate ? `${debt.interest_rate}%` : ""]),
+        row("Pagado", [`${pct}%`]),
+      ];
   return `
-    <div class="goal-card${alert ? " alert" : ""}" data-debt-id="${debt.id}">
-      <div class="goal-card-head">
-        <div>
-          <p class="goal-name">${escapeHtml(debt.name)}</p>
-          <span class="goal-tag">${escapeHtml(typeLabel)}</span>
-          ${debt.bank ? `<span class="goal-bank">${escapeHtml(debt.bank)}</span>` : ""}
-        </div>
-        <span class="goal-pct">${pct}%</span>
+    <div class="card-side card-back"${flipped ? "" : " inert"}>
+      <div class="card-back-head">
+        <strong>${escapeHtml(debt.name)}</strong>
+        <button class="card-back-close" type="button" data-debt-action="toggle" aria-label="Voltear la tarjeta">&#8635;</button>
       </div>
-      <div class="goal-amounts" style="margin-bottom:5px;"><span class="target">${progressLabel}</span><span class="target">${pct}%</span></div>
-      <div class="bar-track"><div class="bar-fill" style="width:${Math.min(100, pct)}%;background:${barColor};"></div></div>
-      <div class="debt-rows">
-        <div class="debt-rowline"><span>Saldo</span><strong>${fmtMoney.format(debt.current_balance)}</strong></div>
-        ${isCard && debt.balance_usd ? `<div class="debt-rowline"><span>Saldo en USD</span><strong>${fmtUsd.format(debt.balance_usd)} <span class="muted-inline">(&asymp; ${fmtMoney.format(debt.balance_usd * currentUsdRate())})</span></strong></div>` : ""}
-        ${isCard && debt.available !== null ? `<div class="debt-rowline"><span>Disponible</span><strong>${fmtMoney.format(debt.available)}</strong></div>` : ""}
-        ${isCard && debt.available_usd !== null ? `<div class="debt-rowline"><span>Disponible USD</span><strong>${fmtUsd.format(debt.available_usd)}</strong></div>` : ""}
-        ${!isCard && debt.original_amount ? `<div class="debt-rowline"><span>${amountLabel}</span><strong>${fmtMoney.format(debt.original_amount)}</strong></div>` : ""}
-        ${isLoan && debt.monthly_payment ? `<div class="debt-rowline"><span>Cuota mensual</span><strong>${fmtMoney.format(debt.monthly_payment)}</strong></div>` : ""}
-        ${debt.interest_rate ? `<div class="debt-rowline"><span>Tasa anual</span><strong>${debt.interest_rate}%</strong></div>` : ""}
-        ${isLoan && debt.start_date ? `<div class="debt-rowline"><span>Fecha inicio</span><strong>${escapeHtml(formatDisplayDate(debt.start_date))}</strong></div>` : ""}
+      <div class="card-data">${rows.join("")}</div>
+      <div class="card-usage"><div style="width:${Math.min(100, pct)}%;background:${barColor};"></div></div>
+      ${isCard ? `<span class="card-due ${due.tone}">${escapeHtml(due.label)}</span>` : ""}
+      <div class="card-actions">
+        <button type="button" data-debt-action="detail">Información</button>
+        <button type="button" data-debt-action="pay">Pagar</button>
+        ${isCard ? `<button type="button" data-debt-action="import">Importar</button>` : ""}
       </div>
-      <span class="debt-due ${due.tone}">${escapeHtml(due.label)}</span>
-      <div class="goal-actions">
-        <button class="table-action" type="button" data-debt-action="detail">Ver información</button>
-        <button class="table-action success-text" type="button" data-debt-action="pay">Registrar pago</button>
-        ${isCard ? `<button class="table-action info-text" type="button" data-debt-action="import">Importar estado de cuenta</button>` : ""}
+    </div>`;
+}
+
+// Cada deuda se ve como una tarjeta: al hacer clic gira y muestra sus saldos.
+function renderDebtCard(debt) {
+  const flipped = state.openDebtCards.has(String(debt.id));
+  const [from, to] = BANK_CARD_COLORS[debt.bank] || ["#475569", "#1e293b"];
+  return `
+    <div class="wallet-card${flipped ? " flipped" : ""}" data-debt-id="${debt.id}" style="--card-a:${from};--card-b:${to};">
+      <div class="card-flip">
+        ${renderCardFront(debt, flipped)}
+        ${renderCardBack(debt, flipped)}
       </div>
     </div>`;
 }
@@ -2476,9 +2564,59 @@ function updateDebtFormFields() {
   document.querySelectorAll("#debtForm .debt-loan-other-only").forEach((el) => {
     el.hidden = isCard;
   });
-  $("debtAmountLabel").textContent = isCard ? "Saldo actual" : isOther ? "Monto a pagar" : "Monto del préstamo";
+  const form = $("debtForm");
+  const hasLimit = (name) => Number(form.elements[name].value) > 0;
+  $("debtAmountLabel").textContent = isCard
+    ? (hasLimit("creditLimit") ? "Saldo disponible" : "Saldo actual")
+    : isOther ? "Monto a pagar" : "Monto del préstamo";
+  $("debtAmountUsdLabel").textContent = hasLimit("creditLimitUsd") ? "Saldo disponible $" : "Saldo actual $";
   $("debtEndDateLabel").textContent = isOther ? "Fecha límite de pago" : "Fecha fin del préstamo";
 }
+
+// El límite en dólares de una tarjeta se calcula siempre a este cambio.
+const CARD_USD_RATE = 8;
+const CARD_AMOUNT_FIELDS = [
+  { limit: "creditLimit", field: "originalAmount", key: "original", paid: "paid" },
+  { limit: "creditLimitUsd", field: "originalAmountUsd", key: "originalUsd", paid: "paidUsd" },
+];
+// Deuda del mes del registro abierto en el formulario (lo que se guarda) y lo ya abonado.
+let cardDebt = { original: "", originalUsd: "", paid: 0, paidUsd: 0 };
+
+// Con límite, el campo muestra lo disponible; sin límite, lo que se debe.
+function syncCardAmounts() {
+  const form = $("debtForm");
+  if (form.elements.type.value === "Tarjeta de credito") {
+    CARD_AMOUNT_FIELDS.forEach(({ limit, field, key, paid }) => {
+      const max = Number(form.elements[limit].value);
+      const owed = Math.max(Number(cardDebt[key]) - cardDebt[paid], 0);
+      form.elements[field].value = max > 0 ? Math.max(max - owed, 0).toFixed(2) : cardDebt[key];
+    });
+  }
+  updateDebtFormFields();
+}
+
+function readCardAmount({ limit, field, key, paid }) {
+  const form = $("debtForm");
+  if (form.elements.type.value !== "Tarjeta de credito") return;
+  const max = Number(form.elements[limit].value);
+  const typed = form.elements[field].value;
+  if (max > 0) {
+    const owed = typed === "" ? 0 : Math.max(max - Number(typed), 0);
+    cardDebt[key] = Math.round((owed + cardDebt[paid]) * 100) / 100;
+  } else {
+    cardDebt[key] = typed;
+  }
+}
+
+$("debtForm").elements.creditLimit.addEventListener("input", (event) => {
+  const limit = Number(event.target.value);
+  $("debtForm").elements.creditLimitUsd.value = limit > 0 ? (limit / CARD_USD_RATE).toFixed(2) : "";
+  syncCardAmounts();
+});
+$("debtForm").elements.creditLimitUsd.addEventListener("input", syncCardAmounts);
+CARD_AMOUNT_FIELDS.forEach((amount) => {
+  $("debtForm").elements[amount.field].addEventListener("input", () => readCardAmount(amount));
+});
 
 function formatDisplayDate(value) {
   if (!value) return "-";
@@ -3098,9 +3236,15 @@ $("resetRequestForm").addEventListener("submit", async (event) => {
   status.className = "status";
   status.textContent = "Enviando...";
   try {
-    const result = await profileRequest("/api/password-reset/request", jsonRequest("POST", { identifier: form.elements.identifier.value }));
-    status.className = "status ok";
-    status.textContent = result.message;
+    const identifier = form.elements.identifier.value;
+    const result = await profileRequest("/api/password-reset/request", jsonRequest("POST", { identifier }));
+    // Regresa solo al inicio de sesion, con el aviso y el usuario ya escrito.
+    status.textContent = "";
+    form.reset();
+    showLoginPanel("login");
+    $("loginForm").elements.username.value = identifier.trim();
+    $("loginStatus").className = "status ok";
+    $("loginStatus").textContent = `${result.message} Después de cambiarla, inicia sesión aquí.`;
   } catch (error) {
     status.className = "status error";
     status.textContent = readableError(error);
@@ -4157,17 +4301,34 @@ $("weddingDetailDeleteBtn").addEventListener("click", async () => {
   await deleteWeddingExpense(expenseId);
 });
 
-$("debtType").addEventListener("change", updateDebtFormFields);
+$("debtType").addEventListener("change", syncCardAmounts);
 $("debtPaymentCurrency").addEventListener("change", updateDebtPaymentAmountLabel);
 $("ahorroType").addEventListener("change", updateAhorroFormFields);
 
-$("debtGrid").addEventListener("click", (event) => {
-  const button = event.target.closest("button[data-debt-action]");
-  if (!button) return;
-  const card = button.closest("[data-debt-id]");
-  if (!card) return;
+// Gira la tarjeta sin volver a dibujar la lista, para que se vea la animación.
+function flipDebtCard(card) {
   const debtId = card.dataset.debtId;
-  if (button.dataset.debtAction === "detail") {
+  const flipped = !state.openDebtCards.has(debtId);
+  if (flipped) state.openDebtCards.add(debtId);
+  else state.openDebtCards.delete(debtId);
+  card.classList.toggle("flipped", flipped);
+  card.querySelector(".card-face").inert = flipped;
+  card.querySelector(".card-back").inert = !flipped;
+  card.querySelector(flipped ? ".card-back-close" : ".card-face").focus({ preventScroll: true });
+}
+
+$("debtGrid").addEventListener("click", (event) => {
+  const card = event.target.closest("[data-debt-id]");
+  if (!card) return;
+  const button = event.target.closest("button[data-debt-action]");
+  if (!button) {
+    if (event.target.closest(".card-back")) flipDebtCard(card);
+    return;
+  }
+  const debtId = card.dataset.debtId;
+  if (button.dataset.debtAction === "toggle") {
+    flipDebtCard(card);
+  } else if (button.dataset.debtAction === "detail") {
     showDebtDetail(debtId);
   } else if (button.dataset.debtAction === "pay") {
     openDebtPaymentForm(debtId);
@@ -4328,7 +4489,14 @@ function openDebtEditForm(debt) {
   form.elements.monthlyPayment.value = debt.monthly_payment ?? "";
   form.elements.startDate.value = debt.start_date ?? "";
   form.elements.endDate.value = debt.end_date ?? "";
-  updateDebtFormFields();
+  const paidSince = (original, balance) => Math.max(Number(original || 0) - Number(balance || 0), 0);
+  cardDebt = {
+    original: debt.original_amount ?? "",
+    originalUsd: debt.original_amount_usd ?? "",
+    paid: paidSince(debt.original_amount, debt.current_balance),
+    paidUsd: paidSince(debt.original_amount_usd, debt.balance_usd),
+  };
+  syncCardAmounts();
   $("debtFormTitle").textContent = "Editar registro";
   $("debtSaveBtn").textContent = "Guardar cambios";
   $("debtCancelBtn").textContent = "Cancelar edición";
@@ -4341,6 +4509,7 @@ function resetDebtForm() {
   const form = $("debtForm");
   form.reset();
   form.elements.id.value = "";
+  cardDebt = { original: "", originalUsd: "", paid: 0, paidUsd: 0 };
   updateDebtFormFields();
   $("debtFormTitle").textContent = "Nuevo registro";
   $("debtSaveBtn").textContent = "Guardar";
@@ -4364,12 +4533,12 @@ function showDebtDetail(debtId) {
   const due = debtDueInfo(debt);
   const rows = [detailItem("Tipo", `<span class="detail-tag">${escapeHtml(typeLabel)}</span>`)];
   if (debt.bank) rows.push(detailItem("Banco", escapeHtml(debt.bank)));
-  rows.push(detailItem("Saldo actual", escapeHtml(fmtMoney.format(debt.current_balance))));
+  rows.push(detailItem(isCard ? "Por pagar" : "Saldo actual", escapeHtml(fmtMoney.format(debt.current_balance))));
   if (isCard) {
     if (debt.balance_usd) {
       rows.push(
         detailItem(
-          "Saldo en USD",
+          "Por pagar en USD",
           `${escapeHtml(fmtUsd.format(debt.balance_usd))} <span class="muted-inline">(&asymp; ${escapeHtml(fmtMoney.format(debt.balance_usd * currentUsdRate()))})</span>`,
         ),
       );
@@ -4383,6 +4552,7 @@ function showDebtDetail(debtId) {
     if (debt.original_amount) rows.push(detailItem(amountLabel, escapeHtml(fmtMoney.format(debt.original_amount))));
     if (isLoan && debt.monthly_payment) rows.push(detailItem("Cuota mensual", escapeHtml(fmtMoney.format(debt.monthly_payment))));
     if (isLoan && debt.start_date) rows.push(detailItem("Fecha inicio", escapeHtml(formatDisplayDate(debt.start_date))));
+    if (isLoan && debt.end_date) rows.push(detailItem("Fecha fin", escapeHtml(formatDisplayDate(debt.end_date))));
   }
   if (debt.interest_rate) rows.push(detailItem("Tasa anual", `${debt.interest_rate}%`));
   rows.push(detailItem("Próximo pago", escapeHtml(due.label)));
@@ -4551,8 +4721,8 @@ $("debtForm").addEventListener("submit", async (event) => {
     bank: form.elements.bank.value,
     creditLimit: form.elements.creditLimit.value,
     creditLimitUsd: form.elements.creditLimitUsd.value,
-    originalAmount: form.elements.originalAmount.value,
-    originalAmountUsd: form.elements.originalAmountUsd.value,
+    originalAmount: form.elements.type.value === "Tarjeta de credito" ? String(cardDebt.original) : form.elements.originalAmount.value,
+    originalAmountUsd: form.elements.type.value === "Tarjeta de credito" ? String(cardDebt.originalUsd) : form.elements.originalAmountUsd.value,
     interestRate: form.elements.interestRate.value,
     statementDay: form.elements.statementDay.value,
     dueDay: form.elements.dueDay.value,

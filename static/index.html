@@ -482,13 +482,14 @@
               <label class="debt-card-only">
                 Límite de crédito $
                 <input name="creditLimitUsd" type="number" min="0" step="0.01" placeholder="0.00" />
+                <small class="muted-inline">Se calcula solo, a Q 8.00 por dólar.</small>
               </label>
               <label>
                 <span id="debtAmountLabel">Monto del préstamo</span>
                 <input name="originalAmount" type="number" min="0" step="0.01" placeholder="0.00" />
               </label>
               <label class="debt-card-only">
-                Saldo actual $
+                <span id="debtAmountUsdLabel">Saldo actual $</span>
                 <input name="originalAmountUsd" type="number" min="0" step="0.01" placeholder="0.00" />
               </label>
               <label class="debt-loan-only">
