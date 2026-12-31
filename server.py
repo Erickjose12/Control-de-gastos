@@ -256,6 +256,7 @@ DEMO_RECURRING_SAMPLE_EXPENSES = [
 
 DATE_RE = re.compile(r"^(\d{2}/\d{2}/\d{4})\s+(\d+)\s+(.*)$")
 AMOUNT_RE = re.compile(r"(-?Q[\d,]+\.\d{2})\s+(Q[\d,]+\.\d{2})$")
+GYT_INNER_DATE_RE = re.compile(r"^(\D.*?)\s+(\d{2}/\d{2}/\d{4}\s+\d+)\s+(.*-?Q[\d,]+\.\d{2}\s+Q[\d,]+\.\d{2})$")
 CARD_ENTRY_RE = re.compile(r"^(\d{2}/\d{2}/\d{4})\s+(\S+)\s+(.*?)\s+(-?(?:QTZ|DOL))\s+([\d,]+\.\d{2})(?:\s*\d{1,3})?$")
 PDF_DATE_RE = re.compile(r"\b(\d{4}-\d{2}-\d{2}|\d{2}/\d{2}/\d{4}|\d{2}-\d{2}-\d{4})\b")
 PDF_MONEY_RE = re.compile(r"-?\s*Q?\s*\d{1,3}(?:,\d{3})*(?:\.\d{2})|-?\s*Q?\s*\d+\.\d{2}")
@@ -1594,10 +1595,19 @@ def parse_gyt_pdf(path: Path, source_name: str, exchange_rate: float = DEFAULT_U
                 continue
             if re.match(r"^\d{2}-\d{2}-\d{4}$", line) or re.match(r"^\d{2}:\d{2}:\d{2}$", line):
                 continue
+            complete = AMOUNT_RE.search(current)
+            inner = GYT_INNER_DATE_RE.match(line) if complete or not current else None
+            if inner:
+                # Al cambiar de pagina, parte del nombre del comercio puede quedar antes de la fecha.
+                line = f"{inner.group(2)} {inner.group(1)} {inner.group(3)}"
             if DATE_RE.match(line):
                 if current:
                     raw_entries.append(current)
                 current = line
+            elif complete:
+                # El resto de la descripcion llega despues de los montos: va antes de ellos.
+                if len(line) <= 40:
+                    current = f"{current[:complete.start()].rstrip()} {line} {complete.group()}"
             elif current:
                 current += " " + line
     if current:
@@ -1716,6 +1726,87 @@ def detect_pdf_bank(path: Path, source_name: str) -> str:
     return ""
 
 
+# Como viene cada estado, para reconocer su banco sin depender del nombre del archivo ni de la cuenta elegida.
+STATEMENT_LAYOUTS = (
+    ("Banrural", r"MOVIMIENTOS DE LA CUENTA[\s\S]{0,600}SALDO CONTABLE"),
+    ("Banco Industrial", r"BANCO INDUSTRIAL,? S\.? ?A[\s\S]{0,1500}SALDO ANTERIOR|TIPO DE TRANSACCIONES[\s\S]{0,600}DEBE \(Q"),
+    ("GYT", r"NOMBRE CUENTA:[\s\S]{0,600}FECHA DOC|CONSULTA ESTADO DE CUENTA[\s\S]{0,400}CUENTA: MONET"),
+)
+STATEMENT_HEADS = (
+    ("Banco Industrial", r"BANCO INDUSTRIAL"), ("Banrural", r"BANRURAL|BANCO DE DESARROLLO RURAL"),
+    ("GYT", r"G&T CONTINENTAL|BANCO G&T"), ("BAC", r"BAC CREDOMATIC|BANCO DE AMERICA CENTRAL"),
+    ("BAM", r"BANCO AGROMERCANTIL"), ("Banco Promerica", r"BANCO PROMERICA"), ("Bantrab", r"BANTRAB|BANCO DE LOS TRABAJADORES"),
+    ("Ficohsa", r"BANCO FICOHSA"), ("CHN", r"CREDITO HIPOTECARIO NACIONAL"),
+)
+
+
+def statement_bank(text: str) -> str:
+    """Banco que emitio el estado, o "" si el texto no lo dice con claridad."""
+    text = plain_header(text).upper()
+    for bank, pattern in STATEMENT_LAYOUTS:
+        if re.search(pattern, text[:3000]):
+            return bank
+    # Solo el encabezado: mas abajo puede venir el nombre de otro banco en una transferencia.
+    head = text[:300]
+    if first := re.search(r"\n\s*\d{1,2}[/-]\d{1,2}[/-]\d{2,4}\s+\S*[A-Z0-9]", head):
+        head = head[:first.start()]
+    return next((bank for bank, pattern in STATEMENT_HEADS if re.search(pattern, head)), "")
+
+
+def other_bank_answer(found: str, account: str) -> dict | None:
+    """Pregunta para la persona cuando el estado es de un banco distinto al de la cuenta elegida."""
+    chosen = bank_from_account(account)
+    if not found or chosen == found or chosen not in BANK_PATTERNS:
+        return None
+    options = [
+        name for name in load_catalog()["accounts"]
+        if bank_from_account(name) == found and "Tarjeta cr" not in name
+    ]
+    return {"ok": True, "otherBank": {"bank": found, "account": account, "options": options}}
+
+
+def check_statement_totals(rows: list[dict], text: str, report: dict, strict: bool = True) -> None:
+    """Compara lo leido con lo que dice el propio estado, para no perder movimientos en silencio.
+
+    Usa los totales impresos (GYT) o, si no hay, que cada saldo salga del anterior."""
+    signed = [
+        (row.get("usd_amount") or row["amount"]) * (1 if row["suggested_type"] == "Ingreso" else -1) for row in rows
+    ]
+    plain = plain_header(text)
+    counts = re.search(r"no\. de creditos:?\s*(\d+)\s+no\. de debitos:?\s*(\d+)", plain)
+    sums = re.search(r"valor (?:de )?creditos:?\s*q?([\d,]+\.\d{2})\s+valor (?:de )?debitos:?\s*-?q?([\d,]+\.\d{2})", plain)
+    if counts or sums:
+        expected = sum(int(value) for value in counts.groups()) if counts else len(rows)
+        same = not sums or all(
+            abs(money_to_number(value) - total) < 0.011
+            for value, total in zip(
+                sums.groups(), (sum(v for v in signed if v > 0), -sum(v for v in signed if v < 0))
+            )
+        )
+        if expected != len(rows):
+            report["statement_count"] = (expected, len(rows))
+        elif not same:
+            report["totals_differ"] = True
+        return
+    chain = [(row["balance"], amount, row["date"]) for row, amount in zip(rows, signed) if row["balance"] is not None]
+    if len(chain) < 2:
+        return
+
+    def gaps(items) -> list[str]:
+        return [
+            item[2] for before, item in zip(items, items[1:]) if abs(before[0] + item[1] - item[0]) >= 0.011
+        ]
+
+    # Algunos bancos listan lo mas reciente primero.
+    if chain[0][2] == chain[-1][2]:
+        broken = min(gaps(chain), gaps(chain[::-1]), key=len)
+    else:
+        broken = gaps(chain if chain[0][2] < chain[-1][2] else chain[::-1])
+    # Con el lector general, un saldo que casi nunca cuadra es otra columna, no un faltante.
+    if broken and (strict or len(broken) * 4 <= len(chain) - 1):
+        report["balance_gaps"] = broken
+
+
 def pdf_entries_by_date(text: str) -> list[str]:
     entries: list[str] = []
     current = ""
@@ -1804,7 +1895,7 @@ def parse_banrural_pdf(path: Path, source_name: str, account: str) -> list[dict]
     return rows
 
 
-def parse_bi_pdf(path: Path, source_name: str, account: str) -> list[dict]:
+def parse_bi_pdf(path: Path, source_name: str, account: str, report: dict | None = None) -> list[dict]:
     text = extract_pdf_text(path)
     previous_balance = None
     previous_match = re.search(r"SALDO ANTERIOR\*+\s*([\d,]+\.\d{2})", text, re.IGNORECASE)
@@ -1822,6 +1913,9 @@ def parse_bi_pdf(path: Path, source_name: str, account: str) -> list[dict]:
         balance = money_to_number(balance_match.group())
         if previous_balance is not None:
             signed_amount = round(balance - previous_balance, 2)
+            printed = abs(money_to_number(amounts[0].group()))
+            if report is not None and len(amounts) > 1 and abs(abs(signed_amount) - printed) >= 0.011:
+                report.setdefault("balance_gaps", []).append(normalize_date(date_match.group(1)))
         else:
             movement_match = amounts[0]
             signed_amount = signed_amount_from_description(movement_match.group(), entry)
@@ -2309,24 +2403,35 @@ def parse_pdf_upload(
         else:
             detected_product = infer_product(detected_account)
 
+    report = {} if report is None else report
+    text = extract_pdf_text(path)
+    # Cada formato se lee con el lector de su banco, aunque la cuenta elegida sea de otro: asi no se cambian los montos.
+    reader = (statement_bank(text) or detected_bank).upper()
     rows = []
-    if detected_bank.upper() == "BANRURAL":
+    if reader == "BANRURAL":
         rows = parse_banrural_pdf(path, source_name, detected_account)
-    elif "INDUSTRIAL" in detected_bank.upper():
-        rows = parse_bi_pdf(path, source_name, detected_account)
-    elif detected_bank.upper() == "GYT":
+    elif "INDUSTRIAL" in reader:
+        rows = parse_bi_pdf(path, source_name, detected_account, report)
+    elif reader == "GYT":
         rows = own_account_rows(parse_gyt_pdf(path, source_name, exchange_rate), detected_account)
     if rows:
         # Los lectores de Banrural y BI no convierten; el de GYT ya lo hace.
-        if detected_bank.upper() != "GYT" and statement_currency(
-            extract_pdf_text(path), currency_account(detected_product, detected_account)
+        if reader != "GYT" and statement_currency(
+            text, currency_account(detected_product, detected_account)
         ) == "USD":
             convert_dollars(rows, exchange_rate)
         if keep_account:
             for row in rows:
                 row["account"] = detected_account
+                if reader != detected_bank.upper():
+                    row["bank"], row["product"] = detected_bank, detected_product
+        if any(row["balance"] is not None for row in rows):
+            check_statement_totals(rows, text, report)
         return rows
-    return parse_generic_pdf(path, source_name, detected_bank, detected_product, detected_account, exchange_rate, report)
+    rows = parse_generic_pdf(path, source_name, detected_bank, detected_product, detected_account, exchange_rate, report)
+    if detected_product != "Tarjeta de credito":
+        check_statement_totals(rows, text, report, strict=False)
+    return rows
 
 
 class HtmlTableReader(HTMLParser):
@@ -2404,6 +2509,21 @@ def read_xlsx_table(data: bytes) -> list[list[str]]:
     return table
 
 
+def unmarked_utf16(data: bytes) -> str:
+    """Banco Industrial entrega el CSV en UTF-16 sin la marca inicial: se nota porque uno de cada dos bytes es cero."""
+    sample = data[:4000]
+    half = len(sample) // 2
+    first, second = sample[0::2].count(0), sample[1::2].count(0)
+    guess = ""
+    if first > half * 0.8 and second < half * 0.05:
+        guess = "utf-16-be"
+    elif second > half * 0.8 and first < half * 0.05:
+        guess = "utf-16-le"
+    # Un programa o una imagen tambien traen ceros, pero no se leen como texto.
+    text = sample[: half * 2].decode(guess, errors="replace") if guess else ""
+    return guess if text and all(char.isprintable() or char in "\r\n\t" for char in text) else ""
+
+
 def read_statement_table(data: bytes, filename: str) -> list[list[str]]:
     """Filas de un estado de cuenta en Excel (.xlsx), Excel en HTML (.xls) o texto separado."""
     if data.startswith(b"\xd0\xcf\x11\xe0"):
@@ -2418,11 +2538,11 @@ def read_statement_table(data: bytes, filename: str) -> list[list[str]]:
         except Exception as error:  # zip dañado, cifrado o con partes que faltan
             raise ValueError("No se pudo leer el archivo de Excel: puede estar dañado. Descárgalo otra vez.") from error
     else:
-        utf16 = data.startswith((b"\xff\xfe", b"\xfe\xff"))
+        utf16 = "utf-16" if data.startswith((b"\xff\xfe", b"\xfe\xff")) else unmarked_utf16(data)
         if b"\0" in data and not utf16:
             raise ValueError("Ese archivo no es un estado de cuenta en Excel, CSV o PDF.")
         try:
-            text = data.decode("utf-16" if utf16 else "utf-8-sig")
+            text = data.decode(utf16 or "utf-8-sig", errors="replace" if utf16 else "strict")
         except UnicodeDecodeError:
             # Excel en Guatemala suele exportar en Windows-1252; cp1252 es un respaldo seguro.
             text = data.decode("cp1252", errors="replace")
@@ -2673,6 +2793,18 @@ def import_notices(report: dict) -> list[str]:
             f"No se cargó 1 fila porque el año de su fecha no parece correcto{example}." if len(odd) == 1
             else f"No se cargaron {len(odd)} filas porque el año de su fecha no parece correcto{example}."
         )
+    if counts := report.get("statement_count"):
+        notices.append(
+            f"El estado dice que trae {counts[0]} movimientos y se leyeron {counts[1]}. Compáralo con tu banco antes "
+            "de importar, o prueba con el archivo de Excel o CSV."
+        )
+    if report.get("totals_differ"):
+        notices.append("Los totales no coinciden con los que trae el estado. Compara los montos con tu banco antes de importar.")
+    if gaps := report.get("balance_gaps"):
+        day = "/".join(reversed(gaps[0].split("-")))
+        notices.append(
+            f"El saldo no cuadra cerca del {day}: puede faltar un movimiento. Compáralo con tu banco antes de importar."
+        )
     if count := report.get("bad_amounts"):
         notices.append(
             "No se cargó 1 fila porque no se pudo leer su monto." if count == 1
@@ -2699,6 +2831,22 @@ def import_rule_key(row) -> str:
     """Identifica "el mismo movimiento" entre estados: la descripcion y si el dinero entra o sale."""
     side = "in" if row["suggested_type"] == "Ingreso" else "out"
     return f"{side}|{' '.join(plain_header(row['description']).split())}"
+
+
+GENERIC_WORDS = set(
+    "DEBITO DEBITOS CREDITO CREDITOS CARGO CARGOS ABONO ABONOS DEPOSITO PAGO NOTA MOVIMIENTO OPERACION ACH TEF TIF "
+    "TRANSFERENCIA TRANSFERENCIAS TRANSF TRANSFER TRASLADO ELECTRONICA ELECTRONICO BANCARIA BANCARIO BANCA VIRTUAL "
+    "LINEA INTERNET MOVIL APP WEB TERCEROS COMPENSACION GUATE GUATEMALA CUENTA CUENTAS CTA CTAS EFECTIVO "
+    "N ND NC D C S L NO REF DE DEL A AL LA EL EN POR CON ENTRE".split()
+)
+
+
+def generic_description(key: str) -> bool:
+    """«DEBITO ACH» puede ser un pago, un traslado o una compra: el nombre no dice cual.
+
+    Con un numero (la cuenta que recibe) o el nombre de alguien si se distingue."""
+    text = key.split("|", 1)[-1].upper()
+    return not re.search(r"\d", text) and set(re.findall(r"[^\W\d_]+", text)) <= GENERIC_WORDS
 
 
 def remember_correction(conn: sqlite3.Connection, key: str, row: sqlite3.Row) -> int:
@@ -2749,7 +2897,7 @@ def save_imports(rows: list[dict]) -> int:
                 if wanted == "Otros ingresos" and row["suggested_category"].startswith("Sueldo"):
                     wanted = own_category(catalog, kind, "Sueldo")
                 row["suggested_category"] = wanted
-            rule = rules.get(row["rule_key"])
+            rule = None if generic_description(row["rule_key"]) else rules.get(row["rule_key"])
             if rule and rule.get("category") in valid.get(rule.get("type"), []):
                 row["suggested_type"], row["suggested_category"] = rule["type"], rule["category"]
             # Con dolares se compara el monto original: el tipo de cambio puede variar entre cargas.
@@ -6197,7 +6345,8 @@ class App(BaseHTTPRequestHandler):
                 pending = mark_duplicates(conn, [rowdict(row) for row in rows])
                 rules = saved_dict(conn, RULES_SETTING)
             for row in pending:
-                rule = rules.get(row["rule_key"] or import_rule_key(row))
+                key = row["rule_key"] or import_rule_key(row)
+                rule = None if generic_description(key) else rules.get(key)
                 current = {"type": row["suggested_type"], "category": row["suggested_category"]}
                 row["remembered"] = not row["edited"] and rule == current
             self.send_json(pending)
@@ -6380,6 +6529,10 @@ class App(BaseHTTPRequestHandler):
                 tmp.write(data)
                 tmp_path = Path(tmp.name)
             try:
+                if debt_id is None and not fields.get("anyBank"):
+                    if question := other_bank_answer(statement_bank(extract_pdf_text(tmp_path)), account):
+                        self.send_json(question)
+                        return
                 rows = parse_pdf_upload(
                     tmp_path, name, bank, product, account, exchange_rate, keep_account=debt_id is None, report=report
                 )
@@ -6406,8 +6559,13 @@ class App(BaseHTTPRequestHandler):
                 return
             header_index = find_header_row(table)
             headers = table[header_index]
+            if debt_id is None and not fields.get("anyBank"):
+                top = "\n".join(" ".join(row) for row in table[: header_index + 1])
+                if question := other_bank_answer(statement_bank(top), account):
+                    self.send_json(question)
+                    return
             if not table[header_index + 1 :]:
-                refuse("El archivo no tiene movimientos.")
+                refuse("El archivo no tiene movimientos. Revisa el período que elegiste al descargarlo.")
                 return
             signature = table_signature(headers)
             scope_key = mapping_key(signature, account, debt_id)
@@ -6533,16 +6691,18 @@ class App(BaseHTTPRequestHandler):
             if updates:
                 assignments = ", ".join(f"{key}=?" for key in updates)
                 conn.execute(f"UPDATE imports SET {assignments} WHERE id=?", [*updates.values(), import_id])
-            also, remembered = 0, False
+            also, remembered, alone = 0, False, False
             if row and {"suggested_type", "suggested_category"} & set(updates):
                 # La clave sale de como venia la fila, antes de la correccion.
                 key = row["rule_key"] or import_rule_key(row)
                 conn.execute("UPDATE imports SET rule_key=?, edited=1 WHERE id=?", (key, import_id))
                 changed = conn.execute("SELECT * FROM imports WHERE id=?", (import_id,)).fetchone()
                 # Una venta no se repite sola: cada una tiene su propio tipo de cambio.
-                if changed["suggested_type"] != "Venta USD":
+                if generic_description(key):
+                    alone = True
+                elif changed["suggested_type"] != "Venta USD":
                     also, remembered = remember_correction(conn, key, changed), True
-        self.send_json({"ok": True, "amount": updates.get("amount"), "also": also, "remembered": remembered})
+        self.send_json({"ok": True, "amount": updates.get("amount"), "also": also, "remembered": remembered, "alone": alone})
 
     def delete_import(self, import_id: int) -> None:
         with db_connection() as conn:
@@ -9650,7 +9810,8 @@ def parse_multipart(handler: BaseHTTPRequestHandler) -> tuple[dict, dict]:
     fields: dict[str, str] = {}
     files: dict[str, dict] = {}
     for part in body.split(boundary):
-        part = part.strip(b"\r\n")
+        # Solo el salto que separa las partes: los del propio archivo le pertenecen (en UTF-16 recortarlos lo daña).
+        part = part.removeprefix(b"\r\n").removesuffix(b"\r\n")
         if not part or part == b"--":
             continue
         header_blob, _, content = part.partition(b"\r\n\r\n")
@@ -9660,11 +9821,10 @@ def parse_multipart(handler: BaseHTTPRequestHandler) -> tuple[dict, dict]:
             continue
         name = name_match.group(1)
         filename_match = re.search(r'filename="([^"]*)"', headers)
-        content = content.rstrip(b"\r\n")
         if filename_match:
             files[name] = {"filename": Path(filename_match.group(1)).name, "data": content}
         else:
-            fields[name] = content.decode("utf-8", errors="replace")
+            fields[name] = content.rstrip(b"\r\n").decode("utf-8", errors="replace")
     return fields, files
 
 

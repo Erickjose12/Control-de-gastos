@@ -3175,6 +3175,36 @@ function showImportNotices(notices = []) {
   $("importNotices").hidden = !notices.length;
 }
 
+// El estado parece de un banco y la cuenta elegida es de otro. Devuelve true si hay que volver a enviarlo.
+async function confirmStatementBank({ bank, account, options }) {
+  $("importStatus").textContent = `Este archivo parece de ${bank}, no de ${account}.`;
+  const only = options.length === 1 ? options[0] : "";
+  if (only && state.imports.length) {
+    // Cambiar la cuenta aquí movería también lo que ya está en la bandeja.
+    $("importStatus").textContent = `Este archivo parece de ${bank}. Primero importa o limpia lo que está en la bandeja y luego elige ${only}.`;
+    return false;
+  }
+  const answer = await askDialog({
+    title: "¿Es la cuenta correcta?",
+    message: only
+      ? `Este archivo parece de ${bank}, pero elegiste «${account}». ¿Dónde lo cargo?`
+      : `Este archivo parece de ${bank}, pero elegiste «${account}». ${options.length ? "Cancela para elegir una de tus cuentas de ese banco." : "Si te falta esa cuenta, agrégala en Perfil > Cuentas y categorías."}`,
+    confirmLabel: only ? `En ${only}` : `Cargar en ${account}`,
+    altLabel: only ? `En ${account}` : "",
+  });
+  if (!answer) return false;
+  if (only && answer !== "alt") {
+    $("accountSelect").value = only;
+    syncImportRate();
+  } else {
+    state.importBankOk = importFileKey();
+  }
+  return true;
+}
+
+// La respuesta vale para este archivo en esta cuenta, también al marcar sus columnas.
+const importFileKey = () => `${$("fileInput").files[0]?.name}|${$("accountSelect").value}`;
+
 async function submitImport({ remap = false } = {}) {
   const form = $("importForm");
   const data = new FormData(form);
@@ -3184,12 +3214,17 @@ async function submitImport({ remap = false } = {}) {
     $("accountSelect").focus();
     return;
   }
+  if (state.importBankOk === importFileKey()) data.append("anyBank", "1");
   if (remap) data.append("remap", "1");
   else if (!$("importMapping").hidden) data.append("mapping", JSON.stringify(chosenImportColumns()));
   $("importStatus").textContent = "Leyendo archivo...";
   showImportNotices();
   try {
     const result = await api("/api/import", { method: "POST", body: data });
+    if (result.otherBank) {
+      if (await confirmStatementBank(result.otherBank)) await submitImport({ remap });
+      return;
+    }
     if (result.needsMapping) {
       showImportMapping(result);
       $("importStatus").textContent = "Marca las columnas para leer este archivo.";
@@ -4244,6 +4279,9 @@ $("importsBody").addEventListener("change", async (event) => {
   }
   try {
     const result = await api("/api/imports/update", { method: "POST", body: JSON.stringify({ id: row.id, ...changes }) });
+    if (result.alone) {
+      toast("Solo cambié este: el banco usa el mismo nombre para movimientos distintos.", { type: "info" });
+    }
     if (result.remembered) {
       toast(
         result.also

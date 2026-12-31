@@ -377,7 +377,7 @@ check("CSV de Mac antiguo", read_table(b"Fecha,Concepto,Monto\r05/12/2026,A,-1.0
 check("CSV en UTF-16", read_table("Fecha\tConcepto\tMonto\n05/12/2026\tCafé\t-1.00\n".encode("utf-16")), [("2026-12-05", "Gasto", 1.0)])
 check("Un campo enorme se explica", "dañado" in refused("x.csv", b'Fecha,Concepto,Monto\n05/12/2026,"' + b"a" * 140000 + b'",1\n'), True)
 check("Un programa no es un estado de cuenta", "no es un estado" in refused("x.exe", b"MZ\x00\x01\x00"), True)
-check("Solo encabezados", refused("x.csv", b"Fecha,Concepto,Monto\n"), "El archivo no tiene movimientos.")
+check("Solo encabezados", refused("x.csv", b"Fecha,Concepto,Monto\n"), "El archivo no tiene movimientos. Revisa el período que elegiste al descargarlo.")
 check("Excel roto", "dañado" in refused("x.xlsx", b"PK\x03\x04roto"), True)
 check("Montos imposibles", [server.statement_amount(text) for text in ("nan", "inf", "1e999", "-5")], [None, None, None, -5.0])
 
@@ -483,6 +483,99 @@ check("Un monto que no se entiende se avisa; vacio o cero no", (amounts, notices
 both = {"date": 0, "description": 1, "debit": 2, "credit": 3, "positive": "income"}
 amounts, notices = table(["05/11/2020;C;10;30", "05/11/2020;D;0.00;5", "05/11/2020;E;7;"], "Fecha,Concepto,Debito,Credito", mapping=both)
 check("Debito y credito en la misma fila son dos movimientos", (amounts, len(notices)), ([30.0, -10.0, 5.0, -7.0], 1))
+
+# --- Estados completos: nada se pierde ni se lee como de otro banco ---
+GYT_HEAD = ["Nombre cuenta: PERSONA DE PRUEBA", " 31-12-2026  |", " 03:34:07", "Cuenta: MONETARIO QTZ. 00-0000-0"]
+GYT_BODY = [
+    "Saldo inicial 1,000.00 Saldo final 1,234.00", "No. de créditos 2 No. de débitos 3",
+    "Valor créditos 900.00 Valor débitos 666.00", "Fecha Doc Descripción Lugar Crédito/Débito Saldo",
+    "01/12/2026 501 CREDITO ACH Compensacion Guate ACH Q500.00 Q1,500.00",
+    "02/12/2026 502 TIENDA CON NOMBRE", "LARGO Departamento 5B -Q100.00 Q1,400.00",
+    "03/12/2026 503 N.D. DEPTO. CARTERA Cartera zona 4 -Q300.00 Q1,100.00",
+    "SUPERMERCADOS DE PRUEBA\\9 04/12/2026 504 Departamento 5B -Q266.00 Q834.00", "1 2",
+    *GYT_HEAD, "Fecha Doc Descripción Lugar Crédito/Débito Saldo", "CALLE",
+    "05/12/2026 505 PAGO PLANILLA Bca. Empresa Q400.00 Q1,234.00",
+]
+BANRURAL_LINES = [
+    "Movimientos de la Cuenta", "Del 01/12/2026 al 31/12/2026", "CUENTA: XXXX0000-Ahorro-PERSONA DE PRUEBA-GTQ",
+    "Fecha Oficina Descripción Referencia Secuencial Cheque Propio/", "Local/Efectivo Débito (-) Crédito (+) Saldo Contable Saldo Disponible",
+    "01/12/2026 9755", "N.CREDITO S/L", "TRANSFERENCIA 11 12 EFECTIVO Q 0.00 Q 50.00 Q 5,050.00 Q 5,050.00",
+    "03/12/2026 914 COMPRAS TIENDA 13 14 Q 20.00 Q 0.00 Q 5,030.00 Q 5,030.00",
+    "04/12/2026 914 COMPRAS OTRA 15 16 Q 30.00 Q 0.00 Q 5,000.00 Q 5,000.00",
+]
+BI_LINES = [
+    "Consulta personalizada - Estado de Cuenta", "BANCO INDUSTRIAL, S.A 7a. Avenida", "****SALDO ANTERIOR****", "0.00",
+    "16/09/2026", "1001", "DEPOSITO", "100.00", "100.00", "17/09/2026", "1002", "COMPRA", "40.00", "60.00",
+]
+MONETARY, RURAL, BI_ACCOUNT = "GYT - Cuenta ahorro sueldo", "Banrural - Cuenta ahorro", "Banco Industrial - Cuenta ahorro"
+signed = lambda: [-r["amount"] if r["suggested_type"] == "Gasto" else r["amount"] for r in pending()]
+
+
+def statement_upload(name, data, account, **fields):
+    clear()
+    status, answer = upload(name, data, account=account, **fields)
+    return answer, signed()
+
+
+answer, amounts = statement_upload("g1.pdf", make_pdf(GYT_HEAD + GYT_BODY), MONETARY)
+check("GYT: comercio partido entre dos paginas, sin perder movimientos", (amounts, answer["notices"]), ([500.0, -100.0, -300.0, -266.0, 400.0], []))
+check("Y su nombre queda completo", pending()[3]["description"], "SUPERMERCADOS DE PRUEBA\\9 Departamento 5B CALLE")
+answer, _ = statement_upload("g2.pdf", make_pdf(GYT_HEAD + [line for line in GYT_BODY if " 503 " not in line]), MONETARY)
+check("GYT: se avisa si faltan movimientos segun el estado", ["5 movimientos y se leyeron 4" in text for text in answer["notices"]], [True])
+answer, _ = statement_upload("g3.pdf", make_pdf(GYT_HEAD + [line.replace("Valor créditos 900.00", "Valor créditos 950.00") for line in GYT_BODY]), MONETARY)
+check("GYT: o si no coinciden los totales", ["totales no coinciden" in text for text in answer["notices"]], [True])
+
+answer, amounts = statement_upload("r1.pdf", make_pdf(BANRURAL_LINES), RURAL)
+check("Banrural: saldos que cuadran no avisan", (amounts, answer["notices"]), ([50.0, -20.0, -30.0], []))
+answer, _ = statement_upload("r2.pdf", make_pdf([line for line in BANRURAL_LINES if "TIENDA" not in line]), RURAL)
+check("Banrural: un saldo que no cuadra avisa cerca de que fecha", ["04/12/2026" in text for text in answer["notices"]], [True])
+answer, amounts = statement_upload("i1.pdf", make_pdf(BI_LINES), BI_ACCOUNT)
+check("BI: igual", (amounts, answer["notices"]), ([100.0, -40.0], []))
+answer, _ = statement_upload("i2.pdf", make_pdf([*BI_LINES[:-1], "10.00"]), BI_ACCOUNT)
+check("BI: monto que no explica el saldo", ["17/09/2026" in text for text in answer["notices"]], [True])
+
+for name, lines, own, wrong, expected in (
+    ("w1.pdf", BANRURAL_LINES, RURAL, MONETARY, [50.0, -20.0, -30.0]),
+    ("w2.pdf", GYT_HEAD + GYT_BODY, MONETARY, RURAL, [500.0, -100.0, -300.0, -266.0, 400.0]),
+    ("w3.pdf", BI_LINES, BI_ACCOUNT, "Efectivo", [100.0, -40.0]),
+):
+    answer, amounts = statement_upload(name, make_pdf(lines), wrong)
+    check("Estado de otro banco: pregunta y no carga nada", (answer["otherBank"]["options"][0], amounts), (own, []))
+    answer, amounts = statement_upload(name, make_pdf(lines), wrong, anyBank="1")
+    check("Y si la persona insiste, los montos son los del estado", (amounts, {r["account"] for r in pending()}), (expected, {wrong}))
+check("Nombrar otro banco en un movimiento no es otro banco",
+      server.statement_bank("Estado de cuenta\nBAC Credomatic\n01/12/2026 TRASLADO BANRURAL 5.00 10.00"), "BAC")
+check("Sin encabezado claro no se pregunta", server.statement_bank("Fecha Monto\n01/12/2026 BANCO INDUSTRIAL 5.00 10.00"), "")
+
+BI_CSV = ("Tipo de Transacciones,\r\n,DE = Depósito,,,CQ = Pago de Cheque,\r\n\r\nCuenta: 000 - PRUEBA\r\nSaldo inicial (Q.): 0.00\r\n\r\n"
+          "Fecha,TT,Descripción,No. Doc,Debe (Q.),Haber (Q.),Saldo (Q.)\r\n")
+FULL = BI_CSV + "16/09/2026,NC,Depósito,1,,100.00,100.00\r\n17/09/2026,ND,Café,2,40.00,,60.00\r\n"
+for encoding in ("utf-16-be", "utf-16-le", "utf-16"):
+    clear()
+    columns = json.dumps(upload("bi.csv", FULL.encode(encoding), account=BI_ACCOUNT, remap="1")[1]["guess"])
+    _, amounts = statement_upload(f"{encoding}.csv", FULL.encode(encoding), BI_ACCOUNT, mapping=columns)
+    check(f"CSV de BI en {encoding}", (amounts, [r["description"] for r in pending()]), ([100.0, -40.0], ["Depósito", "Café"]))
+check("CSV de BI sin movimientos: se dice que esta vacio",
+      upload("v.csv", BI_CSV.encode("utf-16-be"), account=BI_ACCOUNT)[1]["message"].split(".")[0], "El archivo no tiene movimientos")
+check("CSV de BI en la cuenta de otro banco", upload("o.csv", FULL.encode("utf-16-be"), account=RURAL)[1]["otherBank"]["options"], [BI_ACCOUNT])
+
+clear()
+_, found = load("Fecha,Concepto,Monto\n01/12/2026,DEBITO ACH,-5\n02/12/2026,DEBITO ACH,-6\n03/12/2026,DEBITO ACH A PEDRO,-7\n04/12/2026,DEBITO ACH A PEDRO,-8\n", "c1.csv")
+change = {"suggested_type": "Transferencia", "suggested_category": "Transferencia entre cuentas"}
+_, first = request("POST", "/api/imports/update", {"id": found[0]["id"], **change})
+_, third = request("POST", "/api/imports/update", {"id": found[2]["id"], **change})
+check("Un nombre generico del banco se corrige solo en esa fila; con nombre de persona, en las iguales",
+      (first["also"], first["alone"], third["also"], [r["suggested_type"] for r in pending()]),
+      (0, True, 1, ["Transferencia", "Gasto", "Transferencia", "Transferencia"]))
+with server.db_connection() as conn:
+    rules = server.saved_dict(conn, server.RULES_SETTING)
+    server.set_setting(conn, server.RULES_SETTING, json.dumps({**rules, "out|debito ach": {"type": "Transferencia", "category": "Transferencia entre cuentas"}}))
+clear()
+_, found = load("Fecha,Concepto,Monto\n05/12/2026,DEBITO ACH,-9\n", "c2.csv")
+check("Una regla generica guardada antes ya no se aplica", (found[0]["suggested_type"], found[0]["remembered"]), ("Gasto", False))
+check("Que nombres son genericos", [server.generic_description(f"out|{text}") for text in (
+    "debito ach compensacion guate ach", "n.debito s/l transferencia electronica tif", "tef a : 111111111", "pago planilla", "retiro cajero", "ach banrural")],
+    [True, True, False, False, False, False])
 httpd.shutdown()
 shutil.rmtree(tmp, ignore_errors=True)
 print("TODO OK")
