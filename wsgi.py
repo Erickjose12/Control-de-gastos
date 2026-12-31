@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import io
 import os
+import time
 import traceback
 from email.message import Message
 from http import HTTPStatus
@@ -11,6 +12,12 @@ from pathlib import Path
 ROOT = Path(__file__).parent
 os.environ.setdefault("FINANZAS_DATA_DIR", str(ROOT / "data"))
 os.environ.setdefault("FINANZAS_HOST", "0.0.0.0")
+
+# El servidor corre en UTC: sin esto, desde las 6 p. m. la app ya cuenta el dia siguiente.
+# Windows no tiene tzset y usa la hora del equipo.
+if hasattr(time, "tzset"):
+    os.environ["TZ"] = os.environ.get("FINANZAS_TZ", "America/Guatemala")
+    time.tzset()
 
 from server import (  # noqa: E402
     App, INTERNAL_ERROR, MAX_RESTORE_BYTES, MAX_UPLOAD_BYTES, header_text, init_all_accounts, init_db, security_headers,

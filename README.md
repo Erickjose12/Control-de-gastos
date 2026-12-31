@@ -202,6 +202,8 @@ from wsgi import application
 
 Tambien podes usar el archivo `pythonanywhere_wsgi_example.py` como referencia.
 
+En el servidor la app usa la hora de Guatemala aunque la maquina este en UTC; para otra zona agrega `os.environ["FINANZAS_TZ"] = "America/Mexico_City"` al WSGI.
+
 Con `FINANZAS_SECURE_COOKIE` la sesion solo viaja por `https`: activa tambien **Force HTTPS** en la pestana `Web`, porque entrando por `http://` no se podria iniciar sesion. No la uses en tu computadora (`http://127.0.0.1`).
 
 ### 5. Recargar
