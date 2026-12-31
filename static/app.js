@@ -3332,6 +3332,39 @@ $("commitBtn").addEventListener("click", async () => {
   }
 });
 
+// Al cerrar la ventana de importar, lo que falta registrar no se queda ahí sin que la persona lo decida.
+async function closeStatementImport() {
+  if ($("askDialog").open) return;
+  const count = state.imports.length;
+  if (count) {
+    const answer = await askDialog({
+      title: count === 1 ? "Tienes 1 movimiento sin importar" : `Tienes ${count} movimientos sin importar`,
+      message: "Si los descartas, tendrás que subir el archivo otra vez. Lo que ya importaste no se borra.",
+      confirmLabel: "Descartar y cerrar",
+      altLabel: "Guardar para después",
+      danger: true,
+    });
+    if (!answer) return;
+    if (answer !== "alt") {
+      try {
+        await clearImportDraft(count === 1 ? "Se descartó 1 movimiento." : `Se descartaron ${count} movimientos.`);
+      } catch (error) {
+        $("importStatus").textContent = readableError(error);
+        return;
+      }
+    }
+  }
+  closeModals();
+}
+
+document.addEventListener("keydown", (event) => {
+  if (event.key !== "Escape" || event.repeat || $("debtImportModal").hidden || $("askDialog").open) return;
+  // Con otra ventana encima, Esc es de esa ventana.
+  if (document.querySelectorAll(".modal:not([hidden])").length !== 1) return;
+  event.preventDefault(); // si no, el mismo Esc cierra la pregunta apenas se abre
+  closeStatementImport();
+});
+
 async function clearImportDraft(message = "Carga cancelada.") {
   await api(`/api/imports${importQuery()}`, { method: "DELETE" });
   // Se vacia solo el archivo: la cuenta elegida se mantiene.
@@ -5401,6 +5434,8 @@ $("weddingAttachmentViewChangeBtn").addEventListener("click", () => {
 document.querySelectorAll("[data-close-modal]").forEach((element) => {
   if (element.closest("#weddingAttachmentViewModal")) {
     element.addEventListener("click", closeAttachmentViewer);
+  } else if (element.closest("#debtImportModal")) {
+    element.addEventListener("click", closeStatementImport);
   } else if (element.closest("#deleteTransactionModal")) {
     element.addEventListener("click", () => {
       if (state.importDebtId) {
