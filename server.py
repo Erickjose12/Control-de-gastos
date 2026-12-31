@@ -1416,15 +1416,15 @@ EXPENSE_PATTERNS = [
         # Lo que se confunde con un comercio: impuestos, hoteles y retiros.
         ("Otros gastos", "SUPERINTENDENCIA|SAT=|HOTEL|HOSTAL|HOSPEDAJE|RETIRO|CAJERO|ATM=|AGENCIA"),
         ("Entretenimiento", "NETFLIX|SPOTIFY|DISNEY|HBO|PRIME VIDEO|YOUTUBE|CINEPOLIS|CINEMARK|CINE=|CINES=|"
-                            "ALBACINEMA|UNIVERSAL STUDIOS|PLAYSTATION|XBOX|NINTENDO"),
+                            "CRUNCHYROLL|MAX.COM|ALBACINEMA|UNIVERSAL STUDIOS|PLAYSTATION|XBOX|NINTENDO"),
         ("Comida fuera", "UBER EATS|PEDIDOS YA|MCDONALD|RESTAUR|CAFE|POLLO|PIZZA|PIZZERIA|DOMINOS|STARBUCKS|"
                          "BURGER|SUBWAY|WENDY|KFC|TACO BELL|LITTLE CAESAR|PANADERIA|HELADERIA|COMEDOR"),
         ("Servicios", "TIGO|CLARO=|EEGSA|ENERGUATE|EMPAGUA|AGUA=|AGUAS=|TROPIGAS|ZETA GAS|GAS PROPANO"),
         ("Supermercado", "SUPER=|SUPERMERCADO|SUPERTIENDA|SUPERPAIZ|UNISUPER|ECONOSUPER|WALMART|DESPENSA|PAIZ|"
-                         "PRICESMART|PRICE SMART|LA TORRE="),
+                         "PRICESMART|PRICE SMART|LA TORRE=|ABARROTERIA"),
         ("Salud", "GYM|FARMA|MEDIC|HOSPITAL|CLINICA|LABORATORIO|DENTAL|DENTISTA|MEYKOS"),
         ("Educacion", "UDEMY|COURSERA|UNIVERSIDAD|UNIVERSITARI|COLEGI|ESCUELA"),
-        ("Transporte", "UBER|INDRIVE|TAXI|GASOLIN|GAS=|COMBUSTIBLE|DIESEL|SHELL|TEXACO|PUMA ENERGY|PARQUEO|PEAJE"),
+        ("Transporte", "UBER|INDRIVE|TAXI|GASOLIN|ESTACION DE SERVICIO|GAS=|COMBUSTIBLE|DIESEL|SHELL|TEXACO|PUMA ENERGY|PARQUEO|PEAJE"),
     )
 ]
 # «Uno» es una gasolinera solo al inicio del comercio, no en «Torre Uno».
@@ -1660,7 +1660,8 @@ def parse_gyt_credit_card_text(
         match = CARD_ENTRY_RE.match(line)
         if not match:
             continue
-        fecha, doc, description, currency, amount_text = match.groups()
+        fecha, doc, printed, currency, amount_text = match.groups()
+        description, address = card_merchant(printed)
         original_amount = money_to_number(amount_text)
         is_usd = currency.endswith("DOL")
         amount = round(original_amount * exchange_rate, 2) if is_usd else original_amount
@@ -1668,16 +1669,16 @@ def parse_gyt_credit_card_text(
         is_adjustment = "AJUSTE" in desc_upper
         signed_amount = -amount if currency.startswith("-") else amount
         tx_type = "Ingreso" if signed_amount > 0 else "Gasto"
-        is_payment = CARD_BILL_RE.search(desc_upper) or (
-            signed_amount > 0 and any(token in desc_upper for token in ("PAGO TARJETA", "MASTER CARD", "VISA"))
+        # En una tarjeta, un «PAGO…» a favor es la persona pagando su saldo, no un ingreso.
+        is_payment = signed_amount > 0 and (
+            CARD_RECEIVED_RE.search(desc_upper) or re.match(r"\W*(?:SU\s+)?PAGO\b", desc_upper)
+            or any(token in desc_upper for token in ("MASTER CARD", "VISA"))
         )
         if not is_adjustment and is_payment:
             tx_type = "Transferencia"
         category = "Pago tarjeta" if tx_type == "Transferencia" else suggest_category(description, signed_amount)
-        notes = "Extraido de PDF tarjeta GYT"
-        display_description = f"{description} {currency}"
+        notes = "Extraido de PDF tarjeta GYT" + (f" - {address}" if address else "")
         if is_usd:
-            display_description = f"{description} {currency} {original_amount:.2f} (TC {exchange_rate:.4f})"
             notes += f" - USD {original_amount:.2f} convertido a GTQ con TC {exchange_rate:.4f}"
         rows.append(
             {
@@ -1687,16 +1688,39 @@ def parse_gyt_credit_card_text(
                 "account": "GYT - Tarjeta credito",
                 "document": doc,
                 "date": normalize_date(fecha),
-                "description": display_description[:120],
+                "description": description[:120],
                 "suggested_type": tx_type,
                 "suggested_category": category,
                 "amount": abs(signed_amount),
+                "usd_amount": original_amount if is_usd else None,
                 "balance": None,
                 "action": "Pendiente",
                 "notes": notes,
             }
         )
     return rows
+
+
+def card_merchant(printed: str) -> tuple[str, str]:
+    """«COMERCIO\\DIRECCION PAIS» -> (comercio, lo demas); «CP001 004/006TIENDA» es la cuota 4 de 6."""
+    merchant, _, address = printed.partition("\\")
+    if part := re.match(r"CP\d+\s+(\d+)/(\d+)\s*(\S.*)", merchant):
+        merchant = f"{part.group(3).strip()} (cuota {int(part.group(1))} de {int(part.group(2))})"
+    return merchant.strip() or printed, address.strip()
+
+
+def check_card_totals(rows: list[dict], text: str, report: dict) -> None:
+    """Compara lo leido con los totales por moneda que imprime el estado de tarjeta de GYT."""
+    plain = plain_header(text)
+    for currency, dollars in (("qtz", False), ("dol", True)):
+        for word, income in (("creditos", True), ("debitos", False)):
+            printed = re.search(rf"valor {word}:? {currency} ([\d,]+\.\d{{2}})", plain)
+            read = sum(
+                row["usd_amount"] or row["amount"] for row in rows
+                if bool(row["usd_amount"]) == dollars and (row["suggested_type"] != "Gasto") == income
+            )
+            if printed and abs(money_to_number(printed.group(1)) - read) >= 0.011:
+                report["totals_differ"] = True
 
 
 def extract_pdf_text(path: Path) -> str:
@@ -1730,7 +1754,10 @@ def detect_pdf_bank(path: Path, source_name: str) -> str:
 
 
 # Como viene cada estado, para reconocer su banco sin depender del nombre del archivo ni de la cuenta elegida.
+CARD_STATEMENT_RE = re.compile(r"Cuenta: TCR\b")
+ACCOUNT_STATEMENT_RE = re.compile(r"MOVIMIENTOS DE LA CUENTA|CUENTA: MONET")
 STATEMENT_LAYOUTS = (
+    ("GYT", r"CUENTA: TCR\b"),
     ("Banrural", r"MOVIMIENTOS DE LA CUENTA[\s\S]{0,600}SALDO CONTABLE"),
     ("Banco Industrial", r"BANCO INDUSTRIAL,? S\.? ?A[\s\S]{0,1500}SALDO ANTERIOR|TIPO DE TRANSACCIONES[\s\S]{0,600}DEBE \(Q"),
     ("GYT", r"NOMBRE CUENTA:[\s\S]{0,600}FECHA DOC|CONSULTA ESTADO DE CUENTA[\s\S]{0,400}CUENTA: MONET"),
@@ -1754,6 +1781,20 @@ def statement_bank(text: str) -> str:
     if first := re.search(r"\n\s*\d{1,2}[/-]\d{1,2}[/-]\d{2,4}\s+\S*[A-Z0-9]", head):
         head = head[:first.start()]
     return next((bank for bank, pattern in STATEMENT_HEADS if re.search(pattern, head)), "")
+
+
+def wrong_place(text: str, card: bool, account: str) -> str:
+    """Aviso si el estado de una tarjeta se sube a una cuenta, o al reves; "" si va donde corresponde.
+
+    Las compras de la tarjeta quedarian como si hubieran salido de la cuenta."""
+    if CARD_STATEMENT_RE.search(text):
+        if card or "Tarjeta cr" in account:
+            return ""
+        return ("Este estado es de una tarjeta de crédito. Súbelo desde la tarjeta, en Tarjetas y préstamos, "
+                "con el botón Importar.")
+    if card and ACCOUNT_STATEMENT_RE.search(plain_header(text).upper()[:3000]):
+        return "Este estado es de una cuenta, no de una tarjeta. Súbelo con «Importar estado de cuenta», en Gastos y deudas."
+    return ""
 
 
 def other_bank_answer(found: str, account: str) -> dict | None:
@@ -2438,6 +2479,8 @@ def parse_pdf_upload(
                     row["bank"], row["product"] = detected_bank, detected_product
         if any(row["balance"] is not None for row in rows):
             check_statement_totals(rows, text, report)
+        elif CARD_STATEMENT_RE.search(text):
+            check_card_totals(rows, text, report)
         return rows
     rows = parse_generic_pdf(path, source_name, detected_bank, detected_product, detected_account, exchange_rate, report)
     if detected_product != "Tarjeta de credito":
@@ -2841,7 +2884,9 @@ def import_notices(report: dict) -> list[str]:
 def import_rule_key(row) -> str:
     """Identifica "el mismo movimiento" entre estados: la descripcion y si el dinero entra o sale."""
     side = "in" if row["suggested_type"] == "Ingreso" else "out"
-    return f"{side}|{' '.join(plain_header(row['description']).split())}"
+    # El numero de cuota cambia cada mes; la compra es la misma.
+    name = re.sub(r" \(cuota \d+ de \d+\)$", "", plain_header(row["description"]).strip())
+    return f"{side}|{' '.join(name.split())}"
 
 
 GENERIC_WORDS = set(
@@ -2981,6 +3026,12 @@ def mark_duplicates(conn: sqlite3.Connection, rows: list[dict]) -> list[dict]:
     used: set[int] = set()
     for row in rows:
         side = import_side(row)
+        debt_id = row.get("debt_id")
+        if debt_id is None:
+            scope = "NOT (type='Gasto' AND debt_id IS NOT NULL)"  # una compra con tarjeta no sale de la cuenta
+        else:
+            # Ni lo importado de la cuenta ni lo de otra tarjeta es una compra de esta.
+            scope = f"(debt_id={int(debt_id)} OR (debt_id IS NULL AND source_import_id IS NULL))"
         if row.get("usd_amount"):
             # Si lo anotado no tiene dolares, se comparan quetzales con margen por el tipo de cambio.
             condition = "(ABS(usd_amount - ?) < 0.005 OR (usd_amount IS NULL AND ABS(amount - ?) <= ?))"
@@ -2991,7 +3042,7 @@ def mark_duplicates(conn: sqlite3.Connection, rows: list[dict]) -> list[dict]:
             f"""
             SELECT id, type, category, description,
                    (SELECT rule_key FROM imports WHERE imports.id = transactions.source_import_id) AS rule_key
-            FROM transactions WHERE account=? AND date=? AND {condition} ORDER BY id
+            FROM transactions WHERE account=? AND date=? AND {scope} AND {condition} ORDER BY id
             """,
             (row["account"], row["date"], *values),
         ).fetchall()
@@ -3013,6 +3064,23 @@ def mark_duplicates(conn: sqlite3.Connection, rows: list[dict]) -> list[dict]:
                           AND ABS(julianday(t.date) - julianday(?)) <= {CARD_PAYMENT_DAYS} ORDER BY t.id
                         """,
                         (row["account"], row["amount"], row["date"]),
+                    ) if item["id"] not in used
+                ),
+                None,
+            )
+        if not match and debt_id is not None and row.get("suggested_category") == DEBT_PAYMENT_CATEGORY:
+            # El mismo pago visto desde la cuenta de la que salio; en dolares el banco usa su propio cambio.
+            match = next(
+                (
+                    item for item in conn.execute(
+                        f"""
+                        SELECT id, type, category, description FROM transactions
+                        WHERE type='Transferencia' AND category=? AND (debt_id IS NULL OR debt_id=?)
+                          AND ABS(amount - ?) <= ? AND ABS(julianday(date) - julianday(?)) <= {CARD_PAYMENT_DAYS}
+                        ORDER BY ABS(amount - ?), id
+                        """,
+                        (DEBT_PAYMENT_CATEGORY, debt_id, row["amount"],
+                         row["amount"] * 0.03 if row.get("usd_amount") else 0.005, row["date"], row["amount"]),
                     ) if item["id"] not in used
                 ),
                 None,
@@ -6684,8 +6752,12 @@ class App(BaseHTTPRequestHandler):
                 tmp.write(data)
                 tmp_path = Path(tmp.name)
             try:
+                printed = extract_pdf_text(tmp_path)
+                if message := wrong_place(printed, debt_id is not None, account):
+                    refuse(message)
+                    return
                 if debt_id is None and not fields.get("anyBank"):
-                    if question := other_bank_answer(statement_bank(extract_pdf_text(tmp_path)), account):
+                    if question := other_bank_answer(statement_bank(printed), account):
                         self.send_json(question)
                         return
                 rows = parse_pdf_upload(

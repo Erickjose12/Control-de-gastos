@@ -663,6 +663,8 @@ function amountClassForType(type) {
 function importMovementSide(row) {
   const type = row.suggested_type || "";
   if (["Ingreso", "Ahorro", "Venta USD"].includes(type)) return "credit";
+  // Un pago abona a la tarjeta; en una cuenta, un traslado puede entrar o salir.
+  if (type === "Transferencia" && (state.importDebtId || String(row.rule_key || "").startsWith("in|"))) return "credit";
   if (["Gasto", "Transferencia"].includes(type)) return "debit";
   return Number(row.amount || 0) < 0 ? "debit" : "credit";
 }
@@ -2255,9 +2257,10 @@ function renderImportWorkflow(filteredCount = state.imports.length) {
   $("commitBtn").disabled = !hasImports;
   $("commitBtn").textContent = hasImports ? `Importar ${state.imports.length} registros` : "Importar registros";
   const account = hasImports ? state.imports[0].account : "";
+  const card = (state.debts?.debts || []).find((debt) => String(debt.id) === String(state.importDebtId));
   const wrongCurrency = !state.importDebtId && !account.includes("USD") && state.imports.some((row) => row.usd_amount);
   $("importReviewSummary").textContent = hasImports
-    ? `${filteredCount} de ${state.imports.length} movimientos listos para guardar en ${account}.`
+    ? `${filteredCount} de ${state.imports.length} movimientos listos para guardar en ${card ? card.name : account}.`
     : "Selecciona el archivo para revisar los movimientos antes de guardarlos.";
   $("importCurrencyWarning").hidden = !wrongCurrency;
   const duplicates = state.imports.filter((row) => row.duplicate).length;
@@ -4807,8 +4810,8 @@ function renderDebtCardTransactions() {
   const count = $("debtImportTxCount");
   if (count) {
     count.textContent = rows.length
-      ? `${rows.length} gasto${rows.length === 1 ? "" : "s"} registrado${rows.length === 1 ? "" : "s"} en esta tarjeta.`
-      : "Sin gastos registrados en esta tarjeta.";
+      ? `${rows.length} movimiento${rows.length === 1 ? "" : "s"} registrado${rows.length === 1 ? "" : "s"} en esta tarjeta.`
+      : "Sin movimientos registrados en esta tarjeta.";
   }
   const body = $("debtImportTxBody");
   if (!body) return;

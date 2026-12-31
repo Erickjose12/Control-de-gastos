@@ -669,6 +669,54 @@ clear()
 check("Los totales al pie no son filas perdidas", add("t1.csv", GYT_TABLE.format(count=1).encode(), MONETARY)["notices"], [])
 clear()
 check("Y sirven para avisar si falta algo", ["3 movimientos y se leyeron 2" in text for text in add("t2.csv", GYT_TABLE.format(count=2).encode(), MONETARY)["notices"]], [True])
+
+# --- Estado de tarjeta de GYT (inventado) ---
+clear()
+TCR = ["Nombre cuenta: PERSONA DE PRUEBA", "Cuenta: TCR 4000-****-****-0001 Dia de corte 03 | Dia de pago 28",
+       "Saldo actual QTZ 0.00 Saldo actual DOL 0.00", "Valor créditos QTZ 1,500.00 Valor créditos DOL 20.00",
+       "Valor débitos QTZ 210.50 Valor débitos DOL 10.00", "Fecha Referencia Descripción Crédito/Débito",
+       "20/05/2026 T1000000000000000001 PAGO POR INTERNET QTZ 1,500.00",
+       "20/05/2026 T1000000000000000002 PAGO INTERNET MON. CRUZADA DOL 20.00",
+       "12/05/2026 M1000000000000000003 FERRETERIA PRUEBA\\9 CALLE HOTEL ZONA GTM -QTZ 100.00", "1 2",
+       "Cuenta: TCR 4000-****-****-0002", "11/05/2026 M1000000000000000004 SERVICIO WEB\\1 STREET USA -DOL 10.00",
+       "10/05/2026 00000000000000000005 CP001 004/006TIENDA PRUEBA\\AVENIDA -QTZ 60.50",
+       "09/05/2026 M1000000000000000006 ABARROTERIA PRUEBA\\6AV GTM -QTZ 50.00"]
+request("POST", "/api/debts", {"type": "Tarjeta de credito", "name": "TCR", "bank": "GYT", "month": "2026-05"})
+with server.db_connection() as conn:
+    tcr = conn.execute("SELECT MAX(id) FROM debts").fetchone()[0]
+tray = lambda: request("GET", f"/api/imports?debtId={tcr}")[1]
+card_up = lambda name, lines, **extra: upload(name, make_pdf(lines), account=MONETARY, **{"debtId": tcr, **extra})
+answer = card_up("tc.pdf", TCR)[1]
+check("Tarjeta GYT: comercio, tipo y dolares", [(r["description"], r["suggested_type"], r["usd_amount"] or r["amount"], bool(r["usd_amount"])) for r in tray()], [
+    ("ABARROTERIA PRUEBA", "Gasto", 50.0, False), ("TIENDA PRUEBA (cuota 4 de 6)", "Gasto", 60.5, False),
+    ("SERVICIO WEB", "Gasto", 10.0, True), ("FERRETERIA PRUEBA", "Gasto", 100.0, False),
+    ("PAGO POR INTERNET", "Transferencia", 1500.0, False), ("PAGO INTERNET MON. CRUZADA", "Transferencia", 20.0, True)])
+check("Los pagos son «Pago tarjeta» y la direccion no decide la categoria",
+      {r["description"]: r["suggested_category"] for r in tray() if r["amount"] in (100.0, 1500.0, 50.0)},
+      {"FERRETERIA PRUEBA": "Otros gastos", "PAGO POR INTERNET": "Pago tarjeta", "ABARROTERIA PRUEBA": "Supermercado"})
+check("Los totales cuadran: sin aviso", answer["notices"], [])
+request("DELETE", f"/api/imports?debtId={tcr}")
+check("Si falta una compra, se avisa", len(card_up("tc2.pdf", TCR[:-1])[1]["notices"]), 1)
+request("DELETE", f"/api/imports?debtId={tcr}")
+status, answer = upload("tc.pdf", make_pdf(TCR), account=MONETARY)
+check("El estado de tarjeta no entra a una cuenta", (status, "tarjeta de crédito" in answer["message"], pending()), (422, True, []))
+status, answer = card_up("cuenta.pdf", FULL_RURAL)
+check("Ni el de una cuenta a la tarjeta", (status, "es de una cuenta" in answer["message"], tray()), (422, True, []))
+
+add("banco.csv", b"Fecha,Concepto,Debito,Credito\n12/05/2026,OTRA COSA,100.00,\n21/05/2026,PAGO TARJETA,1500.00,\n21/05/2026,PAGO TARJETA,157.00,\n", MONETARY)
+commit()
+card_up("tc3.pdf", TCR)
+check("El pago ya registrado desde la cuenta se marca; la compra del mismo monto en la cuenta, no",
+      {r["description"] for r in tray() if r.get("duplicate")}, {"PAGO POR INTERNET", "PAGO INTERNET MON. CRUZADA"})
+request("POST", "/api/imports/skip-duplicates", {"debtId": tcr})
+request("POST", "/api/imports/commit", {"debtId": tcr})
+may = request("GET", "/api/dashboard?month=2026-05")[1]
+check("Ningun pago de tarjeta cuenta como ingreso", (may["income"], may["expenses"]), (0, 388.5))
+add("banco2.csv", b"Fecha,Concepto,Debito,Credito\n09/05/2026,RETIRO,50.00,\n", MONETARY)
+check("Una compra con tarjeta no marca un gasto de la cuenta", flags(), [False])
+clear()
+key = lambda text: server.import_rule_key({"suggested_type": "Gasto", "description": text})
+check("Una correccion vale para la siguiente cuota", key("TIENDA (cuota 4 de 6)"), key("TIENDA (cuota 5 de 6)"))
 httpd.shutdown()
 shutil.rmtree(tmp, ignore_errors=True)
 print("TODO OK")
