@@ -6523,10 +6523,51 @@ function setSidebarCollapsed(collapsed) {
   }
 }
 
+// En pantallas chicas el menu es un panel que se abre encima y se cierra al elegir; no se recuerda.
+const smallScreen = window.matchMedia("(max-width: 980px)");
+
+function setMenuOpen(open) {
+  document.body.classList.toggle("menu-open", open);
+  $("menuToggle").setAttribute("aria-expanded", String(open));
+}
+
+function syncMenuMode() {
+  document.body.classList.remove("menu-open");
+  if (smallScreen.matches) {
+    document.body.classList.remove("sidebar-collapsed");
+    setMenuOpen(false);
+  } else {
+    setSidebarCollapsed(localStorage.getItem(SIDEBAR_COLLAPSED_KEY) === "1");
+  }
+}
+
 $("menuToggle").addEventListener("click", () => {
-  setSidebarCollapsed(!document.body.classList.contains("sidebar-collapsed"));
+  if (smallScreen.matches) setMenuOpen(!document.body.classList.contains("menu-open"));
+  else setSidebarCollapsed(!document.body.classList.contains("sidebar-collapsed"));
 });
-setSidebarCollapsed(localStorage.getItem(SIDEBAR_COLLAPSED_KEY) === "1");
+$("menuBackdrop").addEventListener("click", () => setMenuOpen(false));
+$("mainMenu").addEventListener("click", (event) => {
+  if (smallScreen.matches && event.target.closest(".nav-item, .nav-add")) setMenuOpen(false);
+});
+document.addEventListener("keydown", (event) => {
+  if (event.key !== "Escape" || !document.body.classList.contains("menu-open")) return;
+  setMenuOpen(false);
+  $("menuToggle").focus();
+});
+smallScreen.addEventListener("change", syncMenuMode);
+syncMenuMode();
+
+// En celular las tablas .stack-table se ven como lista: cada celda toma el titulo de su columna.
+document.querySelectorAll("table.stack-table").forEach((table) => {
+  const label = () => {
+    const heads = [...table.tHead.rows[0].cells].map((th) => th.textContent.trim());
+    for (const row of table.tBodies[0].rows) {
+      if (row.cells.length === heads.length) [...row.cells].forEach((cell, index) => { cell.dataset.label = heads[index]; });
+    }
+  };
+  new MutationObserver(label).observe(table.tBodies[0], { childList: true });
+  label();
+});
 
 boot().catch((error) => {
   console.error(error);

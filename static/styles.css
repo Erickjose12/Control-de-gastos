@@ -228,6 +228,10 @@ select {
   outline-offset: 2px;
 }
 
+.menu-backdrop {
+  display: none;
+}
+
 /* Menu contraido con el boton de hamburguesa: barra angosta que solo muestra iconos. */
 .shell {
   transition: grid-template-columns 200ms ease;
@@ -4020,17 +4024,8 @@ body:has(#loginScreen:not([hidden])) {
   .shell {
     grid-template-columns: 1fr;
     min-width: 0;
-    overflow: hidden;
+    overflow: clip;
     width: 100%;
-  }
-
-  /* En pantallas angostas el menu va arriba: al ocultarlo desaparece por completo. */
-  .sidebar-collapsed .shell {
-    grid-template-columns: 1fr;
-  }
-
-  .sidebar-collapsed .sidebar {
-    display: none;
   }
 
   .sidebar > * {
@@ -4041,51 +4036,33 @@ body:has(#loginScreen:not([hidden])) {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
+  /* El menu es un panel lateral que se abre con el boton de hamburguesa. */
   .sidebar {
-    border-bottom: 1px solid var(--line);
-    border-right: 0;
-    display: block;
+    bottom: 0;
     height: auto;
-    min-width: 0;
-    overflow: hidden;
-    padding: 14px 16px;
-    position: static;
-    width: 100%;
+    left: 0;
+    padding: 18px 14px;
+    position: fixed;
+    top: 0;
+    transform: translateX(-100%);
+    transition: transform 200ms ease, visibility 200ms;
+    visibility: hidden; /* cerrado, sus botones no reciben el foco */
+    width: min(290px, 86vw);
+    z-index: 19;
   }
 
-  .brand {
-    border-bottom: 0;
-    padding-bottom: 10px;
+  .menu-open .sidebar {
+    box-shadow: 0 0 48px rgba(0, 0, 0, 0.4);
+    transform: none;
+    visibility: visible;
   }
 
-  .nav-menu {
-    display: flex;
-    gap: 8px;
-    max-width: 100%;
-    overflow-x: auto;
-    padding-bottom: 4px;
-    width: 100%;
-  }
-
-  .nav-item {
-    flex: 0 0 auto;
-    justify-content: center;
-    min-width: 0;
-    padding: 10px 16px;
-    text-align: center;
-  }
-
-  .sidebar-footer {
-    align-items: center;
-    display: flex;
-    border-top: 0;
-    gap: 8px;
-    margin-top: 6px;
-    padding-top: 0;
-  }
-
-  .theme-switch {
-    width: auto;
+  .menu-open .menu-backdrop {
+    display: block;
+    background: rgba(5, 10, 20, 0.55);
+    inset: 0;
+    position: fixed;
+    z-index: 18;
   }
 
   .nav-order-tools {
@@ -4095,7 +4072,7 @@ body:has(#loginScreen:not([hidden])) {
   .app {
     max-width: 100%;
     min-width: 0;
-    overflow: hidden;
+    overflow: clip; /* con hidden, el encabezado no se quedaria fijo */
     padding: 0 16px 24px;
     width: 100%;
   }
@@ -4113,9 +4090,10 @@ body:has(#loginScreen:not([hidden])) {
 
   .topbar {
     align-items: center;
+    background: var(--page);
+    margin: 0 -16px;
     min-height: auto;
-    padding: 12px 0;
-    position: static;
+    padding: 8px 16px;
   }
 
   .page-heading {
@@ -4179,21 +4157,26 @@ body:has(#loginScreen:not([hidden])) {
 }
 
 @media (max-width: 600px) {
-  .kpis {
-    grid-template-columns: 1fr;
-  }
-
   .import-totals {
     grid-template-columns: 1fr;
   }
 
-  .kpi {
-    min-height: 102px;
+  .kpis {
+    gap: 10px;
+  }
+
+  .kpi,
+  .compact-kpis .kpi {
+    min-height: 84px;
+    padding: 12px 14px;
+  }
+
+  .kpi span {
+    margin-bottom: 8px;
   }
 
   .month-picker {
-    align-items: flex-start;
-    flex-direction: column;
+    align-items: center;
   }
 
   .month-picker input {
@@ -5866,4 +5849,186 @@ button[aria-busy="true"] {
   .quick-add {
     display: none;
   }
+}
+
+/* El monto se ajusta al ancho de su tarjeta para que nunca se corte. */
+.kpi {
+  container-type: inline-size;
+}
+
+.kpi strong {
+  font-size: clamp(14px, 13cqi, 27px);
+}
+
+/* Tablas como lista en celular (los titulos de columna los pone app.js en data-label). */
+@media (max-width: 700px) {
+  .table-wrap:has(.stack-table) {
+    max-height: none;
+    overflow: visible;
+  }
+
+  .table-wrap table.stack-table,
+  .stack-table tbody,
+  .stack-table thead {
+    display: block;
+    min-width: 0;
+    width: 100%;
+  }
+
+  .stack-table colgroup,
+  .stack-table thead th:not([data-sort]) {
+    display: none;
+  }
+
+  /* Los titulos quedan como botones para ordenar. */
+  .stack-table thead tr {
+    display: flex;
+    gap: 6px;
+    overflow-x: auto;
+    padding: 4px 14px 10px;
+  }
+
+  .table-wrap .stack-table thead th[data-sort] {
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    flex: 0 0 auto;
+    padding: 8px 12px;
+    position: static;
+    width: auto;
+  }
+
+  .stack-table tbody tr {
+    border-top: 1px solid var(--line);
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 12px 14px;
+  }
+
+  .table-wrap table.stack-table tbody td {
+    align-items: baseline;
+    border: 0;
+    display: flex;
+    gap: 14px;
+    justify-content: space-between;
+    max-width: none;
+    min-width: 0;
+    overflow-wrap: anywhere;
+    padding: 0;
+    text-align: right;
+    white-space: normal;
+    width: auto;
+  }
+
+  .stack-table tbody td[data-label]::before {
+    color: var(--muted);
+    content: attr(data-label);
+    flex-shrink: 0;
+    font-family: "Segoe UI", system-ui, sans-serif;
+    font-size: 12px;
+    font-weight: 600;
+  }
+
+  .table-wrap table.stack-table tbody td.empty-cell {
+    display: block;
+    text-align: center;
+  }
+
+  .table-wrap table.stack-table tbody td.actions-cell {
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    justify-content: flex-start;
+    margin-top: 4px;
+  }
+
+  .stack-table tbody td.actions-cell::before {
+    display: none;
+  }
+
+  .table-wrap table.stack-table .table-action {
+    flex: 1 1 auto;
+    font-size: 12px;
+    margin: 0;
+    min-height: 38px;
+    padding: 6px 12px;
+  }
+
+  /* Movimientos: descripcion y monto arriba; fecha, tipo, categoria y cuenta en una linea. */
+  .table-wrap .movements-table thead th:first-child {
+    align-items: center;
+    display: flex;
+    flex: 0 0 auto;
+    gap: 6px;
+    padding: 0 6px 0 0;
+    width: auto;
+  }
+
+  .movements-table thead th:first-child::after {
+    content: "Todos";
+  }
+
+  .table-wrap .movements-table tbody tr[data-transaction-id] {
+    align-items: baseline;
+    flex-flow: row wrap;
+    gap: 4px 8px;
+    padding-left: 42px; /* la casilla queda en este margen */
+  }
+
+  .table-wrap table.movements-table tr[data-transaction-id] td {
+    display: block;
+    font-size: 12px;
+    order: 4;
+    text-align: left;
+  }
+
+  .movements-table tr[data-transaction-id] td:not(.money):not(.description) {
+    color: var(--muted);
+  }
+
+  .movements-table tr[data-transaction-id] td::before {
+    display: none;
+  }
+
+  .table-wrap table.movements-table tr[data-transaction-id] td.select-cell {
+    flex: 0 0 20px;
+    margin-left: -28px;
+    order: 1;
+  }
+
+  .table-wrap table.movements-table tr[data-transaction-id] td.description {
+    color: var(--ink);
+    flex: 0 0 calc(100% - 138px);
+    font-size: 14px;
+    font-weight: 700;
+    order: 2;
+  }
+
+  .table-wrap table.movements-table tr[data-transaction-id] td.money {
+    flex: 0 0 130px;
+    font-size: 14px;
+    order: 3;
+    text-align: right;
+    white-space: nowrap;
+  }
+
+  .table-wrap table.movements-table tr[data-transaction-id] td:nth-child(n + 3):nth-child(-n + 5)::before {
+    content: "· ";
+    display: inline;
+  }
+
+  .movements-table tr[data-transaction-id] td:nth-child(8) {
+    display: none !important; /* el origen se ve en «Ver» */
+  }
+
+  .table-wrap table.movements-table tr[data-transaction-id] td.actions-cell {
+    display: flex;
+    flex: 0 0 100%;
+    order: 9;
+  }
+}
+
+/* Las cifras de cada seccion pasan a otra linea antes que salirse. */
+.section-cards .report-bank-metrics {
+  grid-template-columns: repeat(auto-fit, minmax(112px, 1fr));
 }
