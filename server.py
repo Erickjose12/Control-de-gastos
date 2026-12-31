@@ -269,17 +269,29 @@ def connect() -> sqlite3.Connection:
 
 # Encendido mientras se atiende una peticion; las migraciones y restauraciones no se revisan.
 _guard_savings: contextvars.ContextVar[bool] = contextvars.ContextVar("guard_savings", default=False)
+_written_files: contextvars.ContextVar[list | None] = contextvars.ContextVar("written_files", default=None)
 
 
 @contextmanager
 def db_connection():
     conn = connect()
+    written: list = []  # (archivo, contenido anterior o None) guardados mientras dura la conexion
+    token = _written_files.set(written)
     try:
         yield conn
         if conn.total_changes and _guard_savings.get():
             check_savings(conn)
         conn.commit()
+    except BaseException:
+        # Lo que se rechaza no deja su comprobante guardado sin uso.
+        for file_path, previous in reversed(written):
+            if previous is None:
+                file_path.unlink(missing_ok=True)
+            else:
+                file_path.write_bytes(previous)
+        raise
     finally:
+        _written_files.reset(token)
         conn.close()
 
 
@@ -1189,6 +1201,12 @@ MONEY_FIELDS = (
 )
 DATE_FIELDS = ("date", "paymentDate", "startDate", "endDate")
 TEXT_FIELDS = ("description", "name", "note", "vendor")
+# Campos que se eligen de una lista: (nombre en pantalla).
+CHOICE_FIELDS = {
+    "category": "la categoría", "account": "la cuenta", "originAccount": "la cuenta", "bank": "el banco",
+    "type": "el tipo", "currency": "la moneda", "frequency": "la frecuencia", "direction": "el tipo de movimiento",
+}
+MAX_CHOICE_LENGTH = 120
 MAX_MONEY = 1e12
 
 
@@ -1236,7 +1254,15 @@ def check_input(body) -> dict:
             raise InputError("Revisa el año de la fecha.")
     if body.get("month"):
         body["month"] = valid_month(body["month"])
+    for key, label in CHOICE_FIELDS.items():
+        value = body.get(key)
+        if isinstance(value, (list, dict)) or len(str(value or "")) > MAX_CHOICE_LENGTH:
+            raise InputError(f"Vuelve a elegir {label}: el dato que llegó no es válido.")
+        if value is not None and not isinstance(value, str):
+            body[key] = str(value)
     for key in TEXT_FIELDS:
+        if isinstance(body.get(key), (list, dict)):
+            raise InputError("Revisa los textos del formulario: hay uno que no es válido.")
         if key in body and not isinstance(body[key], str):
             body[key] = "" if body[key] is None else str(body[key])
     return body
@@ -3891,6 +3917,9 @@ def save_attachment(base_dir: Path, prefix: str, file: dict) -> tuple[str, Path,
     elif not mime.startswith("image/"):
         mime = "image/jpeg"
     file_path = base_dir / f"{prefix}{original_name}"
+    written = _written_files.get()
+    if written is not None:  # si el cambio no se guarda, db_connection() lo deshace
+        written.append((file_path, file_path.read_bytes() if file_path.is_file() else None))
     file_path.write_bytes(data)
     return original_name, file_path, mime
 
@@ -5800,7 +5829,10 @@ class App(BaseHTTPRequestHandler):
             self.create_transaction(body, file)
         elif parsed.path == "/api/transactions/delete":
             body = self.read_json()
-            self.delete_transactions(body.get("ids", []))
+            ids = body.get("ids")
+            if not isinstance(ids, list):
+                raise InputError("Elige al menos un movimiento para eliminar.")
+            self.delete_transactions(ids)
         elif parsed.path.startswith("/api/transactions/") and parsed.path.endswith("/attachment"):
             transaction_id = parse_id_segment(parsed.path.split("/")[3])
             if transaction_id is None:

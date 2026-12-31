@@ -2363,6 +2363,15 @@ table {
   width: 300px;
 }
 
+/* Deja ancho para la descripcion: con los anchos generales le quedaban 7px. */
+.movements-table .col-type {
+  width: 120px;
+}
+
+.movements-table .col-account {
+  width: 190px;
+}
+
 .col-description {
   width: auto;
 }
@@ -6033,4 +6042,62 @@ button[aria-busy="true"] {
 /* Las cifras de cada seccion pasan a otra linea antes que salirse. */
 .section-cards .report-bank-metrics {
   grid-template-columns: repeat(auto-fit, minmax(112px, 1fr));
+}
+
+/* Con el dedo: botones de al menos 40px en el reverso de la tarjeta y encabezados de panel sin botones apilados. */
+@media (max-width: 980px), (pointer: coarse) {
+  .wallet-card .card-actions button {
+    font-size: 12.5px;
+    min-height: 40px;
+  }
+
+  .wallet-card .card-back-close {
+    font-size: 20px;
+    margin: -11px -13px -11px 0; /* crece el area para tocar, no la fila */
+    min-height: 44px;
+    min-width: 44px;
+  }
+}
+
+@media (max-width: 700px) {
+  .panel-head:has(> .report-actions) {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .panel-head > .report-actions {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  }
+
+  .panel-head > .report-actions button {
+    font-size: 14px;
+    min-height: 42px;
+    padding-inline: 8px;
+  }
+
+  #deleteSelectedBtn {
+    grid-column: 1 / -1;
+  }
+
+  #deleteSelectedBtn:disabled {
+    display: none; /* aparece al marcar un movimiento */
+  }
+}
+
+/* Telefonos angostos: la tarjeta crece un poco de alto para que quepan sus datos y botones. */
+@media (max-width: 360px) {
+  .wallet-card .card-flip {
+    aspect-ratio: auto; /* con la proporcion fija, mas alto seria tambien mas ancho */
+    height: 194px;
+  }
+
+  .wallet-card .card-data {
+    font-size: 11px;
+  }
+
+  .wallet-card .card-actions button {
+    font-size: 11px;
+    padding-inline: 1px;
+  }
 }

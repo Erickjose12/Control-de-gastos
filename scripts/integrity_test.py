@@ -169,4 +169,40 @@ control = lambda month: req("GET", f"/api/monthly-control?month={month}")[1]
 assert control("2027-02")["suggestedBudget"] == {"month": "2026-12", "amount": 7000} and control("2027-02")["budget"] == 0
 assert control("2026-12")["suggestedBudget"] is None and control("2026-11")["suggestedBudget"] is None
 print("8) Monto sugerido del mes anterior OK")
+
+# 9) Un pago que se rechaza despues de guardar su comprobante no deja el archivo
+stored = lambda: sorted(p.relative_to(server.DATA).as_posix() for p in server.DATA.rglob("*") if p.is_file() and p.parent != server.DATA)
+other = next(name for name in server.ACCOUNTS if name != "Efectivo" and "Tarjeta" not in name)
+assert req("POST", "/api/ahorros", {"type": "Ahorro", "name": "Otra meta", "account": other, "initialBalance": 100})[0] in (200, 201)
+before, files = rows(), stored()
+wedding = {"description": "Salon", "amount": "500", "date": DAY, "paymentDate": DAY, "originAccount": other}
+status, body = form("/api/wedding/expenses", {**wedding, "initialPayment": "200"}, attachment=("salon.pdf", b"%PDF-1.4"))
+assert status == 400, body
+assert rows() == before and stored() == files, (set(stored()) - set(files))
+assert form("/api/wedding/expenses", {**wedding, "initialPayment": "50"}, attachment=("salon.pdf", b"%PDF-1.4"))[0] == 201
+assert rows() != before and len(stored()) == len(files) + 1
+kept = server.DATA / next(name for name in stored() if name not in files)
+try:
+    with server.db_connection():
+        server.save_attachment(kept.parent, "", {"filename": kept.name, "data": b"nuevo"})
+        raise RuntimeError
+except RuntimeError:
+    pass
+assert kept.read_bytes() == b"%PDF-1.4"  # al reemplazar, el anterior vuelve
+print("9) Un pago rechazado no deja su comprobante sin uso OK")
+
+# 10) Un dato con otra forma se explica; nunca termina en el error general
+before = rows()
+for path in ("/api/transactions", "/api/debts", "/api/ahorros", "/api/projects", "/api/projects/1/expenses", "/api/house/payments", "/api/wedding/expenses",
+             "/api/recurring/expenses", "/api/jobs", f"/api/ahorros/{saving}/movements", f"/api/debts/{debts['Sin saldo']}/payments"):
+    for key in ("category", "account", "originAccount", "bank", "type", "currency", "frequency", "direction"):
+        for value in (["x"], {"a": 1}, "x" * 500):
+            status, body = req("POST", path, {**data, "name": "x", "budget": 5, key: value})
+            assert status == 400 and "Vuelve a elegir" in body["message"], (path, key, status, body)
+    for key in ("description", "name", "note", "vendor"):
+        rejected(req("POST", path, {**data, key: ["x"]}), "textos")
+for ids in (None, 5, "12", {"a": 1}):
+    rejected(req("POST", "/api/transactions/delete", {"ids": ids}), "Elige al menos un movimiento")
+assert rows() == before
+print("10) Datos con otra forma se explican OK")
 print("TODO OK")
