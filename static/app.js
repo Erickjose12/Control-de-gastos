@@ -638,15 +638,6 @@ function escapeHtml(value) {
     .replaceAll('"', "&quot;");
 }
 
-function shortDescription(value) {
-  return String(value ?? "").slice(0, 75).trimEnd();
-}
-
-function truncateText(value, maxLength) {
-  const text = String(value ?? "");
-  return text.length > maxLength ? `${text.slice(0, maxLength).trimEnd()}…` : text;
-}
-
 function normalizeSearch(value) {
   return String(value ?? "")
     .toLowerCase()
@@ -1978,10 +1969,6 @@ function exportReport(format) {
   document.body.appendChild(link);
   link.click();
   link.remove();
-}
-
-function printReport() {
-  window.print();
 }
 
 function ahorroMovementLabel(type) {

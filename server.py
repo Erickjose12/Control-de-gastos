@@ -22,6 +22,7 @@ import ssl
 import tempfile
 import threading
 import time
+import traceback
 import unicodedata
 import zipfile
 from email.message import EmailMessage
@@ -244,7 +245,6 @@ RECURRING_CATEGORIES = [
     "Ahorro",
     "Otro",
 ]
-RECURRING_SAVINGS_ACCOUNT = "Banrural - Cuenta ahorro"
 RECURRING_PAYMENT_METHODS = ["TC", "Tarjeta de debito", "Efectivo"]
 DEMO_RECURRING_SAMPLE_EXPENSES = [
     ("Internet casa", "Servicios", "TC", 325.00, "Mensual"),
@@ -730,6 +730,7 @@ def _init_db() -> None:
         if account_id() is None:
             migrate_savings_and_funds(conn)
         migrate_fondos_into_ahorros(conn)
+        release_fund_payments(conn)
         migrate_attachment_paths(conn)
         if DEMO_MODE and account_id() is None:
             seed_recurring_expenses(conn)
@@ -835,6 +836,17 @@ def migrate_recurring_accounts(conn: sqlite3.Connection) -> None:
         "UPDATE recurring_expenses SET account='Tarjeta de debito' WHERE account='Debito GYT'"
     )
     conn.execute("UPDATE recurring_expenses SET account='Efectivo' WHERE account='Otro'")
+
+
+def release_fund_payments(conn: sqlite3.Connection) -> None:
+    """Un pago de casa, boda o proyecto hecho desde la cuenta de un Fondo es un gasto del mes, no del fondo."""
+    conn.execute(
+        """
+        UPDATE transactions SET ahorro_id=NULL
+        WHERE type='Gasto' AND category IN (?, ?, ?) AND ahorro_id IN (SELECT id FROM ahorros WHERE type='Fondo')
+        """,
+        (HOUSE_PAYMENT_CATEGORY, WEDDING_PAYMENT_CATEGORY, PROJECT_PAYMENT_CATEGORY),
+    )
 
 
 def migrate_attachment_paths(conn: sqlite3.Connection) -> None:
@@ -1180,6 +1192,20 @@ TEXT_FIELDS = ("description", "name", "note", "vendor")
 MAX_MONEY = 1e12
 
 
+def valid_month(value) -> str:
+    text = str(value).strip()
+    if not re.fullmatch(r"(19[5-9]\d|20\d\d|2100)-(0[1-9]|1[0-2])", text):
+        raise InputError("Ese mes no es válido.")
+    return text
+
+
+def valid_account(name, *keep) -> str:
+    """Una cuenta de la persona. keep: la que ya tenia el registro, aunque se haya quitado de la lista."""
+    if name not in keep and name not in load_catalog()["accounts"]:
+        raise InputError("Elige una de tus cuentas.")
+    return name
+
+
 def check_input(body) -> dict:
     """Revisa montos y fechas de cualquier formulario antes de tocar la base. Vacio = no se escribio."""
     if not isinstance(body, dict):
@@ -1196,6 +1222,8 @@ def check_input(body) -> dict:
             raise InputError("Los montos no pueden ser negativos.")
         if not number <= MAX_MONEY:  # tambien descarta nan e inf
             raise InputError("Escribe un monto válido: ese es demasiado grande.")
+        if key in ("amount", "initialPayment") and 0 < number < 0.01:
+            raise InputError("El monto más pequeño es 0.01.")
     for key in DATE_FIELDS:
         value = body.get(key)
         if value is None or value == "":
@@ -1206,6 +1234,8 @@ def check_input(body) -> dict:
             raise InputError("Esa fecha no existe. Revísala e inténtalo de nuevo.") from None
         if not 1950 <= year <= 2100:
             raise InputError("Revisa el año de la fecha.")
+    if body.get("month"):
+        body["month"] = valid_month(body["month"])
     for key in TEXT_FIELDS:
         if key in body and not isinstance(body[key], str):
             body[key] = "" if body[key] is None else str(body[key])
@@ -1259,10 +1289,7 @@ def due_label(days: int, due_date: str) -> str:
 
 
 def parse_id_segment(text: str) -> int | None:
-    try:
-        return int(text)
-    except (TypeError, ValueError):
-        return None
+    return int(text) if re.fullmatch(r"[0-9]{1,18}", str(text)) else None
 
 
 def optional_float(value) -> float | None:
@@ -3844,10 +3871,6 @@ def profile_initials(profile: dict) -> str:
     return (letters or profile_username(profile)[:2]).upper()[:2]
 
 
-def digits_only(value: str) -> str:
-    return re.sub(r"\D", "", value or "")
-
-
 def validate_profile_data(body: dict) -> tuple[dict, dict]:
     errors: dict[str, str] = {}
     first = str(body.get("firstName", "")).strip()
@@ -4901,6 +4924,14 @@ def build_accounts_state() -> dict:
     return {"mode": signup_mode(), "maxAccounts": MAX_ACCOUNTS, "accounts": accounts}
 
 
+def header_text(value) -> str:
+    """Texto seguro para una cabecera: sin saltos de linea (nadie puede agregar otra) y en latin-1."""
+    return re.sub(r"[\x00-\x1f\x7f]+", " ", str(value)).encode("latin-1", "replace").decode("latin-1")
+
+
+INTERNAL_ERROR = "Algo falló en el sistema y no se completó. Revisa los datos e inténtalo de nuevo."
+
+
 def with_session_account(method):
     """Cada peticion trabaja sobre la cuenta de su cookie (nunca hereda la de la peticion anterior)."""
 
@@ -4909,18 +4940,50 @@ def with_session_account(method):
         with use_account(self.cookie_account()):
             token = _guard_savings.set(True)
             try:
+                for month in parse_qs(urlparse(self.path).query).get("month", []):
+                    valid_month(month)
                 return method(self)
             except InputError as error:
                 self.send_json({"ok": False, "message": str(error), **error.extra}, status=error.status)
+            except ConnectionError:
+                raise  # la persona cerro la pagina: no hay a quien responder
+            except Exception:
+                # El detalle queda en la consola del servidor; a la persona solo se le avisa.
+                traceback.print_exc()
+                self._headers_buffer = []
+                self.close_connection = True
+                self.send_json({"ok": False, "message": INTERNAL_ERROR}, status=500)
             finally:
                 _guard_savings.reset(token)
 
     return wrapper
 
 
+class SafeCsvWriter:
+    """CSV para abrir en Excel: un texto que empieza como formula se guarda como texto."""
+
+    def __init__(self, output) -> None:
+        self.writer = csv.writer(output)
+
+    def writerow(self, row) -> None:
+        self.writer.writerow(
+            [f"'{cell}" if isinstance(cell, str) and cell.lstrip().startswith(("=", "+", "-", "@")) else cell for cell in row]
+        )
+
+    def writerows(self, rows) -> None:
+        for row in rows:
+            self.writerow(row)
+
+
 class App(BaseHTTPRequestHandler):
     server_version = "FinanzasLocal"
     sys_version = ""  # no anunciar la version de Python
+
+    def send_response(self, code: int, message: str | None = None) -> None:
+        super().send_response(code, message and header_text(message))
+
+    def send_header(self, keyword: str, value) -> None:
+        super().send_header(keyword, header_text(value))
 
     def end_headers(self) -> None:
         for name, value in security_headers():
@@ -5906,7 +5969,7 @@ class App(BaseHTTPRequestHandler):
         elif path.startswith("/api/transactions/"):
             if path.endswith("/attachment"):
                 transaction_id = int(path.split("/")[3])
-                self.serve_transaction_attachment(transaction_id)
+                self.serve_attachment("transactions", transaction_id)
             else:
                 transaction_id = int(path.rsplit("/", 1)[-1])
                 with db_connection() as conn:
@@ -5940,10 +6003,10 @@ class App(BaseHTTPRequestHandler):
             self.serve_wedding_export()
         elif path.startswith("/api/wedding/expenses/") and path.endswith("/attachment"):
             expense_id = int(path.split("/")[4])
-            self.serve_wedding_attachment(expense_id)
+            self.serve_attachment("wedding_expenses", expense_id)
         elif path.startswith("/api/wedding/payments/") and path.endswith("/attachment"):
             payment_id = int(path.split("/")[4])
-            self.serve_wedding_payment_attachment(payment_id)
+            self.serve_attachment("wedding_payments", payment_id)
         elif path == "/api/jobs/state":
             self.send_json(build_jobs_state(query.get("month", [current_month()])[0]))
         elif path == "/api/jobs/export":
@@ -5953,7 +6016,7 @@ class App(BaseHTTPRequestHandler):
             if payment_id is None:
                 self.send_error(400, "Identificador invalido en la URL")
                 return
-            self.serve_job_payment_attachment(payment_id)
+            self.serve_attachment("job_payments", payment_id)
         elif path == "/api/debts/state":
             month = query.get("month", [current_month()])[0]
             self.send_json(build_debts_state(month))
@@ -5962,7 +6025,7 @@ class App(BaseHTTPRequestHandler):
             self.serve_debts_export(month)
         elif path.startswith("/api/debts/payments/") and path.endswith("/attachment"):
             payment_id = int(path.split("/")[4])
-            self.serve_debt_payment_attachment(payment_id)
+            self.serve_attachment("debt_payments", payment_id)
         elif path.startswith("/api/debts/") and path.endswith("/transactions"):
             debt_id = int(path.split("/")[3])
             self.serve_debt_transactions(debt_id)
@@ -5986,7 +6049,7 @@ class App(BaseHTTPRequestHandler):
             self.serve_house_export(month)
         elif path.startswith("/api/house/payments/") and path.endswith("/attachment"):
             payment_id = int(path.split("/")[4])
-            self.serve_house_attachment(payment_id)
+            self.serve_attachment("house_payments", payment_id)
         elif path == "/api/recurring/state":
             month = query.get("month", [datetime.now().strftime("%Y-%m")])[0]
             self.send_json(build_recurring_state(month))
@@ -6040,7 +6103,7 @@ class App(BaseHTTPRequestHandler):
     def handle_import(self) -> None:
         fields, files = parse_multipart(self)
         bank = fields.get("bank", "GYT")
-        account = fields.get("account") or role_account("main")
+        account = valid_account(fields.get("account") or role_account("main"))
         product = fields.get("product") or infer_product(account)
         debt_id_raw = fields.get("debtId") or fields.get("debt_id")
         try:
@@ -6785,6 +6848,7 @@ class App(BaseHTTPRequestHandler):
             self._adjust_debt_usd_balances(conn, usd_deltas)
 
             conn.execute("DELETE FROM transactions_trash WHERE trash_id=?", (trash_id,))
+            release_fund_payments(conn)
         self.send_json({"ok": True})
 
     def restore_debt_trash(self, trash_id: int) -> None:
@@ -6841,6 +6905,7 @@ class App(BaseHTTPRequestHandler):
                 conn.execute("DELETE FROM transactions_trash WHERE trash_id=?", (tx_row["trash_id"],))
 
             conn.execute("DELETE FROM ahorros_trash WHERE trash_id=?", (trash_id,))
+            release_fund_payments(conn)
         self.send_json({"ok": True})
 
     def purge_transaction_trash(self, trash_id: int) -> None:
@@ -7000,7 +7065,7 @@ class App(BaseHTTPRequestHandler):
                 # (creada desde ese modulo); de lo contrario se reclasifica para no dejar
                 # un movimiento "ahorrado" que no aparece en ninguna cuenta de Ahorros.
                 tx_type = "Transferencia"
-            account = body.get("account") or old_row["account"]
+            account = valid_account(body.get("account") or old_row["account"], old_row["account"])
             # Sin categoria en el envio, se conserva mientras no cambie el tipo.
             same_type = old_row["type"] == tx_type
             wanted = None if linked or category_locked(old_row) else body.get("category")
@@ -7052,7 +7117,7 @@ class App(BaseHTTPRequestHandler):
             follows_account = linked and linked["table"] in ("project_expenses", "house_payments", "wedding_payments")
             if follows_account and account != old_row["account"]:
                 # Un pago hecho desde un ahorro sigue a la cuenta elegida.
-                ahorro = conn.execute("SELECT id FROM ahorros WHERE account=? LIMIT 1", (account,)).fetchone()
+                ahorro = conn.execute("SELECT id FROM ahorros WHERE type='Ahorro' AND account=? ORDER BY id LIMIT 1", (account,)).fetchone()
                 conn.execute(
                     "UPDATE transactions SET ahorro_id=? WHERE id=?", (ahorro["id"] if ahorro else None, transaction_id)
                 )
@@ -7070,7 +7135,7 @@ class App(BaseHTTPRequestHandler):
             # "Ahorro" solo se crea desde el modulo de Ahorros (vincula ahorro_id);
             # por este endpoint generico se reclasifica para no dejar un movimiento huerfano.
             tx_type = "Transferencia"
-        account = body.get("account", "Otro")
+        account = valid_account(body.get("account") or role_account("main"))
         category = body.get("category") or default_category_for_type(tx_type, account)
         description = (body.get("description", "").strip() or "Movimiento manual")[:75]
         amount = float(body.get("amount") or 0)
@@ -7492,7 +7557,7 @@ class App(BaseHTTPRequestHandler):
                         return
                     exchange_rate = float(rate_info["rate"])
                 gtq_amount = round(amount * exchange_rate, 2)
-            account = body.get("account") or role_account("usd" if is_usd else "main")
+            account = valid_account(body.get("account") or role_account("usd" if is_usd else "main"))
             try:
                 ahorro = self._resolve_job_ahorro(conn, body.get("ahorroId"))
             except ValueError as exc:
@@ -7578,7 +7643,9 @@ class App(BaseHTTPRequestHandler):
                         return
                     exchange_rate = float(rate_info["rate"])
                 gtq_amount = round(amount * exchange_rate, 2)
-            account = body.get("account") or payment["account"] or role_account("usd" if is_usd else "main")
+            account = valid_account(
+                body.get("account") or payment["account"] or role_account("usd" if is_usd else "main"), payment["account"]
+            )
             try:
                 if "ahorroId" in body:
                     ahorro = self._resolve_job_ahorro(conn, body.get("ahorroId"))
@@ -7725,27 +7792,6 @@ class App(BaseHTTPRequestHandler):
             delete_job_attachment(existing["attachment_path"])
         self.send_json(build_jobs_state(fields.get("month") or current_month()))
 
-    def serve_job_payment_attachment(self, payment_id: int) -> None:
-        with db_connection() as conn:
-            row = conn.execute(
-                "SELECT attachment_name, attachment_path, attachment_mime FROM job_payments WHERE id=?",
-                (payment_id,),
-            ).fetchone()
-        if not row or not row["attachment_path"]:
-            self.send_error(404, "Archivo no encontrado")
-            return
-        file_path = attachment_file(row["attachment_path"])
-        if not file_path.exists() or not file_path.is_file():
-            self.send_error(404, "Archivo no encontrado")
-            return
-        content_type = row["attachment_mime"] or "application/octet-stream"
-        self.send_response(200)
-        self.send_header("Content-Type", content_type)
-        self.send_header("Content-Disposition", f'inline; filename="{row["attachment_name"]}"')
-        self.send_header("Content-Length", str(file_path.stat().st_size))
-        self.end_headers()
-        self.wfile.write(file_path.read_bytes())
-
     def serve_jobs_export(self, month: str) -> None:
         state = build_jobs_state(month)
         self.send_file_bytes(
@@ -7761,7 +7807,7 @@ class App(BaseHTTPRequestHandler):
             return
         description = (body.get("description", "").strip() or "Pago de la casa")[:90]
         payment_date = normalize_date(body.get("paymentDate") or body.get("date") or datetime.now().strftime("%Y-%m-%d"))
-        account = body.get("account") or role_account("savings")
+        account = valid_account(body.get("account") or role_account("savings"))
         now = datetime.now().isoformat(timespec="seconds")
         with db_connection() as conn:
             cursor = conn.execute(
@@ -7774,7 +7820,7 @@ class App(BaseHTTPRequestHandler):
             )
             payment_id = cursor.lastrowid
             ahorro = conn.execute(
-                "SELECT id FROM ahorros WHERE account=? LIMIT 1", (account,)
+                "SELECT id FROM ahorros WHERE type='Ahorro' AND account=? ORDER BY id LIMIT 1", (account,)
             ).fetchone()
             tx_cursor = conn.execute(
                 """
@@ -7893,7 +7939,7 @@ class App(BaseHTTPRequestHandler):
             _, file = self.read_wedding_expense_payload()
             self.update_project_attachment(int(match[1]), file)
         elif method == "GET" and (match := re.fullmatch(f"/api/projects/expenses/{number}/attachment", path)):
-            self.serve_project_attachment(int(match[1]))
+            self.serve_attachment("project_expenses", int(match[1]))
         else:
             self.send_error(404, "No encontrado")
 
@@ -7970,7 +8016,7 @@ class App(BaseHTTPRequestHandler):
             "SELECT e.description, p.name FROM project_expenses e JOIN projects p ON p.id = e.project_id WHERE e.id=?",
             (expense_id,),
         ).fetchone()
-        ahorro = conn.execute("SELECT id FROM ahorros WHERE account=? LIMIT 1", (account,)).fetchone()
+        ahorro = conn.execute("SELECT id FROM ahorros WHERE type='Ahorro' AND account=? ORDER BY id LIMIT 1", (account,)).fetchone()
         description = f"{expense['name']}: {expense['description']}" + (f" - {note}" if note else "")
         return conn.execute(
             """
@@ -8003,7 +8049,7 @@ class App(BaseHTTPRequestHandler):
         category = str(body.get("category") or "").strip()[:40] or "Otro"
         vendor = str(body.get("vendor") or "").strip()[:90]
         date = normalize_date(body["date"]) if body.get("date") else ""
-        account = body.get("originAccount") or role_account("main")
+        account = valid_account(body.get("originAccount") or role_account("main"))
         if not description:
             self.send_error(400, "Escribe el concepto del gasto")
             return
@@ -8064,7 +8110,7 @@ class App(BaseHTTPRequestHandler):
         amount = round(optional_float(body.get("amount")) or 0, 2)
         date = normalize_date(body.get("date") or datetime.now().strftime("%Y-%m-%d"))
         note = str(body.get("note") or "").strip()[:40]
-        account = body.get("originAccount") or role_account("main")
+        account = valid_account(body.get("originAccount") or role_account("main"))
         if not 0 < amount < 1e12:
             self.send_error(400, "El abono debe ser mayor a cero")
             return
@@ -8132,23 +8178,6 @@ class App(BaseHTTPRequestHandler):
         delete_attachment(user_path(PROJECT_FILES), expense["attachment_path"])
         self.send_project(expense["project_id"])
 
-    def serve_project_attachment(self, expense_id: int) -> None:
-        with db_connection() as conn:
-            row = conn.execute(
-                "SELECT attachment_name, attachment_path, attachment_mime FROM project_expenses WHERE id=?",
-                (expense_id,),
-            ).fetchone()
-        file_path = attachment_file(row["attachment_path"]) if row and row["attachment_path"] else None
-        if not file_path or not file_path.is_file():
-            self.send_error(404, "Archivo no encontrado")
-            return
-        self.send_response(200)
-        self.send_header("Content-Type", row["attachment_mime"] or "application/octet-stream")
-        self.send_header("Content-Disposition", f'inline; filename="{row["attachment_name"]}"')
-        self.send_header("Content-Length", str(file_path.stat().st_size))
-        self.end_headers()
-        self.wfile.write(file_path.read_bytes())
-
     def serve_project_export(self, project_id: int) -> None:
         state = build_project_state(project_id)
         if state is None:
@@ -8179,7 +8208,7 @@ class App(BaseHTTPRequestHandler):
         vendor = (body.get("vendor", "").strip())[:90]
         date = normalize_date(body.get("date") or datetime.now().strftime("%Y-%m-%d"))
         payment_date = normalize_date(body.get("paymentDate") or date)
-        origin_account = body.get("originAccount") or role_account("savings")
+        origin_account = valid_account(body.get("originAccount") or role_account("savings"))
         now = datetime.now().isoformat(timespec="seconds")
         with db_connection() as conn:
             cursor = conn.execute(
@@ -8225,7 +8254,7 @@ class App(BaseHTTPRequestHandler):
                 )
                 payment_id = payment_cursor.lastrowid
                 ahorro = conn.execute(
-                    "SELECT id FROM ahorros WHERE account=? LIMIT 1", (origin_account,)
+                    "SELECT id FROM ahorros WHERE type='Ahorro' AND account=? ORDER BY id LIMIT 1", (origin_account,)
                 ).fetchone()
                 tx_cursor = conn.execute(
                     """
@@ -8306,7 +8335,7 @@ class App(BaseHTTPRequestHandler):
             return
         date = normalize_date(body.get("date", datetime.now().strftime("%Y-%m-%d")))
         note = (body.get("note", "").strip())[:90]
-        origin_account = body.get("originAccount") or role_account("savings")
+        origin_account = valid_account(body.get("originAccount") or role_account("savings"))
         now = datetime.now().isoformat(timespec="seconds")
         with db_connection() as conn:
             expense = conn.execute(
@@ -8335,7 +8364,7 @@ class App(BaseHTTPRequestHandler):
             )
             payment_id = cursor.lastrowid
             ahorro = conn.execute(
-                "SELECT id FROM ahorros WHERE account=? LIMIT 1", (origin_account,)
+                "SELECT id FROM ahorros WHERE type='Ahorro' AND account=? ORDER BY id LIMIT 1", (origin_account,)
             ).fetchone()
             tx_cursor = conn.execute(
                 """
@@ -8399,7 +8428,9 @@ class App(BaseHTTPRequestHandler):
             if amount > allowed:
                 self.send_error(400, f"El abono excede el monto pendiente (Q{max(allowed, 0):.2f})")
                 return
-            origin_account = body.get("originAccount") or payment["origin_account"] or role_account("savings")
+            origin_account = valid_account(
+                body.get("originAccount") or payment["origin_account"] or role_account("savings"), payment["origin_account"]
+            )
             conn.execute(
                 "UPDATE wedding_payments SET date=?, amount=?, note=?, origin_account=? WHERE id=?",
                 (date, amount, note, origin_account, payment_id),
@@ -8407,7 +8438,7 @@ class App(BaseHTTPRequestHandler):
             if payment["transaction_id"] is not None:
                 # El gasto vinculado en Movimientos (y el saldo del ahorro de origen) sigue al abono.
                 ahorro = conn.execute(
-                    "SELECT id FROM ahorros WHERE account=? LIMIT 1", (origin_account,)
+                    "SELECT id FROM ahorros WHERE type='Ahorro' AND account=? ORDER BY id LIMIT 1", (origin_account,)
                 ).fetchone()
                 conn.execute(
                     "UPDATE transactions SET date=?, account=?, amount=?, ahorro_id=? WHERE id=?",
@@ -8709,7 +8740,7 @@ class App(BaseHTTPRequestHandler):
             return
         date = normalize_date(body.get("date", datetime.now().strftime("%Y-%m-%d")))
         note = (body.get("note", "").strip())[:90]
-        origin_account = body.get("originAccount") or None
+        origin_account = valid_account(body["originAccount"]) if body.get("originAccount") else None
         currency = body.get("currency") or "GTQ"
         if currency not in ("GTQ", "USD"):
             currency = "GTQ"
@@ -8797,13 +8828,13 @@ class App(BaseHTTPRequestHandler):
                 )
         self.send_json(build_debts_state(body.get("month") or current_month()), status=201)
 
-    def _ahorro_fields_from_body(self, body: dict) -> dict | None:
+    def _ahorro_fields_from_body(self, body: dict, saved_account: str | None = None) -> dict:
         ahorro_type = body.get("type") or AHORRO_TYPES[0]
         if ahorro_type not in AHORRO_TYPES:
             ahorro_type = AHORRO_TYPES[0]
         name = (body.get("name", "").strip() or "Ahorro")[:90]
         bank = body.get("bank") or user_banks()[0]
-        account = body.get("account") or role_account("main")
+        account = valid_account(body.get("account") or role_account("main"), saved_account)
         initial_balance = optional_float(body.get("initialBalance")) or 0
         monthly_target = optional_float(body.get("monthlyTarget")) or 0
         return {
@@ -8828,7 +8859,9 @@ class App(BaseHTTPRequestHandler):
         self.send_json(build_ahorros_state(), status=201)
 
     def update_ahorro(self, ahorro_id: int, body: dict) -> None:
-        fields = self._ahorro_fields_from_body(body)
+        with db_connection() as conn:
+            saved = conn.execute("SELECT account FROM ahorros WHERE id=?", (ahorro_id,)).fetchone()
+        fields = self._ahorro_fields_from_body(body, saved and saved["account"])
         with db_connection() as conn:
             existing = conn.execute("SELECT type FROM ahorros WHERE id=?", (ahorro_id,)).fetchone()
             if not existing:
@@ -8958,27 +8991,6 @@ class App(BaseHTTPRequestHandler):
             delete_debt_attachment(existing["attachment_path"])
         self.send_json(build_debts_state(fields.get("month") or current_month()))
 
-    def serve_debt_payment_attachment(self, payment_id: int) -> None:
-        with db_connection() as conn:
-            row = conn.execute(
-                "SELECT attachment_name, attachment_path, attachment_mime FROM debt_payments WHERE id=?",
-                (payment_id,),
-            ).fetchone()
-        if not row or not row["attachment_path"]:
-            self.send_error(404, "Archivo no encontrado")
-            return
-        file_path = attachment_file(row["attachment_path"])
-        if not file_path.exists() or not file_path.is_file():
-            self.send_error(404, "Archivo no encontrado")
-            return
-        content_type = row["attachment_mime"] or "application/octet-stream"
-        self.send_response(200)
-        self.send_header("Content-Type", content_type)
-        self.send_header("Content-Disposition", f'inline; filename="{row["attachment_name"]}"')
-        self.send_header("Content-Length", str(file_path.stat().st_size))
-        self.end_headers()
-        self.wfile.write(file_path.read_bytes())
-
     def serve_debt_transactions(self, debt_id: int) -> None:
         with db_connection() as conn:
             rows = conn.execute(
@@ -9074,27 +9086,19 @@ class App(BaseHTTPRequestHandler):
             delete_wedding_attachment(row["attachment_path"])
         self.send_json(build_wedding_state(), status=201)
 
-    def serve_wedding_attachment(self, expense_id: int) -> None:
+    def serve_attachment(self, table: str, row_id: int) -> None:
         with db_connection() as conn:
             row = conn.execute(
-                """
-                SELECT attachment_name, attachment_path, attachment_mime
-                FROM wedding_expenses
-                WHERE id=?
-                """,
-                (expense_id,),
+                f"SELECT attachment_name, attachment_path, attachment_mime FROM {table} WHERE id=?", (row_id,)
             ).fetchone()
-        if not row or not row["attachment_path"]:
+        file_path = attachment_file(row["attachment_path"]) if row and row["attachment_path"] else None
+        if not file_path or not file_path.is_file():
             self.send_error(404, "Archivo no encontrado")
             return
-        file_path = attachment_file(row["attachment_path"])
-        if not file_path.exists() or not file_path.is_file():
-            self.send_error(404, "Archivo no encontrado")
-            return
-        content_type = row["attachment_mime"] or "application/octet-stream"
+        name = (row["attachment_name"] or "archivo").replace('"', "'")
         self.send_response(200)
-        self.send_header("Content-Type", content_type)
-        self.send_header("Content-Disposition", f'inline; filename="{row["attachment_name"]}"')
+        self.send_header("Content-Type", row["attachment_mime"] or "application/octet-stream")
+        self.send_header("Content-Disposition", f'inline; filename="{name}"')
         self.send_header("Content-Length", str(file_path.stat().st_size))
         self.end_headers()
         self.wfile.write(file_path.read_bytes())
@@ -9135,81 +9139,6 @@ class App(BaseHTTPRequestHandler):
             "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             f"pago-casa-{month}.xlsx",
         )
-
-    def serve_wedding_payment_attachment(self, payment_id: int) -> None:
-        with db_connection() as conn:
-            row = conn.execute(
-                """
-                SELECT attachment_name, attachment_path, attachment_mime
-                FROM wedding_payments
-                WHERE id=?
-                """,
-                (payment_id,),
-            ).fetchone()
-        if not row or not row["attachment_path"]:
-            self.send_error(404, "Archivo no encontrado")
-            return
-        file_path = attachment_file(row["attachment_path"])
-        if not file_path.exists() or not file_path.is_file():
-            self.send_error(404, "Archivo no encontrado")
-            return
-        content_type = row["attachment_mime"] or "application/octet-stream"
-        self.send_response(200)
-        self.send_header("Content-Type", content_type)
-        self.send_header("Content-Disposition", f'inline; filename="{row["attachment_name"]}"')
-        self.send_header("Content-Length", str(file_path.stat().st_size))
-        self.end_headers()
-        self.wfile.write(file_path.read_bytes())
-
-    def serve_house_attachment(self, payment_id: int) -> None:
-        with db_connection() as conn:
-            row = conn.execute(
-                """
-                SELECT attachment_name, attachment_path, attachment_mime
-                FROM house_payments
-                WHERE id=?
-                """,
-                (payment_id,),
-            ).fetchone()
-        if not row or not row["attachment_path"]:
-            self.send_error(404, "Archivo no encontrado")
-            return
-        file_path = attachment_file(row["attachment_path"])
-        if not file_path.exists() or not file_path.is_file():
-            self.send_error(404, "Archivo no encontrado")
-            return
-        content_type = row["attachment_mime"] or "application/octet-stream"
-        self.send_response(200)
-        self.send_header("Content-Type", content_type)
-        self.send_header("Content-Disposition", f'inline; filename="{row["attachment_name"]}"')
-        self.send_header("Content-Length", str(file_path.stat().st_size))
-        self.end_headers()
-        self.wfile.write(file_path.read_bytes())
-
-    def serve_transaction_attachment(self, transaction_id: int) -> None:
-        with db_connection() as conn:
-            row = conn.execute(
-                """
-                SELECT attachment_name, attachment_path, attachment_mime
-                FROM transactions
-                WHERE id=?
-                """,
-                (transaction_id,),
-            ).fetchone()
-        if not row or not row["attachment_path"]:
-            self.send_error(404, "Archivo no encontrado")
-            return
-        file_path = attachment_file(row["attachment_path"])
-        if not file_path.exists() or not file_path.is_file():
-            self.send_error(404, "Archivo no encontrado")
-            return
-        content_type = row["attachment_mime"] or "application/octet-stream"
-        self.send_response(200)
-        self.send_header("Content-Type", content_type)
-        self.send_header("Content-Disposition", f'inline; filename="{row["attachment_name"]}"')
-        self.send_header("Content-Length", str(file_path.stat().st_size))
-        self.end_headers()
-        self.wfile.write(file_path.read_bytes())
 
     def serve_report_export(self, month: str, file_format: str) -> None:
         report = build_reports(month)
@@ -9292,8 +9221,9 @@ class App(BaseHTTPRequestHandler):
         except RestoreError as error:
             self.send_json({"ok": False, "message": str(error)}, status=400)
             return
-        except Exception as error:
-            self.send_json({"ok": False, "message": f"No se pudo restaurar: {error}. Tus datos anteriores se conservaron."}, status=500)
+        except Exception:
+            traceback.print_exc()
+            self.send_json({"ok": False, "message": "No se pudo restaurar ese respaldo. Tus datos anteriores se conservaron."}, status=500)
             return
         finally:
             upload.unlink(missing_ok=True)
@@ -9310,7 +9240,7 @@ class App(BaseHTTPRequestHandler):
     def serve_report_csv(self, month: str) -> None:
         report = build_reports(month)
         output = io.StringIO()
-        writer = csv.writer(output)
+        writer = SafeCsvWriter(output)
         writer.writerow(["Reporte financiero", report["month"]])
         writer.writerow([])
         writer.writerow(["Resumen", "Monto Q"])
@@ -9891,7 +9821,8 @@ def xlsx_cell(value, row: int, col: int, style: int = 0) -> str:
         )
     if isinstance(value, (int, float)) and not isinstance(value, bool):
         return f'<c r="{ref}"{style_attr}><v>{float(value):.2f}</v></c>'
-    text = xml_escape("" if value is None else str(value))
+    # Excel rechaza el archivo completo si trae un caracter de control.
+    text = xml_escape(re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]", "", "" if value is None else str(value)))
     return f'<c r="{ref}" t="inlineStr"{style_attr}><is><t>{text}</t></is></c>'
 
 

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import io
 import os
+import traceback
 from email.message import Message
 from http import HTTPStatus
 from pathlib import Path
@@ -11,7 +12,9 @@ ROOT = Path(__file__).parent
 os.environ.setdefault("FINANZAS_DATA_DIR", str(ROOT / "data"))
 os.environ.setdefault("FINANZAS_HOST", "0.0.0.0")
 
-from server import App, MAX_RESTORE_BYTES, MAX_UPLOAD_BYTES, init_all_accounts, init_db, security_headers  # noqa: E402
+from server import (  # noqa: E402
+    App, INTERNAL_ERROR, MAX_RESTORE_BYTES, MAX_UPLOAD_BYTES, header_text, init_all_accounts, init_db, security_headers,
+)
 
 
 init_db()
@@ -22,11 +25,11 @@ class WsgiApp(App):
     def send_response(self, code: int, message: str | None = None) -> None:
         self._status_code = code
         default_message = HTTPStatus(code).phrase if code in HTTPStatus._value2member_map_ else "OK"
-        self._status_message = message or default_message
+        self._status_message = header_text(message or default_message)
         self._response_headers = []
 
     def send_header(self, keyword: str, value: str) -> None:
-        self._response_headers.append((keyword, str(value)))
+        self._response_headers.append((keyword, header_text(value)))
 
     def end_headers(self) -> None:
         self._response_headers.extend(security_headers())
@@ -103,8 +106,9 @@ def application(environ, start_response):
     else:
         try:
             handler()
-        except Exception as exc:  # pragma: no cover - hosting safety net
-            payload = f"Error interno: {exc}".encode("utf-8")
+        except Exception:  # pragma: no cover - hosting safety net
+            traceback.print_exc()
+            payload = INTERNAL_ERROR.encode("utf-8")
             request._status_code = 500
             request._status_message = "Internal Server Error"
             request._response_headers = [

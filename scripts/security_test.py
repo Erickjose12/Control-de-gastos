@@ -104,9 +104,50 @@ page = req("GET", "/")[1].decode()
 assert "onclick=" not in page and "<script>" not in page
 print("5) Protecciones del navegador en toda respuesta OK")
 
-# 6) Con https activado, la cookie es Secure y se pide https
+# 6) Un fallo interno no corta la conexion ni muestra su detalle, tampoco en PythonAnywhere
+me = login("prueba", "Nueva#Clave26")
+real_dashboard, real_trace = server.build_dashboard, server.traceback.print_exc
+logged = []
+
+
+def broken(month):
+    raise RuntimeError("ruta secreta C:/datos")
+
+
+server.build_dashboard, server.traceback.print_exc = broken, lambda: logged.append(1)
+status, data, _ = req("GET", "/api/dashboard", cookie=me)
+assert status == 500 and json.loads(data)["message"] == server.INTERNAL_ERROR, data
+seen = {}
+body = b"".join(wsgi.application({"REQUEST_METHOD": "GET", "PATH_INFO": "/api/dashboard", "HTTP_COOKIE": me, "wsgi.input": io.BytesIO()},
+                                 lambda status, headers: seen.update(status=status, headers=headers)))
+assert seen["status"].startswith("500") and json.loads(body)["message"] == server.INTERNAL_ERROR and len(logged) == 2
+server.build_dashboard, server.traceback.print_exc = real_dashboard, real_trace
+
+# Nombres de archivo y textos raros no agregan cabeceras ni formulas
+folder = server.data_dir() / "transaction_files"
+(folder / "x.pdf").write_bytes(b"%PDF-1.4")
+with server.db_connection() as conn:
+    tx = conn.execute(
+        "INSERT INTO transactions (date, type, category, description, account, amount, created_at, attachment_name, attachment_path, attachment_mime)"
+        " VALUES ('2026-12-01','Gasto','Otros gastos',?,'Efectivo',10,'',?,'transaction_files/x.pdf','application/pdf')",
+        ('=HYPERLINK("http://malo")' + chr(11), 'a"\r\nX-Mala: 1\r\n\r\n漢.pdf')).lastrowid
+status, data, res = req("GET", f"/api/transactions/{tx}/attachment", cookie=me)
+assert status == 200 and data == b"%PDF-1.4" and not res.getheader("X-Mala") and "inline" in res.getheader("Content-Disposition")
+assert req("GET", "/api/transactions/99999/attachment", cookie=me)[0] == 404
+status, data, _ = req("GET", "/api/reports/export?month=2026-12&format=csv", cookie=me)
+assert status == 200 and "'=HYPERLINK" in data.decode("utf-8-sig") and "\n=HYPERLINK" not in data.decode("utf-8-sig") and ',10.0' in data.decode("utf-8-sig")
+import zipfile
+from xml.etree import ElementTree
+for path in ("transactions/export?month=2026-12", "reports/export?month=2026-12&format=xlsx"):
+    status, data, _ = req("GET", f"/api/{path}", cookie=me)
+    assert status == 200, path
+    with zipfile.ZipFile(io.BytesIO(data)) as book:
+        [ElementTree.fromstring(book.read(name)) for name in book.namelist() if name.endswith(".xml")]
+print("6) Errores internos, adjuntos y exportaciones seguras OK")
+
+# 7) Con https activado, la cookie es Secure y se pide https
 server.SECURE_COOKIE = True
 _, _, res = req("POST", "/api/login", {"username": "prueba", "password": "Nueva#Clave26"})
 assert "Secure" in res.getheader("Set-Cookie") and res.getheader("Strict-Transport-Security")
-print("6) Cookie segura con FINANZAS_SECURE_COOKIE OK")
+print("7) Cookie segura con FINANZAS_SECURE_COOKIE OK")
 print("TODO OK")

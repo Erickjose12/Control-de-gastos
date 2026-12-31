@@ -3388,6 +3388,7 @@ td select {
   background: var(--field);
   border: 1px solid var(--line);
   border-radius: 10px;
+  container-type: inline-size;
   display: grid;
   gap: 7px;
   padding: 14px;
@@ -3415,7 +3416,7 @@ td select {
 .comparison-card strong {
   color: var(--ink);
   font-family: Consolas, "Courier New", monospace;
-  font-size: 21px;
+  font-size: clamp(12px, 11cqi, 21px);
 }
 
 .comparison-card em {
@@ -5858,7 +5859,7 @@ button[aria-busy="true"] {
 }
 
 .kpi strong {
-  font-size: clamp(14px, 13cqi, 27px);
+  font-size: clamp(13px, 12cqi, 27px);
 }
 
 /* Tablas como lista en celular (los titulos de columna los pone app.js en data-label). */

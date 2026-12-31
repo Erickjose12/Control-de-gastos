@@ -165,6 +165,7 @@ print("4) Corregir un abono cambia la deuda OK")
 
 # 5) Casa y boda: corregir, eliminar y restaurar desde cualquiera de los dos lados
 PDF = ("recibo.pdf", b"%PDF-1.4 prueba")
+ok(req("POST", "/api/catalog", {"action": "add", "kind": "accounts", "name": "Ahorro prueba"}))
 ok(req("POST", "/api/ahorros", {"type": "Ahorro", "name": "Meta", "account": "Ahorro prueba", "initialBalance": 9000}))
 ok(form("/api/house/payments", {"amount": 700, "paymentDate": "2026-12-08", "account": "Efectivo", "description": "Cuota"}, attachment=PDF))
 house = lambda: query("SELECT * FROM house_payments WHERE payment_date LIKE '2026-12%'")
@@ -354,4 +355,47 @@ debts = len(query("SELECT id FROM debts"))
 assert req("DELETE", f"/api/debts/payments/{query('SELECT id FROM debts')[0]['id']}")[0] == 400
 assert len(query("SELECT id FROM debts")) == debts
 print("12) Rutas de deudas OK")
+
+# 13) Pagar casa, boda o proyecto desde la cuenta de un Fondo es un gasto del mes y no cambia el fondo
+MAIN = server.FUND_ACCOUNT
+fund = make("Fondo GYT", "Fondo", MAIN)
+move(fund, 400, date="2025-04-01")
+ok(form("/api/house/payments", {"paymentDate": "2025-04-02", "amount": 70, "account": MAIN, "description": "Cuota"}))
+board = lambda month: ok(req("GET", f"/api/dashboard?month={month}"))
+assert board("2025-04")["expenses"] == 70 and of(fund) == 400 and board("2025-04")["savingsNet"] == 400
+with server.db_connection() as conn:  # asi quedaban los pagos anteriores
+    conn.execute("UPDATE transactions SET ahorro_id=? WHERE id=?", (fund, last_tx()["id"]))
+assert board("2025-04")["expenses"] == 0
+old = ok(req("DELETE", f"/api/transactions/{last_tx()['id']}"))
+undo((200, old))
+assert board("2025-04")["expenses"] == 70  # la Papelera tambien lo devuelve bien
+with server.db_connection() as conn:
+    conn.execute("UPDATE transactions SET ahorro_id=? WHERE id=?", (fund, last_tx()["id"]))
+server.init_db()
+assert board("2025-04")["expenses"] == 70 and of(fund) == 400 and board("2025-04")["savingsNet"] == 400
+make("Ahorro GYT", "Ahorro", MAIN, 100)  # con un ahorro en la misma cuenta, el pago si sale del ahorro
+ok(form("/api/house/payments", {"paymentDate": "2025-04-03", "amount": 30, "account": MAIN, "description": "Cuota"}))
+assert board("2025-04")["expenses"] == 70 and [a["current_balance"] for a in ok(req("GET", "/api/ahorros/state"))["ahorros"] if a["name"] == "Ahorro GYT"] == [70]
+print("13) Pagos desde la cuenta de un Fondo OK")
+
+# 14) Meses, cuentas y montos no validos
+for month in ("2026-13", "abc", "2026-1", "0001-01", "9999-12", "2026-12%0d%0aX-Mala:%201"):
+    for path in ("dashboard", "reports", "reports/export?format=csv&", "transactions/export", "house/export", "jobs/state"):
+        url = f"/api/{path}{'' if '?' in path else '?'}month={month}"
+        rejected(req("GET", url), "Ese mes no es válido")
+base = {"date": "2026-12-01", "type": "Gasto", "amount": 5, "description": "x"}
+rejected(req("POST", "/api/transactions", {**base, "account": "No existe"}), "Elige una de tus cuentas")
+rejected(req("POST", "/api/transactions", {**base, "account": "Efectivo", "amount": 0.004}), "0.01")
+rejected(req("POST", "/api/jobs", {"name": "x", "month": "2026-99"}), "Ese mes no es válido")
+rejected(form("/api/house/payments", {"paymentDate": "2026-12-01", "amount": 1, "account": "No existe"}), "Elige una de tus cuentas")
+rejected(req("POST", "/api/ahorros", {"type": "Ahorro", "name": "x", "account": "No existe"}), "Elige una de tus cuentas")
+ok(req("POST", "/api/transactions", {key: base[key] for key in base}))
+assert last_tx()["account"] in ok(req("GET", "/api/meta"))["accounts"]
+with server.db_connection() as conn:  # una cuenta que se quito de la lista se conserva al corregir otra cosa
+    conn.execute("UPDATE transactions SET account='Cuenta vieja' WHERE id=?", (last_tx()["id"],))
+ok(edit(last_tx(), amount=6))
+assert last_tx()["account"] == "Cuenta vieja" and last_tx()["amount"] == 6
+rejected(edit(last_tx(), account="Otra vieja"), "Elige una de tus cuentas")
+assert req("DELETE", "/api/debts/99999999999999999999999")[0] == 400
+print("14) Meses, cuentas y montos no validos OK")
 print("TODO OK")
