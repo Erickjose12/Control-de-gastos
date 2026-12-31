@@ -3025,6 +3025,7 @@ td select {
 
 .modal-actions {
   border-top: 1px solid var(--line);
+  flex-wrap: wrap;
   justify-content: flex-end;
 }
 

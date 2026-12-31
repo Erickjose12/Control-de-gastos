@@ -155,6 +155,7 @@ change = lambda tx_id, **data: req("PUT", f"/api/transactions/{tx_id}", {"type":
 read = lambda tx_id: req("GET", f"/api/transactions/{tx_id}")[1]
 assert change(tx, category="Salud")[0] == 200 and read(tx)["category"] == "Salud" and not read(tx)["category_locked"]
 assert change(tx)[0] == 200 and read(tx)["category"] == "Salud"
+move(25, "Entrada")
 form("/api/house/payments", {"amount": "25", "paymentDate": DAY, "account": "Efectivo"})
 with server.db_connection() as conn:
     house = conn.execute("SELECT id FROM transactions WHERE category='Pago casa'").fetchone()["id"]

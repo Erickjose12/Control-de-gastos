@@ -190,7 +190,7 @@ check("El Dashboard sabe que hay movimientos pero no ingresos",
 check("El total no puede bajar de lo abonado", request("PUT", f"/api/projects/expenses/{eid}", {
     "description": "Boletos", "amount": 300})[0], 400)
 
-request("POST", "/api/ahorros", {"type": "Ahorro", "name": "Prueba", "account": server.SAVINGS_ACCOUNT, "startDate": "2026-01-01"})
+request("POST", "/api/ahorros", {"type": "Ahorro", "name": "Prueba", "account": server.SAVINGS_ACCOUNT, "initialBalance": 1000})
 request("PUT", f"/api/transactions/{tx['id']}", {
     "date": "2026-12-02", "type": "Gasto", "account": server.SAVINGS_ACCOUNT, "amount": 450, "description": "Editado"})
 tx = movements()[0]

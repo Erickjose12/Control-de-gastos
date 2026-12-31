@@ -267,11 +267,17 @@ def connect() -> sqlite3.Connection:
     return conn
 
 
+# Encendido mientras se atiende una peticion; las migraciones y restauraciones no se revisan.
+_guard_savings: contextvars.ContextVar[bool] = contextvars.ContextVar("guard_savings", default=False)
+
+
 @contextmanager
 def db_connection():
     conn = connect()
     try:
         yield conn
+        if conn.total_changes and _guard_savings.get():
+            check_savings(conn)
         conn.commit()
     finally:
         conn.close()
@@ -313,6 +319,14 @@ def finish_jobs_migration(conn: sqlite3.Connection) -> None:
 
 
 def init_db() -> None:
+    token = _guard_savings.set(False)
+    try:
+        _init_db()
+    finally:
+        _guard_savings.reset(token)
+
+
+def _init_db() -> None:
     data_dir().mkdir(parents=True, exist_ok=True)
     for folder in attachment_folders():
         folder.mkdir(parents=True, exist_ok=True)
@@ -1299,19 +1313,20 @@ def account_for_bank(bank: str, fallback: str = "GYT - Cuenta ahorro sueldo") ->
     return fallback
 
 
+# Como se reconoce en el nombre de una cuenta cada banco de BANK_CHOICES (y el efectivo).
+BANK_PATTERNS = {
+    "Banrural": r"BANRURAL", "Banco Industrial": r"INDUSTRIAL|BI", "BAC": r"BAC", "GYT": r"GYT|G&T", "BAM": r"BAM",
+    "Banco Promerica": r"PROMERICA", "Bantrab": r"BANTRAB", "Ficohsa": r"FICOHSA", "CHN": r"CHN", "Efectivo": r"EFECTIVO",
+}
+
+
 def bank_from_account(account: str) -> str:
-    account_upper = account.upper()
-    if "BANRURAL" in account_upper:
-        return "Banrural"
-    if "INDUSTRIAL" in account_upper:
-        return "Banco Industrial"
-    if "BAC" in account_upper:
-        return "BAC"
-    if "GYT" in account_upper or "G&T" in account_upper:
-        return "GYT"
-    if "EFECTIVO" in account_upper:
-        return "Efectivo"
-    return "Otro"
+    """Banco de una cuenta segun su nombre; si no es uno conocido, lo que va antes de « - »."""
+    text = plain_header(account).upper()
+    for bank, pattern in BANK_PATTERNS.items():
+        if re.search(rf"(?<![A-Z])(?:{pattern})(?![A-Z])", text):
+            return bank
+    return account.split(" - ")[0].strip() if " - " in account else "Otro"
 
 
 # Un pago de tarjeta dice «pago» y «tarjeta» (o la marca) seguidos; «COMPRA VISA WALMART» es una compra.
@@ -3211,24 +3226,64 @@ def serialize_ahorro(row: sqlite3.Row) -> dict:
     }
 
 
-def ahorro_balance(conn: sqlite3.Connection, ahorro_id: int) -> float:
-    """Saldo de un ahorro; debe coincidir con net_movement de build_ahorros_state."""
-    row = conn.execute(
+def ahorro_balances(conn: sqlite3.Connection) -> dict[int, tuple[str, float]]:
+    """{id: (nombre, saldo)} de cada ahorro; debe coincidir con net_movement de build_ahorros_state."""
+    rows = conn.execute(
         """
-        SELECT a.initial_balance + COALESCE(SUM(
+        SELECT a.id, a.name, a.initial_balance + COALESCE(SUM(
           CASE
             WHEN a.type='Fondo' AND t.type='Transferencia' THEN t.amount
             WHEN a.type='Ahorro' AND t.type IN ('Ahorro', 'Venta USD') THEN t.amount
             WHEN a.type='Ahorro' AND t.type='Gasto' THEN -t.amount
             ELSE 0
           END
-        ), 0)
+        ), 0) AS balance
         FROM ahorros a LEFT JOIN transactions t ON t.ahorro_id = a.id
-        WHERE a.id=? GROUP BY a.id
-        """,
-        (ahorro_id,),
-    ).fetchone()
-    return round(float(row[0]), 2) if row else 0.0
+        GROUP BY a.id
+        """
+    ).fetchall()
+    return {row["id"]: (row["name"], round(float(row["balance"]), 2)) for row in rows}
+
+
+def ahorro_balance(conn: sqlite3.Connection, ahorro_id: int) -> float:
+    return ahorro_balances(conn).get(ahorro_id, ("", 0.0))[1]
+
+
+def check_savings(conn: sqlite3.Connection) -> None:
+    """Ningun cambio puede dejar un ahorro en negativo, venga de la seccion que venga.
+
+    db_connection() la llama antes de guardar. Un ahorro que ya estaba en negativo si se puede corregir."""
+    negative = {key: value for key, value in ahorro_balances(conn).items() if value[1] < 0}
+    if not negative:
+        return
+    saved = connect()  # otra conexion: aun ve los saldos de antes del cambio
+    try:
+        before = ahorro_balances(saved)
+    finally:
+        saved.close()
+    for ahorro_id, (name, balance) in negative.items():
+        previous = before.get(ahorro_id, (name, 0.0))[1]
+        if ahorro_id in before and balance < previous:
+            raise InputError(f"No se hizo el cambio: el ahorro «{name}» quedaría en negativo. Saldo actual", limit=previous)
+
+
+def savings_net(rows, funds: set[int]) -> float:
+    """Ahorro neto: lo que entro a los ahorros y fondos menos los retiros (la misma regla que su saldo)."""
+    total = 0.0
+    for row in rows:
+        if row["ahorro_id"] is None:
+            continue
+        if row["ahorro_id"] in funds:
+            total += row["amount"] if row["type"] == "Transferencia" else 0
+        elif row["type"] in ("Ahorro", "Venta USD"):
+            total += row["amount"]
+        elif row["type"] == "Gasto":
+            total -= row["amount"]
+    return round(total, 2)
+
+
+def fund_ids(conn: sqlite3.Connection) -> set[int]:
+    return {row["id"] for row in conn.execute("SELECT id FROM ahorros WHERE type='Fondo'")}
 
 
 def build_ahorros_state() -> dict:
@@ -3472,7 +3527,14 @@ def build_due_soon_state(days: int = 15, today: datetime | None = None) -> dict:
         if not first:
             continue
         paid_months = set((row["paid_months"] or "").split(","))
-        candidates = due_dates_for_day(first.day, today) if row["frequency"] == "Mensual" else [first]
+        # La fecha guardada es el primer vencimiento: antes de ella no se debe nada.
+        if row["frequency"] == "Mensual":
+            candidates = [due for due in due_dates_for_day(first.day, today) if due >= first]
+        else:
+            years = sorted({max(first.year, today.year + offset) for offset in (-1, 0, 1)})
+            yearly = [due_date_in(first.day, year, first.month) for year in years]
+            # Solo el ultimo que ya vencio y el siguiente.
+            candidates = [due for due in yearly if due < today][-1:] + [due for due in yearly if due >= today][:1]
         for due in candidates:
             if due.strftime("%Y-%m") in paid_months:
                 continue
@@ -3530,10 +3592,9 @@ def build_recurring_state(month: str) -> dict:
         item = rowdict(row)
         amount = float(item["amount"])
         equivalent = amount if item["frequency"] == "Mensual" else amount / 12
-        is_due = item["frequency"] == "Mensual" or (
-            item["frequency"] == "Anual"
-            and item.get("next_due_date")
-            and item["next_due_date"][:7] == month
+        first_month = (item.get("next_due_date") or "")[:7]
+        is_due = first_month <= month and (
+            item["frequency"] == "Mensual" or (bool(first_month) and first_month[5:] == month[5:])
         )
         item["monthly_equivalent"] = round(equivalent, 2)
         item["is_due"] = bool(is_due and item["active"])
@@ -4846,10 +4907,13 @@ def with_session_account(method):
     @functools.wraps(method)
     def wrapper(self):
         with use_account(self.cookie_account()):
+            token = _guard_savings.set(True)
             try:
                 return method(self)
             except InputError as error:
                 self.send_json({"ok": False, "message": str(error), **error.extra}, status=error.status)
+            finally:
+                _guard_savings.reset(token)
 
     return wrapper
 
@@ -5724,7 +5788,8 @@ class App(BaseHTTPRequestHandler):
             month = parse_qs(parsed.query).get("month", [current_month()])[0]
             self.delete_job(job_id, month)
         elif parsed.path.startswith("/api/debts/"):
-            debt_id = parse_id_segment(parsed.path.rsplit("/", 1)[-1])
+            # Solo /api/debts/{id}: el numero de otra ruta no es el de una deuda.
+            debt_id = parse_id_segment(parsed.path.removeprefix("/api/debts/"))
             if debt_id is None:
                 self.send_error(400, "Identificador invalido en la URL")
                 return
@@ -6680,6 +6745,15 @@ class App(BaseHTTPRequestHandler):
                     )
                     return
 
+            if row["ahorro_id"] is not None and not conn.execute(
+                "SELECT 1 FROM ahorros WHERE id=?", (row["ahorro_id"],)
+            ).fetchone():
+                if conn.execute("SELECT 1 FROM ahorros_trash WHERE original_id=?", (row["ahorro_id"],)).fetchone():
+                    raise InputError("El ahorro de este movimiento está en la Papelera. Restaura primero el ahorro.")
+                if row["type"] in ("Ahorro", "Transferencia") or row["category"] == AHORRO_CATEGORY_OUT:
+                    raise InputError("No se puede restaurar: el ahorro de este movimiento ya no existe.")
+                # Un pago o una venta tiene sentido por si solo: vuelve sin ahorro.
+                row = {**rowdict(row), "ahorro_id": None}
             if row["project_expense_id"] is not None:
                 room = project_room(conn, row["project_expense_id"])
                 if room is not None and round(row["amount"], 2) > room:
@@ -6917,6 +6991,10 @@ class App(BaseHTTPRequestHandler):
             linked = linked_payment(conn, transaction_id)
             if linked and tx_type not in (old_row["type"], linked["type"]):
                 raise InputError(f"Este movimiento viene de {linked['section']}: no se puede cambiar su tipo.")
+            if not linked and old_row["ahorro_id"] is not None and tx_type != old_row["type"]:
+                raise InputError(
+                    "Este movimiento pertenece a un ahorro: no se puede cambiar su tipo. Elimínalo y regístralo de nuevo."
+                )
             if tx_type == "Ahorro" and not (old_row and old_row["ahorro_id"] is not None):
                 # "Ahorro" solo es valido si la transaccion ya esta vinculada a un ahorro
                 # (creada desde ese modulo); de lo contrario se reclasifica para no dejar
@@ -9477,6 +9555,7 @@ def build_dashboard(month: str) -> dict:
             row["transaction_id"]
             for row in conn.execute("SELECT transaction_id FROM job_payments WHERE transaction_id IS NOT NULL")
         }
+        funds = fund_ids(conn)
     initial_balance = float(budget_row["amount"]) if budget_row else 0.0
     savings_txs = [row for row in all_txs if row["ahorro_id"] is not None]
     fund_txs = [row for row in all_txs if row["fund_id"] is not None]
@@ -9529,6 +9608,7 @@ def build_dashboard(month: str) -> dict:
         "income": income,
         "expenses": expenses,
         "savings": savings,
+        "savingsNet": savings_net(savings_txs, funds),
         "transfers": transfers,
         "initialBalance": round(initial_balance, 2),
         "balance": income - expenses - savings,
@@ -9601,6 +9681,7 @@ def build_reports(month: str) -> dict:
             WHERE active=1
             """
         ).fetchall()
+        funds = fund_ids(conn)
 
     ahorro_rows = [row for row in all_rows if row["ahorro_id"] is not None]
 
@@ -9609,11 +9690,7 @@ def build_reports(month: str) -> dict:
         month_rows = [row for row in rows if row["date"][:7] == item_month]
         income = sum(row["amount"] for row in month_rows if row["type"] == "Ingreso")
         expenses = sum(row["amount"] for row in month_rows if row["type"] == "Gasto")
-        month_ahorro_rows = [row for row in ahorro_rows if row["date"][:7] == item_month]
-        savings = sum(
-            (-row["amount"] if row["type"] == "Gasto" else row["amount"])
-            for row in month_ahorro_rows
-        )
+        savings = savings_net([row for row in ahorro_rows if row["date"][:7] == item_month], funds)
         trend.append(
             {
                 "month": item_month,
@@ -10264,7 +10341,7 @@ def build_transactions_xlsx(dashboard: dict, month: str) -> bytes:
         {"values": []},
         {"values": ["Ingresos", "Gastos", "Ahorro", "Disponible"], "style": 2},
         {
-            "values": [dashboard["income"], dashboard["expenses"], dashboard["savings"],
+            "values": [dashboard["income"], dashboard["expenses"], dashboard["savingsNet"],
                        "Sin definir" if dashboard["available"] is None else dashboard["available"]],
             "styles": [4, 5, 3, 3],
         },

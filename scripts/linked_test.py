@@ -250,4 +250,108 @@ for text in ("TRANSFERENCIA A BANRURAL", "TRASLADO AHORRO", "ACH BANRURAL 123"):
     assert server.suggested_category("Transferencia", text, -100) == "Transferencia entre cuentas", text
 assert server.suggest_type("PAGO VISA NET", -100, "Tarjeta de credito") == "Gasto"
 print("7) Compras y pagos de tarjeta bien clasificados OK")
+
+# 8) Ahorros: nunca en negativo, venga de donde venga el cambio
+ACCOUNT = "Banrural - Cuenta ahorro"
+for item in ok(req("GET", "/api/ahorros/state"))["ahorros"]:
+    ok(req("DELETE", f"/api/ahorros/{item['id']}"))
+make = lambda name, kind="Ahorro", account=ACCOUNT, start=0: next(
+    a["id"] for a in ok(req("POST", "/api/ahorros", {"type": kind, "name": name, "bank": "Banrural", "account": account, "initialBalance": start}))["ahorros"]
+    if a["name"] == name)
+saving = make("Meta QA")
+of = lambda key: next(a["current_balance"] for a in ok(req("GET", "/api/ahorros/state"))["ahorros"] if a["id"] == key)
+move = lambda key, amount, direction="Entrada", date="2026-11-10": ok(
+    form(f"/api/ahorros/{key}/movements", {"amount": amount, "direction": direction, "date": date}))
+move(saving, 500)
+deposit = last_tx()
+move(saving, 200, "Salida")
+withdrawal = last_tx()
+assert of(saving) == 300
+bad = req("DELETE", f"/api/transactions/{deposit['id']}")
+rejected(bad, "«Meta QA» quedaría en negativo")
+assert bad[1]["limit"] == 300
+rejected(req("POST", "/api/transactions/delete", {"ids": [deposit["id"]]}), "quedaría en negativo")
+rejected(edit(deposit, amount=100), "quedaría en negativo")
+rejected(edit(deposit, type="Gasto"), "no se puede cambiar su tipo")
+house = {"paymentDate": "2026-11-12", "amount": 301, "account": ACCOUNT, "description": "Cuota"}
+rejected(form("/api/house/payments", house), "quedaría en negativo")
+assert not query("SELECT 1 FROM transactions WHERE ahorro_id=? AND amount=301", saving) and of(saving) == 300
+ok(form("/api/house/payments", {**house, "amount": 300}))
+assert of(saving) == 0
+house_tx = last_tx()
+gone = ok(req("DELETE", f"/api/transactions/{house_tx['id']}"))
+ok(edit(withdrawal, amount=500))
+rejected(req("POST", f"/api/papelera/transactions/{gone['undo']['trashIds'][0]}/restore"), "quedaría en negativo")
+ok(edit(withdrawal, amount=200))
+undo((200, gone))
+assert of(saving) == 0
+rejected(req("PUT", f"/api/ahorros/{saving}", {"type": "Ahorro", "name": "Meta QA", "bank": "Banrural", "account": ACCOUNT, "initialBalance": -5}), "")
+with server.db_connection() as conn:  # un ahorro que ya venia en negativo se puede ir corrigiendo
+    conn.execute("UPDATE transactions SET amount=900 WHERE id=?", (withdrawal["id"],))
+assert of(saving) == -700
+move(saving, 50)
+assert of(saving) == -650
+ok(edit(withdrawal, amount=200))
+print("8) Ahorros sin saldo negativo OK")
+
+# 9) Restaurar un movimiento cuyo ahorro ya no esta
+other = make("Viaje QA")
+move(other, 80)
+trash = ok(req("DELETE", f"/api/transactions/{last_tx()['id']}"))["undo"]["trashIds"][0]
+parent = ok(req("DELETE", f"/api/ahorros/{other}"))["undo"]["trashIds"][0]
+rejected(req("POST", f"/api/papelera/transactions/{trash}/restore"), "Restaura primero el ahorro")
+ok(req("POST", f"/api/papelera/ahorros/{parent}/restore"))
+ok(req("POST", f"/api/papelera/transactions/{trash}/restore"))
+assert of(other) == 80
+trash = ok(req("DELETE", f"/api/transactions/{last_tx()['id']}"))["undo"]["trashIds"][0]
+parent = ok(req("DELETE", f"/api/ahorros/{other}"))["undo"]["trashIds"][0]
+ok(req("DELETE", f"/api/papelera/ahorros/{parent}"))
+rejected(req("POST", f"/api/papelera/transactions/{trash}/restore"), "ya no existe")
+print("9) Papelera de ahorros OK")
+
+# 10) El ahorro del mes resta los retiros y es igual en Dashboard, Reportes y Excel
+fund = make("Fondo QA", "Fondo", "Efectivo")
+move(saving, 1000, date="2025-03-05")
+move(saving, 300, "Salida", "2025-03-06")
+move(fund, 150, date="2025-03-07")
+with server.db_connection() as conn:  # un gasto en la cuenta de un fondo no cambia su saldo
+    conn.execute("INSERT INTO transactions (date, type, category, description, account, amount, ahorro_id, created_at)"
+                 " VALUES ('2025-03-08','Gasto','Otros gastos','x','Efectivo',40,?,'')", (fund,))
+assert ok(req("GET", "/api/dashboard?month=2025-03"))["savingsNet"] == 850
+report = ok(req("GET", "/api/reports?month=2025-03"))
+assert report["summary"]["savings"] == report["comparison"]["savings"]["current"] == 850
+for name, bank in {"BAM - Monetaria": "BAM", "Banco Promerica - Tarjeta crédito": "Banco Promerica", "Bantrab - Ahorro": "Bantrab",
+                   "Ficohsa - Ahorro": "Ficohsa", "CHN - Ahorro": "CHN", "Banco Industrial - Monetaria": "Banco Industrial",
+                   "G&T Continental": "GYT", "Ahorro BAC": "BAC", "Cooperativa Sol - Ahorro": "Cooperativa Sol", "Efectivo": "Efectivo",
+                   "Tabaco": "Otro", "Bam-Bam": "BAM"}.items():
+    assert server.bank_from_account(name) == bank, (name, server.bank_from_account(name))
+assert set(server.BANK_CHOICES) <= set(server.BANK_PATTERNS)
+print("10) Ahorro del mes y bancos en Reportes OK")
+
+# 11) Recurrentes: nada antes de empezar; el anual pasa al año siguiente
+recurring = lambda name, frequency, due: ok(req("POST", "/api/recurring/expenses", {
+    "name": name, "amount": 100, "frequency": frequency, "nextDueDate": due, "category": "Servicios", "account": "TC"}))
+def dues(name, year, month, day):
+    items = server.build_due_soon_state(30, datetime(year, month, day))["items"]
+    return [(i["due_date"], i["overdue"]) for i in items if i["title"] == name]
+recurring("Gimnasio QA", "Mensual", "2027-03-15")
+recurring("Seguro QA", "Anual", "2026-02-10")
+assert dues("Gimnasio QA", 2026, 12, 20) == [] and dues("Gimnasio QA", 2027, 2, 20) == [("2027-03-15", False)]
+assert dues("Gimnasio QA", 2027, 4, 20) == [("2027-04-15", True), ("2027-05-15", False)]
+assert dues("Seguro QA", 2026, 1, 20) == [("2026-02-10", False)] and dues("Seguro QA", 2026, 3, 1) == [("2026-02-10", True)]
+key = query("SELECT id FROM recurring_expenses WHERE name='Seguro QA'")[0]["id"]
+with server.db_connection() as conn:
+    conn.execute("INSERT INTO recurring_payments (recurring_expense_id, month) VALUES (?, '2026-02')", (key,))
+assert dues("Seguro QA", 2026, 3, 1) == [] and dues("Seguro QA", 2027, 1, 20) == [("2027-02-10", False)]
+assert dues("Seguro QA", 2028, 3, 1) == [("2028-02-10", True)]
+due_in = lambda month: {i["name"]: i["is_due"] for i in server.build_recurring_state(month)["items"]}
+assert due_in("2026-12") == {"Gimnasio QA": False, "Seguro QA": False}
+assert due_in("2027-02") == {"Gimnasio QA": False, "Seguro QA": True} and due_in("2027-03")["Gimnasio QA"]
+print("11) Gastos recurrentes OK")
+
+# 12) La ruta de un abono no elimina la deuda que tenga el mismo numero
+debts = len(query("SELECT id FROM debts"))
+assert req("DELETE", f"/api/debts/payments/{query('SELECT id FROM debts')[0]['id']}")[0] == 400
+assert len(query("SELECT id FROM debts")) == debts
+print("12) Rutas de deudas OK")
 print("TODO OK")

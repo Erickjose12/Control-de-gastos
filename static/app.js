@@ -483,9 +483,15 @@ async function sendRequest(path, options) {
   if (res.status === 401 && !skipAuthRedirect && !AUTH_DISABLED) {
     showLogin();
   }
-  if (!res.ok) throw new Error(await res.text());
+  if (!res.ok) throw Object.assign(new Error(await res.text()), { apiStatus: res.status });
   return res.json();
 }
+
+// Un rechazo del servidor que ninguna pantalla atendio (por ejemplo, al eliminar) siempre se explica.
+window.addEventListener("unhandledrejection", (event) => {
+  const status = event.reason?.apiStatus;
+  if (status && status !== 401) toast(readableError(event.reason), { type: "error" });
+});
 
 // Enlace de recuperacion: llega como #reset=TOKEN (en el fragmento no viaja al servidor) y se quita de la barra.
 let resetToken = null;
@@ -922,18 +928,6 @@ function refreshLinkedSections() {
 async function refreshMonthlyData() {
   await Promise.all([loadDashboard(), loadMonthlyControl(), loadDebts(), loadAhorros(), loadPapelera(), loadJobs(), loadProject()]);
 }
-function monthlySavingsNet(transactions) {
-  // Los movimientos de Ahorro/Fondo quedan vinculados a ahorro_id y por eso build_dashboard()
-  // los excluye de sus totales (para no contarlos dos veces); el ahorro real de este mes hay
-  // que recalcularlo aparte a partir de savingsTransactions. Solo cuentan las entradas al
-  // ahorro (Ahorro/Transferencia a fondo/Venta USD); las salidas ("Gasto") no restan aqui,
-  // ya que esto es "cuanto ahorraste este mes", no el neto contra lo que sacaste.
-  return (transactions || []).reduce((sum, tx) => {
-    if (tx.type === "Gasto") return sum;
-    return sum + Number(tx.amount || 0);
-  }, 0);
-}
-
 function renderDashboard() {
   const data = state.dashboard;
   renderDashboardLayout();
@@ -941,7 +935,7 @@ function renderDashboard() {
   $("expenseKpi").textContent = fmtMoney.format(data.expenses);
   $("balanceKpi").textContent = availableText(data.available);
   $("initialBalanceKpi").textContent = fmtMoney.format(data.initialBalance || 0);
-  const savingsNet = monthlySavingsNet(data.savingsTransactions);
+  const savingsNet = data.savingsNet; // aportes menos retiros, igual que en Reportes
   $("rateKpi").textContent = data.income
     ? `${fmtMoney.format(savingsNet)} / ${Math.round((savingsNet / data.income) * 100)}%`
     : fmtMoney.format(savingsNet);
