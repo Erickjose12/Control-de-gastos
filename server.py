@@ -8434,7 +8434,9 @@ class App(BaseHTTPRequestHandler):
         if state is None:
             self.send_error(404, "Sección no encontrada")
             return
-        payload = build_wedding_xlsx(state, title=state["name"], sheet="Proyecto")
+        # Sin presupuesto no hay disponible que mostrar, igual que en la pantalla.
+        shown = state if state["budget"] else {**state, "budget": "Sin definir", "available": "-"}
+        payload = build_wedding_xlsx(shown, title=state["name"], sheet="Proyecto")
         filename = f'{safe_filename(state["name"])}-{datetime.now().strftime("%Y-%m-%d")}.xlsx'
         self.send_response(200)
         self.send_header("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
@@ -9265,8 +9267,8 @@ class App(BaseHTTPRequestHandler):
 
     def serve_debts_export(self, month: str) -> None:
         debts_state = build_debts_state(month)
-        payload = build_debts_xlsx(debts_state)
-        filename = f'deudas-{datetime.now().strftime("%Y-%m-%d")}.xlsx'
+        payload = build_debts_xlsx(debts_state, month)
+        filename = f"deudas-{month}.xlsx"
         self.send_file_bytes(
             payload,
             "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -10565,16 +10567,18 @@ def build_transactions_xlsx(dashboard: dict, month: str) -> bytes:
 
 
 def build_sales_xlsx(dashboard: dict, month: str) -> bytes:
-    sale_txs = [
-        tx for tx in dashboard.get("transactions", []) if tx["type"] == "Venta USD"
-    ]
+    # Una venta ligada a un ahorro viene en savingsTransactions: la pantalla suma las dos listas.
+    sale_txs = sorted(
+        (tx for tx in [*dashboard["transactions"], *dashboard["savingsTransactions"]] if tx["type"] == "Venta USD"),
+        key=lambda tx: (tx["date"], tx["id"]),
+    )
     gtq_total = sum(tx["amount"] for tx in sale_txs)
     usd_total = sum(tx.get("usd_amount") or 0 for tx in sale_txs)
     rows = [
         {"values": ["Ventas de dólares", report_month_name(month)], "style": 1, "height": 24},
         {"values": []},
         {"values": ["Ventas Quetzales", "Ventas USD", "Registros"], "style": 2},
-        {"values": [gtq_total, usd_total, len(sale_txs)], "styles": [4, 4, 0]},
+        {"values": [gtq_total, usd_total, len(sale_txs)], "styles": [4, 7, 0]},
         {"values": []},
         {"values": ["Fecha", "Tipo", "Categoría", "Cuenta", "Descripción", "Monto Q", "Monto USD"], "style": 2},
     ]
@@ -10590,7 +10594,7 @@ def build_sales_xlsx(dashboard: dict, month: str) -> bytes:
                     tx["amount"],
                     tx.get("usd_amount") or 0,
                 ],
-                "styles": [0, 0, 0, 0, 0, 3, 3],
+                "styles": [0, 0, 0, 0, 0, 3, 6],
             }
         )
     widths = {"Ventas USD": [14, 14, 16, 26, 34, 14, 14]}
@@ -10623,24 +10627,33 @@ def build_house_xlsx(house: dict, month: str) -> bytes:
     return build_xlsx_workbook({"Pagos casa": rows}, widths)
 
 
-def build_debts_xlsx(debts_state: dict) -> bytes:
-    today = datetime.now().strftime("%d/%m/%Y")
+def build_debts_xlsx(debts_state: dict, month: str) -> bytes:
+    debts = debts_state["debts"]
     rows = [
-        {"values": ["Deudas y tarjetas", today], "style": 1, "height": 24},
+        {"values": ["Deudas y tarjetas", report_month_name(month)], "style": 1, "height": 24},
         {"values": []},
-        {"values": ["Deuda total", "Crédito disponible", "Pago mínimo"], "style": 2},
+        {"values": ["Deuda total", "Crédito disponible", "Deuda en dólares", "Disponible en dólares"], "style": 2},
         {
-            "values": [debts_state["totalDebt"], debts_state["totalAvailable"], debts_state["minPaymentTotal"]],
-            "styles": [5, 4, 3],
+            "values": [
+                debts_state["totalDebt"],
+                debts_state["totalAvailable"],
+                sum(debt["balance_usd"] or 0 for debt in debts),
+                sum(debt["available_usd"] or 0 for debt in debts),
+            ],
+            "styles": [5, 4, 8, 7],
         },
         {"values": []},
         {
-            "values": ["Nombre", "Tipo", "Banco", "Saldo", "Límite/Original", "Tasa %", "Cuota", "Día pago", "Fecha fin/limite"],
+            "values": [
+                "Nombre", "Tipo", "Banco", "Saldo", "Límite/Original", "Saldo USD", "Límite USD",
+                "Tasa %", "Cuota", "Día pago", "Fecha fin/limite",
+            ],
             "style": 2,
         },
     ]
-    for debt in debts_state["debts"]:
+    for debt in debts:
         is_card = debt["type"] == "Tarjeta de credito"
+        # Lo que no se anoto va con guion: un 0.00 pareceria un dato.
         rows.append(
             {
                 "values": [
@@ -10648,16 +10661,18 @@ def build_debts_xlsx(debts_state: dict) -> bytes:
                     debt["type"],
                     debt["bank"] or "-",
                     debt["current_balance"],
-                    (debt["credit_limit"] if is_card else debt["original_amount"]) or 0,
-                    debt["interest_rate"] or 0,
-                    (debt["monthly_payment"] if not is_card else 0) or 0,
+                    (debt["credit_limit"] if is_card else debt["original_amount"]) or "-",
+                    debt["balance_usd"] if debt["balance_usd"] or debt["credit_limit_usd"] else "-",
+                    debt["credit_limit_usd"] or "-",
+                    debt["interest_rate"] or "-",
+                    debt["monthly_payment"] or "-",
                     debt["due_day"] or "-",
                     debt["end_date"] or "-",
                 ],
-                "styles": [0, 0, 0, 5, 3, 0, 3, 0, 0],
+                "styles": [0, 0, 0, 5, 3, 8, 6, 0, 3, 0, 0],
             }
         )
-    widths = {"Deudas": [24, 18, 16, 14, 16, 10, 12, 10, 14]}
+    widths = {"Deudas": [24, 20, 18, 22, 16, 14, 14, 10, 14, 10, 16]}
     return build_xlsx_workbook({"Deudas": rows}, widths)
 
 

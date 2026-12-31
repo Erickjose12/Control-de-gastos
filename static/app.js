@@ -5120,7 +5120,7 @@ $("debtSearch").addEventListener("input", renderDebts);
 $("exportDebtsBtn").addEventListener("click", () => {
   const link = document.createElement("a");
   link.href = `/api/debts/export?month=${encodeURIComponent($("monthInput").value)}`;
-  link.download = `deudas-${todayLocalIso()}.xlsx`;
+  link.download = `deudas-${$("monthInput").value}.xlsx`;
   link.hidden = true;
   document.body.appendChild(link);
   link.click();
