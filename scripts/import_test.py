@@ -393,6 +393,34 @@ for body in ({}, {"id": "x"}, {"id": found[0]["id"], "suggested_type": "Loteria"
     assert request("POST", "/api/imports/update", body)[0] == 400, body
 check("Datos no validos se rechazan sin cortar la conexion", request("GET", "/api/imports?debtId=abc")[0], 400)
 
+# 49) Las columnas se recuerdan aparte para cada cuenta o tarjeta: el signo puede ser el contrario
+def signed_file(name, body, **scope):
+    clear()
+    data = ("Fecha,Texto largo,Importe final\n" + body).encode()
+    status, answer = upload(name, data, account="Efectivo", **scope)
+    asked = bool(answer.get("needsMapping"))
+    if asked:
+        columns = {**answer["guess"], "date": 0, "description": 1, "amount": 2}
+        status, answer = upload(name, data, account="Efectivo", mapping=json.dumps(columns), **scope)
+    assert status == 200, answer
+    table = request("GET", f"/api/imports?debtId={scope.get('debtId', 'none')}")[1]
+    kinds = [row["suggested_type"] for row in table]
+    request("DELETE", f"/api/imports?debtId={scope.get('debtId', 'none')}")
+    return asked, kinds
+
+
+request("POST", "/api/debts", {"type": "Tarjeta de credito", "name": "Signos", "month": "2026-12", "originalAmount": 100})
+with server.db_connection() as conn:
+    card_id = str(conn.execute("SELECT MAX(id) FROM debts").fetchone()[0])
+BANK, CARD = "01/12/2026,LUZ,-5\n02/12/2026,SUELDO,8000\n", "10/12/2026,PAGO RECIBIDO,-1000\n11/12/2026,PAIZ,50\n"
+check("cuenta primero", signed_file("b1.csv", BANK, debtId="none"), (True, ["Gasto", "Ingreso"]))
+check("tarjeta despues", signed_file("t1.csv", CARD, debtId=card_id), (True, ["Transferencia", "Gasto"]))
+check("cuenta otra vez", signed_file("b2.csv", BANK, debtId="none"), (False, ["Gasto", "Ingreso"]))
+check("tarjeta otra vez", signed_file("t2.csv", CARD, debtId=card_id), (False, ["Transferencia", "Gasto"]))
+split = {"date": 0, "description": 1, "debit": 2, "credit": 3, "positive": "income"}
+check("sin signos sirve para otra cuenta", server.recall_mapping({"a|b": split}, "a|b", "a|b\nOtra", 4), (split, None))
+check("tarjeta que no existe", upload("x.csv", b"Fecha,Concepto,Monto\n01/12/2026,A,-5\n", account="Efectivo", debtId="99999")[0], 400)
+print("49) Columnas recordadas por cuenta o tarjeta OK")
 httpd.shutdown()
 shutil.rmtree(tmp, ignore_errors=True)
 print("TODO OK")

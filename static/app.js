@@ -607,8 +607,7 @@ function setSelectValue(select, value) {
 
 // "Hoy" segun la hora de esta computadora (no UTC): pasadas las 6 pm en Guatemala, toISOString()
 // ya devuelve la fecha de manana.
-function todayLocalIso() {
-  const now = new Date();
+function todayLocalIso(now = new Date()) {
   const pad = (value) => String(value).padStart(2, "0");
   return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
 }
@@ -2422,21 +2421,20 @@ function renderHouse() {
 function debtDueInfo(debt) {
   const today = new Date();
   today.setHours(0, 0, 0, 0);
-  if (debt.due_day && debt.carried_from && (debt.current_balance || debt.balance_usd)) {
-    // Saldo que viene de otro mes: venció entonces, igual que en Próximos pagos.
-    const [year, month] = debt.carried_from.split("-").map(Number);
-    const day = Math.min(debt.due_day, new Date(year, month, 0).getDate());
-    const due = new Date(year, month - 1, day);
-    if (due < today) {
-      const dueLabel = formatDisplayDate(`${debt.carried_from}-${String(day).padStart(2, "0")}`);
-      return { label: `Venció el ${dueLabel}`, tone: "soon", days: Math.round((due - today) / (1000 * 60 * 60 * 24)) };
-    }
-  }
   if (debt.due_day) {
-    let due = new Date(today.getFullYear(), today.getMonth(), debt.due_day);
-    if (due < today) due = new Date(today.getFullYear(), today.getMonth() + 1, debt.due_day);
+    // El día 31 vence el último día en los meses más cortos.
+    const dueIn = (year, month) => new Date(year, month, Math.min(debt.due_day, new Date(year, month + 1, 0).getDate()));
+    let due = dueIn(today.getFullYear(), today.getMonth());
+    if (debt.balance_month && (debt.current_balance || debt.balance_usd)) {
+      // Lo que falta pagar vence en el mes de su estado de cuenta, igual que en Próximos pagos.
+      const [year, month] = debt.balance_month.split("-").map(Number);
+      due = dueIn(year, month - 1);
+    } else if (due < today) {
+      due = dueIn(today.getFullYear(), today.getMonth() + 1);
+    }
     const days = Math.round((due - today) / (1000 * 60 * 60 * 24));
-    const dueLabel = formatDisplayDate(due.toISOString().slice(0, 10));
+    const dueLabel = formatDisplayDate(todayLocalIso(due));
+    if (days < 0) return { label: `Venció el ${dueLabel}`, tone: "soon", days };
     if (days === 0) return { label: "Vence hoy", tone: "soon", days };
     if (days <= 5) return { label: `Vence en ${days} día${days === 1 ? "" : "s"} · ${dueLabel}`, tone: "soon", days };
     return { label: `Vence el ${dueLabel}`, tone: "ok", days };
@@ -2860,13 +2858,15 @@ function bindImportUploader() {
 }
 
 // Reemplaza a confirm() y prompt() del navegador. Devuelve el texto escrito (o true) al aceptar y null al cancelar.
-function askDialog({ title, message, confirmLabel = "Aceptar", danger = false, input = null, label = "Nuevo nombre" }) {
+function askDialog({ title, message, confirmLabel = "Aceptar", danger = false, input = null, label = "Nuevo nombre", altLabel = "" }) {
   const dialog = $("askDialog");
   const asksText = input !== null;
   $("askTitle").textContent = title;
   $("askMessage").textContent = message;
   $("askOk").textContent = confirmLabel;
   $("askOk").className = danger ? "danger" : "primary";
+  $("askAlt").textContent = altLabel; // segunda respuesta posible: devuelve "alt"
+  $("askAlt").hidden = !altLabel;
   dialog.classList.toggle("is-danger", danger);
   $("askField").hidden = !asksText;
   $("askLabel").textContent = label;
@@ -2879,7 +2879,7 @@ function askDialog({ title, message, confirmLabel = "Aceptar", danger = false, i
   return new Promise((resolve) => {
     dialog.addEventListener(
       "close",
-      () => resolve(dialog.returnValue !== "ok" ? null : asksText ? $("askInput").value.trim() : true),
+      () => resolve(dialog.returnValue === "alt" ? "alt" : dialog.returnValue !== "ok" ? null : asksText ? $("askInput").value.trim() : true),
       { once: true },
     );
   });
@@ -2889,6 +2889,7 @@ $("askForm").addEventListener("submit", (event) => {
   $("askDialog").close("ok");
 });
 $("askCancel").addEventListener("click", () => $("askDialog").close());
+$("askAlt").addEventListener("click", () => $("askDialog").close("alt"));
 // Un clic fuera de la ventana (sobre el fondo oscuro) tambien cancela.
 $("askDialog").addEventListener("mousedown", (event) => {
   if (event.target === event.currentTarget) event.currentTarget.close();
@@ -3283,6 +3284,17 @@ $("commitBtn").addEventListener("click", async () => {
     await loadDebtCardTransactions(state.importDebtId);
   }
   await Promise.all([loadDebts(), refreshMonthlyData()]);
+  if (result.cardPayments && (state.debts.debts || []).some((debt) => debt.type === "Tarjeta de credito")) {
+    toast("Importaste un pago de tarjeta. Para bajar el saldo, usa «Pagar» en esa tarjeta: no se sumará dos veces.", {
+      type: "info",
+      actionLabel: "Ver tarjetas",
+      duration: 12000,
+      onAction: () => {
+        closeModals();
+        setMovementsTab("deudas");
+      },
+    });
+  }
 });
 
 async function clearImportDraft(message = "Carga cancelada.") {
@@ -5054,10 +5066,26 @@ $("debtPaymentForm").addEventListener("submit", async (event) => {
   const debtId = form.elements.debtId.value;
   $("debtPaymentStatus").textContent = "Guardando...";
   try {
-    state.debts = await api(`/api/debts/${debtId}/payments`, {
-      method: "POST",
-      body: new FormData(form),
-    });
+    const body = new FormData(form);
+    const send = () => api(`/api/debts/${debtId}/payments`, { method: "POST", body });
+    try {
+      state.debts = await send();
+    } catch (error) {
+      if (error.apiStatus !== 409) throw error;
+      const { match } = JSON.parse(error.message);
+      const answer = await askDialog({
+        title: "Ese pago ya está en Movimientos",
+        message: `Hay un pago de tarjeta por el mismo monto el ${formatDisplayDate(match.date)}: «${match.description}». Si es el mismo, se usa ese y no se suma dos veces.`,
+        confirmLabel: "Es el mismo pago",
+        altLabel: "Es otro pago",
+      });
+      if (!answer) {
+        $("debtPaymentStatus").textContent = "";
+        return;
+      }
+      body.set("linkTransaction", answer === "alt" ? "new" : match.id);
+      state.debts = await send();
+    }
     closeModals();
     toast("Pago registrado.");
     renderDebts();

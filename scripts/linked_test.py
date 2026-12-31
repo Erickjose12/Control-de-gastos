@@ -398,4 +398,75 @@ assert last_tx()["account"] == "Cuenta vieja" and last_tx()["amount"] == 6
 rejected(edit(last_tx(), account="Otra vieja"), "Elige una de tus cuentas")
 assert req("DELETE", "/api/debts/99999999999999999999999")[0] == 400
 print("14) Meses, cuentas y montos no validos OK")
+
+# 15) Un pago de tarjeta que ya esta en Movimientos no se suma dos veces
+def bank_payment(date, amount, account="Efectivo"):
+    with server.db_connection() as conn:
+        return conn.execute(
+            "INSERT INTO transactions (date, type, category, description, account, amount, created_at)"
+            " VALUES (?, 'Transferencia', 'Pago tarjeta', 'PAGO TC BANCO', ?, ?, '')", (date, account, amount),
+        ).lastrowid
+
+
+ok(req("POST", "/api/debts", {"type": "Tarjeta de credito", "name": "Doble", "month": "2024-03", "originalAmount": 900,
+                              "originalAmountUsd": 40, "creditLimit": 5000, "creditLimitUsd": 500, "dueDay": 31}))
+card = debt("Doble", "2024-03")
+assert card["balance_month"] == "2024-03" and debt("Doble", "2024-04")["balance_month"] == "2024-03"
+assert debt("Doble", "2024-02")["balance_month"] is None
+pay = lambda amount, date="2024-03-12", **more: req(
+    "POST", f"/api/debts/{card['id']}/payments", {"amount": amount, "date": date, "originAccount": "Efectivo", **more})
+total = lambda: ok(req("GET", "/api/dashboard?month=2024-03"))["transfers"]
+imported = bank_payment("2024-03-10", 300)
+status, answer = pay(300)
+assert status == 409 and answer["match"]["id"] == imported and total() == 300 and debt("Doble", "2024-03")["current_balance"] == 900
+ok(pay(300, linkTransaction=imported))
+assert total() == 300 and debt("Doble", "2024-03")["current_balance"] == 600
+payment = query("SELECT * FROM debt_payments ORDER BY id DESC LIMIT 1")[0]
+assert payment["transaction_id"] == imported and payment["date"] == "2024-03-10"
+ok(pay(300))  # ese movimiento ya tiene su abono: este es otro pago
+assert total() == 600 and debt("Doble", "2024-03")["current_balance"] == 300
+second = bank_payment("2024-03-14", 100)
+ok(pay(100, linkTransaction="new"))
+assert total() == 800 and debt("Doble", "2024-03")["current_balance"] == 200
+assert pay(100, linkTransaction=999999)[0] == 409  # un movimiento que no corresponde vuelve a preguntar
+bank_payment("2024-03-25", 50)
+ok(pay(50))  # lejos de la fecha no pregunta
+undo(req("DELETE", f"/api/transactions/{imported}"))
+assert debt("Doble", "2024-03")["current_balance"] == 150
+usd = bank_payment("2024-03-12", 320)
+with server.db_connection() as conn:
+    conn.execute("UPDATE transactions SET usd_amount=40 WHERE id=?", (usd,))
+ok(pay(40, currency="USD", linkTransaction=usd))
+paid = query("SELECT * FROM debt_payments ORDER BY id DESC LIMIT 1")[0]
+assert paid["exchange_rate"] == 8 and debt("Doble", "2024-03")["balance_usd"] == 0
+row = {"account": "Efectivo", "date": "2024-03-15", "amount": 40.0, "suggested_category": "Pago tarjeta"}
+ok(pay(40, date="2024-03-13", linkTransaction="new"))
+with server.db_connection() as conn:  # y al reves: el banco lo anota dias despues de «Pagar»
+    assert server.mark_duplicates(conn, [dict(row)])[0].get("duplicate")
+    assert not server.mark_duplicates(conn, [{**row, "date": "2024-03-28"}])[0].get("duplicate")
+    assert not server.mark_duplicates(conn, [{**row, "suggested_category": "Otros gastos"}])[0].get("duplicate")
+print("15) Pagos de tarjeta sin repetir OK")
+
+# 16) Pagar desde una cuenta que tambien guarda un ahorro
+accounts = ok(req("GET", "/api/meta"))["accounts"]
+SHARED, ONLY = [name for name in accounts if not query("SELECT 1 FROM ahorros WHERE account=?", name)
+                and not query("SELECT 1 FROM transactions WHERE account=?", name)][:2]
+balance = lambda key: next(a for a in ok(req("GET", "/api/ahorros/state"))["ahorros"] if a["id"] == key)["current_balance"]
+house = lambda amount, account: form("/api/house/payments", {"paymentDate": "2024-05-03", "amount": amount, "account": account})
+empty, second = make("Vacio", "Ahorro", SHARED), make("Segundo", "Ahorro", SHARED, 900)
+ok(house(500, SHARED))
+assert balance(empty) == 0 and balance(second) == 400  # sale del que alcanza
+rejected(house(500, SHARED), "quedaría en negativo")  # no se sabe de otro dinero en la cuenta
+ok(req("POST", "/api/transactions", {"date": "2024-05-01", "type": "Ingreso", "amount": 8000, "account": SHARED, "description": "Sueldo"}))
+ok(house(500, SHARED))
+assert balance(second) == 400 and board("2024-05")["expenses"] == 500  # del sueldo: gasto del mes
+spare = make("Sin fondos", "Ahorro", ONLY)
+ok(house(60, ONLY))
+assert balance(spare) == 0 and board("2024-05")["expenses"] == 560
+ok(req("POST", "/api/wedding/expenses", {"description": "Salon", "amount": 900, "date": "2024-05-04", "initialPayment": 450, "originAccount": SHARED}))
+assert last_tx()["ahorro_id"] is None and balance(second) == 400
+wedding = query("SELECT * FROM wedding_payments ORDER BY id DESC LIMIT 1")[0]
+ok(req("PUT", f"/api/wedding/payments/{wedding['id']}", {"amount": 300, "date": "2024-05-04", "originAccount": SHARED}))
+assert last_tx()["ahorro_id"] is None and last_tx()["amount"] == 300 and balance(second) == 400  # corregirlo no lo pasa al ahorro
+print("16) Pagos desde una cuenta con ahorros OK")
 print("TODO OK")
