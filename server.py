@@ -256,6 +256,8 @@ DEMO_RECURRING_SAMPLE_EXPENSES = [
 
 DATE_RE = re.compile(r"^(\d{2}/\d{2}/\d{4})\s+(\d+)\s+(.*)$")
 AMOUNT_RE = re.compile(r"(-?Q[\d,]+\.\d{2})\s+(Q[\d,]+\.\d{2})$")
+# Oficina, descripcion, referencia, secuencial y tipo de cheque: solo la descripcion dice que es el movimiento.
+BANRURAL_ENTRY_RE = re.compile(r"^\d{2,5} (\S.*?)(?: (\d+))? \d{5,}(?: (?:EFECTIVO|PROPIO|LOCAL))?$", re.IGNORECASE)
 GYT_INNER_DATE_RE = re.compile(r"^(\D.*?)\s+(\d{2}/\d{2}/\d{4}\s+\d+)\s+(.*-?Q[\d,]+\.\d{2}\s+Q[\d,]+\.\d{2})$")
 CARD_ENTRY_RE = re.compile(r"^(\d{2}/\d{2}/\d{4})\s+(\S+)\s+(.*?)\s+(-?(?:QTZ|DOL))\s+([\d,]+\.\d{2})(?:\s*\d{1,3})?$")
 PDF_DATE_RE = re.compile(r"\b(\d{4}-\d{2}-\d{2}|\d{2}/\d{2}/\d{4}|\d{2}-\d{2}-\d{4})\b")
@@ -681,6 +683,7 @@ def _init_db() -> None:
         ensure_column(conn, "imports", "usd_amount", "REAL")
         ensure_column(conn, "imports", "rule_key", "TEXT")
         ensure_column(conn, "imports", "edited", "INTEGER")
+        ensure_column(conn, "imports", "transfer_match", "INTEGER")
         ensure_column(conn, "imports", "code", "TEXT")
         # AUTOINCREMENT: un gasto nuevo no debe heredar los abonos de uno eliminado.
         conn.execute(
@@ -1765,7 +1768,9 @@ def other_bank_answer(found: str, account: str) -> dict | None:
     return {"ok": True, "otherBank": {"bank": found, "account": account, "options": options}}
 
 
-def check_statement_totals(rows: list[dict], text: str, report: dict, strict: bool = True) -> None:
+def check_statement_totals(
+    rows: list[dict], text: str, report: dict, strict: bool = True, balances: bool = True
+) -> None:
     """Compara lo leido con lo que dice el propio estado, para no perder movimientos en silencio.
 
     Usa los totales impresos (GYT) o, si no hay, que cada saldo salga del anterior."""
@@ -1774,7 +1779,7 @@ def check_statement_totals(rows: list[dict], text: str, report: dict, strict: bo
     ]
     plain = plain_header(text)
     counts = re.search(r"no\. de creditos:?\s*(\d+)\s+no\. de debitos:?\s*(\d+)", plain)
-    sums = re.search(r"valor (?:de )?creditos:?\s*q?([\d,]+\.\d{2})\s+valor (?:de )?debitos:?\s*-?q?([\d,]+\.\d{2})", plain)
+    sums = re.search(r"valor (?:de )?creditos:?\s*q?([\d,]+(?:\.\d+)?)\s+valor (?:de )?debitos:?\s*-?q?([\d,]+(?:\.\d+)?)", plain)
     if counts or sums:
         expected = sum(int(value) for value in counts.groups()) if counts else len(rows)
         same = not sums or all(
@@ -1789,7 +1794,7 @@ def check_statement_totals(rows: list[dict], text: str, report: dict, strict: bo
             report["totals_differ"] = True
         return
     chain = [(row["balance"], amount, row["date"]) for row, amount in zip(rows, signed) if row["balance"] is not None]
-    if len(chain) < 2:
+    if len(chain) < 2 or not balances:
         return
 
     def gaps(items) -> list[str]:
@@ -1873,7 +1878,11 @@ def parse_banrural_pdf(path: Path, source_name: str, account: str) -> list[dict]
             continue
         signed_amount = credit if credit > 0 else -abs(debit)
         description = entry[date_match.end() : debit_match.start()].strip(" -|")
-        description = re.sub(r"\s{2,}", " ", description) or "Movimiento Banrural"
+        description = re.sub(r"\s{2,}", " ", description)
+        document = ""
+        if parts := BANRURAL_ENTRY_RE.match(description):
+            description, document = parts.group(1), parts.group(2) or ""
+        description = description or "Movimiento Banrural"
         tipo = suggest_type(description, signed_amount, "Cuenta ahorro Banrural")
         rows.append(
             {
@@ -1881,7 +1890,7 @@ def parse_banrural_pdf(path: Path, source_name: str, account: str) -> list[dict]
                 "bank": "Banrural",
                 "product": "Cuenta ahorro Banrural",
                 "account": account,
-                "document": "",
+                "document": document,
                 "date": normalize_date(date_match.group(1)),
                 "description": description[:120],
                 "suggested_type": tipo,
@@ -1966,6 +1975,8 @@ STATEMENT_LINE_RE = re.compile(
 )
 STATEMENT_MONEY = r"\(?-?(?:Q|US\$|\$)?-?(?:\d{1,3}(?:,\d{3})+|\d+)\.\d{2}\)?-?(?:CR)?"
 STATEMENT_INTEGER = r"(?:\d{1,3}(?:,\d{3})+|\d+)"
+# Cantidad y valor de creditos y debitos al pie del Excel de GYT.
+TOTALS_LINE_RE = re.compile(r"(no\.?|numero|cantidad|valor|monto) (de )?(creditos|debitos)\b")
 BALANCE_LINE_RE = re.compile(r"(saldo (anterior|inicial|al corte|final|del periodo)|total(es)?\b)")
 CARD_PAYMENT_RE = re.compile(r"\b(PAGOS?|ABONOS?|GRACIAS)\b")
 # En una tabla sin signos: un abono a la tarjeta, no una compra como «PAGO LUZ EEGSA».
@@ -2711,7 +2722,7 @@ def table_rows(
         description = " ".join(cell(mapping.get("description")).split())
         if any(BALANCE_LINE_RE.match(plain_header(text)) for text in (description, date_text)):
             continue
-        if not date and not description:
+        if not date and (not description or TOTALS_LINE_RE.match(plain_header(date_text))):
             continue
         other_side = 0.0
         if "debit" in mapping or "credit" in mapping:
@@ -2969,6 +2980,7 @@ def mark_duplicates(conn: sqlite3.Connection, rows: list[dict]) -> list[dict]:
     Sirve para lo anotado a mano, que tiene otra descripcion; cada registro marca una sola fila."""
     used: set[int] = set()
     for row in rows:
+        side = import_side(row)
         if row.get("usd_amount"):
             # Si lo anotado no tiene dolares, se comparan quetzales con margen por el tipo de cambio.
             condition = "(ABS(usd_amount - ?) < 0.005 OR (usd_amount IS NULL AND ABS(amount - ?) <= ?))"
@@ -2976,9 +2988,18 @@ def mark_duplicates(conn: sqlite3.Connection, rows: list[dict]) -> list[dict]:
         else:
             condition, values = "ABS(amount - ?) < 0.005", (row["amount"],)
         matches = conn.execute(
-            f"SELECT id, type, category, description FROM transactions WHERE account=? AND date=? AND {condition} ORDER BY id",
+            f"""
+            SELECT id, type, category, description,
+                   (SELECT rule_key FROM imports WHERE imports.id = transactions.source_import_id) AS rule_key
+            FROM transactions WHERE account=? AND date=? AND {condition} ORDER BY id
+            """,
             (row["account"], row["date"], *values),
         ).fetchall()
+        # Lo que entra no es duplicado de lo que sale; entre varios, primero el del mismo nombre.
+        matches = sorted(
+            (item for item in matches if (transaction_side(item) or side) == side),
+            key=lambda item: item["description"] != row["description"],
+        )
         match = next((item for item in matches if item["id"] not in used), None)
         if not match and row.get("suggested_category") == DEBT_PAYMENT_CATEGORY and not row.get("usd_amount"):
             # Un pago hecho con «Pagar» suele salir en el banco unos dias despues.
@@ -3000,6 +3021,112 @@ def mark_duplicates(conn: sqlite3.Connection, rows: list[dict]) -> list[dict]:
             used.add(match["id"])
             row["duplicate"] = {key: match[key] for key in ("type", "category", "description")}
     return rows
+
+
+def import_side(row: dict) -> str:
+    """"in" si el dinero entra y "out" si sale; una transferencia lo recuerda de como venia en el estado."""
+    return money_side(row.get("suggested_type"), row.get("rule_key"))
+
+
+def transaction_side(row) -> str:
+    return money_side(row["type"], row["rule_key"])
+
+
+def money_side(tx_type: str | None, rule_key: str | None) -> str:
+    return {"Ingreso": "in", "Gasto": "out"}.get(tx_type) or str(rule_key or "").split("|")[0]
+
+
+def mark_repeated_files(rows: list[dict]) -> None:
+    """El mismo mes en PDF y en Excel: marca en el segundo archivo lo que ya trae el primero.
+
+    Dentro de un mismo archivo, dos movimientos iguales son dos movimientos."""
+    groups: dict[tuple, dict[str, list[dict]]] = {}
+    for row in sorted(rows, key=lambda item: item["id"]):
+        amount = round(row.get("usd_amount") or row["amount"], 2)
+        key = (row["account"], row["date"], amount, bool(row.get("usd_amount")), import_side(row))
+        groups.setdefault(key, {}).setdefault(row["source_name"], []).append(row)
+    for files in groups.values():
+        seen: list[dict] = []
+        for found in files.values():
+            for first, row in zip(seen, found):
+                if not row.get("duplicate"):
+                    row["duplicate"] = {
+                        "type": first["suggested_type"], "category": first["suggested_category"],
+                        "description": first["description"], "file": first["source_name"],
+                    }
+            if len(found) > len(seen):
+                seen = found
+
+
+# --- Traslados entre cuentas propias ---
+OWN_TRANSFER = ("Transferencia", "Transferencia entre cuentas")
+UNSURE_CATEGORIES = ("Otros gastos", "Otros ingresos")  # las que se ponen cuando el texto no dice que es
+TRANSFER_DAYS = 2  # un ACH puede verse al dia siguiente en la otra cuenta
+
+
+def free_transaction(conn: sqlite3.Connection, transaction_id: int) -> sqlite3.Row | None:
+    """El movimiento, si no pertenece a un ahorro, una tarjeta o a otra seccion."""
+    row = conn.execute("SELECT * FROM transactions WHERE id=?", (transaction_id,)).fetchone()
+    if row is None or row["debt_id"] is not None or category_locked(row) or linked_payment(conn, transaction_id):
+        return None
+    return row
+
+
+def mark_transfers(conn: sqlite3.Connection, rows: list[dict]) -> list[dict]:
+    """Sugiere que filas son la mitad de un traslado: el mismo monto sale de una cuenta y entra a otra.
+
+    Solo sugiere; row["transfer"] dice con que cuenta y la persona decide."""
+    taken = {row["transfer_match"] for row in rows if row.get("transfer_match")}
+    open_rows = [
+        row for row in rows
+        if row["debt_id"] is None and not row.get("duplicate") and not row.get("usd_amount")
+        and row["account"] != CASH_ACCOUNT
+        and row["suggested_type"] in ("Ingreso", "Gasto") and row["suggested_category"] in UNSURE_CATEGORIES
+    ]
+    days = lambda one, other: abs((datetime.fromisoformat(one) - datetime.fromisoformat(other)).days)
+    pairs = []
+    for index, row in enumerate(open_rows):
+        opposite = "Gasto" if row["suggested_type"] == "Ingreso" else "Ingreso"
+        for other in open_rows[index + 1:]:
+            if (
+                other["suggested_type"] == opposite and other["account"] != row["account"]
+                and abs(other["amount"] - row["amount"]) < 0.005 and days(row["date"], other["date"]) <= TRANSFER_DAYS
+            ):
+                pairs.append((days(row["date"], other["date"]), row["id"], 0, other["id"], row, other))
+        for item in conn.execute(
+            f"""
+            SELECT t.*, i.rule_key FROM transactions t LEFT JOIN imports i ON i.id = t.source_import_id
+            WHERE t.account NOT IN (?, ?) AND ABS(t.amount - ?) < 0.005 AND t.usd_amount IS NULL
+              AND ABS(julianday(t.date) - julianday(?)) <= {TRANSFER_DAYS}
+              AND ((t.type=? AND t.category IN (?, ?)) OR (t.type=? AND t.category=?))
+            """,
+            (row["account"], CASH_ACCOUNT, row["amount"], row["date"], opposite, *UNSURE_CATEGORIES, *OWN_TRANSFER),
+        ):
+            same_side = item["type"] == OWN_TRANSFER[0] and str(item["rule_key"] or "").startswith(
+                "in|" if row["suggested_type"] == "Ingreso" else "out|"
+            )
+            if item["id"] not in taken and not same_side and free_transaction(conn, item["id"]):
+                pairs.append((days(row["date"], item["date"]), row["id"], 1, item["id"], row, item))
+    used: set[tuple] = {(1, transaction_id) for transaction_id in taken}
+    for _, row_id, kind, other_id, row, other in sorted(pairs, key=lambda pair: pair[:4]):
+        if (0, row_id) in used or (kind, other_id) in used:
+            continue
+        used |= {(0, row_id), (kind, other_id)}
+        row["transfer"] = {"account": other["account"], "date": other["date"], "registered": bool(kind), "id": other_id}
+        if not kind:
+            other["transfer"] = {"account": row["account"], "date": row["date"], "registered": False, "id": row_id}
+    return rows
+
+
+def pending_imports(conn: sqlite3.Connection, scope: str, params: tuple) -> list[dict]:
+    """La bandeja, con los posibles duplicados y traslados ya marcados."""
+    rows = conn.execute(
+        f"SELECT * FROM imports WHERE action NOT IN ('Registrado', 'Ignorar / transferencia'){scope} ORDER BY date, id",
+        params,
+    ).fetchall()
+    pending = mark_duplicates(conn, [rowdict(row) for row in rows])
+    mark_repeated_files(pending)
+    return mark_transfers(conn, pending)
 
 
 def import_scope(debt_id) -> tuple[str, tuple]:
@@ -5968,6 +6095,10 @@ class App(BaseHTTPRequestHandler):
         elif parsed.path == "/api/imports/update":
             body = self.read_json()
             self.update_import(body)
+        elif parsed.path == "/api/imports/skip-duplicates":
+            self.skip_duplicates(self.read_json())
+        elif parsed.path == "/api/imports/transfers":
+            self.confirm_transfers(self.read_json())
         elif parsed.path == "/api/imports/account":
             self.move_imports(self.read_json())
         elif parsed.path == "/api/imports/commit":
@@ -6338,11 +6469,7 @@ class App(BaseHTTPRequestHandler):
         elif path == "/api/imports":
             scope, params = import_scope(query.get("debtId", [None])[0])
             with db_connection() as conn:
-                rows = conn.execute(
-                    f"SELECT * FROM imports WHERE action NOT IN ('Registrado', 'Ignorar / transferencia'){scope} ORDER BY date, id",
-                    params,
-                ).fetchall()
-                pending = mark_duplicates(conn, [rowdict(row) for row in rows])
+                pending = pending_imports(conn, scope, params)
                 rules = saved_dict(conn, RULES_SETTING)
             for row in pending:
                 key = row["rule_key"] or import_rule_key(row)
@@ -6459,6 +6586,34 @@ class App(BaseHTTPRequestHandler):
             self.serve_report_export(month, file_format)
         else:
             self.send_error(404)
+
+    def skip_duplicates(self, body: dict) -> None:
+        """Quita de la bandeja lo marcado como posible duplicado; lo ya registrado no se toca."""
+        scope, params = import_scope(body.get("debtId"))
+        with db_connection() as conn:
+            repeated = [row["id"] for row in pending_imports(conn, scope, params) if row.get("duplicate")]
+            conn.executemany("DELETE FROM imports WHERE id=?", [(import_id,) for import_id in repeated])
+        self.send_json({"ok": True, "count": len(repeated)})
+
+    def confirm_transfers(self, body: dict) -> None:
+        """La persona confirmo que esas filas son traslados. Lo ya registrado cambia hasta que se importe."""
+        wanted = {str(value) for value in body.get("ids") or []}
+        marked: set[int] = set()
+        with db_connection() as conn:
+            for row in pending_imports(conn, " AND debt_id IS NULL", ()):
+                match = row.get("transfer")
+                if not match or str(row["id"]) not in wanted or row["id"] in marked:
+                    continue
+                both = [(row["id"], match["id"] if match["registered"] else None)]
+                if not match["registered"]:
+                    both.append((match["id"], None))
+                for import_id, transaction_id in both:
+                    conn.execute(
+                        "UPDATE imports SET suggested_type=?, suggested_category=?, transfer_match=?, edited=1 WHERE id=?",
+                        (*OWN_TRANSFER, transaction_id, import_id),
+                    )
+                    marked.add(import_id)
+        self.send_json({"ok": True, "count": len(marked)})
 
     def move_imports(self, body: dict) -> None:
         """Pasa lo pendiente de la bandeja de cuentas a otra cuenta, sin volver a subir el archivo."""
@@ -6590,6 +6745,9 @@ class App(BaseHTTPRequestHandler):
                     table, header_index, mapping, name, bank_name, product, account, exchange_rate,
                     accounts=load_catalog()["accounts"] if debt_id is None else None, report=report,
                 )
+                if rows and debt_id is None:
+                    printed = "\n".join(" ".join(row) for row in table[header_index + 1:] if not row[0][:1].isdigit())
+                    check_statement_totals(rows, printed, report, balances=False)
             if not rows and not chosen:
                 guess = suggested or guess_columns(headers)
                 guess["positive"] = "expense" if product == "Tarjeta de credito" else "income"
@@ -6695,7 +6853,7 @@ class App(BaseHTTPRequestHandler):
             if row and {"suggested_type", "suggested_category"} & set(updates):
                 # La clave sale de como venia la fila, antes de la correccion.
                 key = row["rule_key"] or import_rule_key(row)
-                conn.execute("UPDATE imports SET rule_key=?, edited=1 WHERE id=?", (key, import_id))
+                conn.execute("UPDATE imports SET rule_key=?, edited=1, transfer_match=NULL WHERE id=?", (key, import_id))
                 changed = conn.execute("SELECT * FROM imports WHERE id=?", (import_id,)).fetchone()
                 # Una venta no se repite sola: cada una tiene su propio tipo de cambio.
                 if generic_description(key):
@@ -7615,6 +7773,14 @@ class App(BaseHTTPRequestHandler):
             repeated = card_payments = 0
             for row in rows:
                 tx_type = row["suggested_type"]
+                if row["transfer_match"] and (tx_type, row["suggested_category"]) == OWN_TRANSFER:
+                    # La otra mitad ya estaba registrada como ingreso o gasto: tambien pasa a ser traslado.
+                    other = free_transaction(conn, row["transfer_match"])
+                    if (
+                        other and other["type"] in ("Ingreso", "Gasto") and other["account"] != row["account"]
+                        and abs(other["amount"] - row["amount"]) < 0.005
+                    ):
+                        conn.execute("UPDATE transactions SET type=?, category=? WHERE id=?", (*OWN_TRANSFER, other["id"]))
                 if tx_type == "Ahorro":
                     # Los movimientos importados nunca quedan vinculados a un ahorro_id;
                     # reclasificar para no dejar un "Ahorro" fantasma fuera del modulo de Ahorros.

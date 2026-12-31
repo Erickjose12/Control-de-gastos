@@ -576,6 +576,99 @@ check("Una regla generica guardada antes ya no se aplica", (found[0]["suggested_
 check("Que nombres son genericos", [server.generic_description(f"out|{text}") for text in (
     "debito ach compensacion guate ach", "n.debito s/l transferencia electronica tif", "tef a : 111111111", "pago planilla", "retiro cajero", "ach banrural")],
     [True, True, False, False, False, False])
+
+# --- Traslados, repetidos entre archivos, descripciones y totales ---
+read_banrural = lambda text: server.BANRURAL_ENTRY_RE.match(text).groups()
+check("Banrural: solo queda la descripcion y la referencia", [read_banrural(text) for text in (
+    "9755 N.CREDITO S/L TRANSFERENCIA ELECTRONICA TIF 1850000001 1850000001 EFECTIVO", "914 3490000 14054 497000001",
+    "917 N.DEBITO S/L N.D. RECAUDO PRUEBA 483000001", "914 COMPRAS TIENDA *X 40293 0000004988 568000001")],
+    [("N.CREDITO S/L TRANSFERENCIA ELECTRONICA TIF", "1850000001"), ("3490000", "14054"),
+     ("N.DEBITO S/L N.D. RECAUDO PRUEBA", None), ("COMPRAS TIENDA *X 40293", "0000004988")])
+FULL_RURAL = [line.replace(" 11 12 ", " 1100001 1200001 ").replace(" 13 14 ", " 1300001 1400001 ").replace(" 15 16 ", " 1500001 1600001 ") for line in BANRURAL_LINES]
+RURAL_CSV = ("Fecha,Descripción,Referencia,Débito (-),Crédito (+),Saldo Contable\n01/12/2026,N.CREDITO S/L TRANSFERENCIA,1100001,0,50.00,5050.00\n"
+             "03/12/2026,COMPRAS TIENDA,1300001,20.00,0,5030.00\n04/12/2026,COMPRAS OTRA,1500001,30.00,0,5000.00\n")
+
+
+def add(name, data, account):
+    """Sube un archivo sin vaciar la bandeja, aceptando las columnas sugeridas."""
+    answer = upload(name, data, account=account)[1]
+    if answer.get("needsMapping"):
+        answer = upload(name, data, account=account, mapping=json.dumps(answer["guess"]))[1]
+    return answer
+
+
+commit = lambda: request("POST", "/api/imports/commit", {"debtId": "none"})[1]
+skip = lambda: request("POST", "/api/imports/skip-duplicates", {"debtId": "none"})[1]["count"]
+flags = lambda: [bool(row.get("duplicate")) for row in sorted(pending(), key=lambda row: row["id"])]
+clear()
+add("mes.pdf", make_pdf(FULL_RURAL), RURAL)
+from_pdf = [(r["description"], r["document"]) for r in pending()]
+clear()
+add("mes.csv", RURAL_CSV.encode(), RURAL)
+check("El PDF y el CSV de Banrural dan la misma descripcion", from_pdf, [(r["description"], r["document"]) for r in pending()])
+add("mes.pdf", make_pdf(FULL_RURAL), RURAL)
+check("PDF y CSV juntos: se marca solo el segundo archivo", flags(), [False] * 3 + [True] * 3)
+check("Omitir repetidos deja uno de cada uno", (skip(), len(pending()), {r["source_name"] for r in pending()}), (3, 3, {"mes.csv"}))
+check("Se registran", commit()["count"], 3)
+add("mes2.pdf", make_pdf(FULL_RURAL), RURAL)
+check("Y al volver a subirlos se omiten todos", (flags(), skip(), pending()), ([True] * 3, 3, []))
+
+SAME = "Fecha,Concepto,Debito,Credito\n10/11/2026,CAFE,7.00,\n10/11/2026,CAFE,7.00,\n10/11/2026,DEVOLUCION,,7.00\n"
+add("a.csv", SAME.encode(), RURAL)
+check("Dos compras iguales en un archivo no son repetidas", flags(), [False] * 3)
+add("b.csv", (SAME + "10/11/2026,CAFE,7.00,\n").encode(), RURAL)
+check("En otro archivo se marcan tantas como ya habia, y no lo que va al reves", flags(), [False] * 3 + [True] * 3 + [False])
+clear()
+request("POST", "/api/transactions", {"type": "Gasto", "category": "Otros gastos", "account": RURAL, "date": "2026-10-10", "amount": "44", "description": "A mano"})
+add("c.csv", b"Fecha,Concepto,Debito,Credito\n10/10/2026,ENTRA,,44.00\n10/10/2026,SALE,44.00,\n", RURAL)
+check("Lo que entra no es duplicado de un gasto", {r["description"]: bool(r.get("duplicate")) for r in pending()}, {"ENTRA": False, "SALE": True})
+
+# Traslados: la otra mitad ya registrada
+clear()
+month = lambda: {key: request("GET", "/api/dashboard?month=2026-08")[1][key] for key in ("income", "expenses")}
+add("g.csv", b"Fecha,Concepto,Debito,Credito\n05/08/2026,DEBITO ACH,300.00,\n06/08/2026,DEBITO ACH,80.00,\n07/08/2026,PAGO PLANILLA,,500.00\n", MONETARY)
+check("Sin la otra cuenta no hay sugerencia", [r.get("transfer") for r in pending()], [None] * 3)
+commit()
+RURAL_AUG = b"Fecha,Concepto,Debito,Credito\n06/08/2026,N.CREDITO TIF,,300.00\n06/08/2026,TIENDA,80.00,\n07/08/2026,N.DEBITO TIF,500.00,\n20/08/2026,N.CREDITO TIF,,80.00\n"
+add("r.csv", RURAL_AUG, RURAL)
+rows = pending()
+check("Se sugiere el monto que sale de una y entra a otra, no el sueldo, lo del mismo lado ni lo de otra fecha",
+      [(r["amount"], r["transfer"]["account"]) for r in rows if r.get("transfer")], [(300.0, MONETARY)])
+before = month()
+check("Confirmar marca la fila", request("POST", "/api/imports/transfers", {"ids": [r["id"] for r in rows]})[1]["count"], 1)
+check("Y no toca lo registrado hasta importar", (month(), [r["suggested_category"] for r in pending() if r["transfer_match"]]), (before, ["Transferencia entre cuentas"]))
+commit()
+check("Al importar, las dos mitades dejan de contar", (before, month()), ({"income": 500.0, "expenses": 380.0}, {"income": 580.0, "expenses": 660.0}))
+with server.db_connection() as conn:
+    check("Las dos quedan como traslado", [tuple(r) for r in conn.execute(
+        "SELECT account, type, category FROM transactions WHERE amount=300 AND date LIKE '2026-08%' ORDER BY date")],
+        [(MONETARY, *server.OWN_TRANSFER), (RURAL, *server.OWN_TRANSFER)])
+
+add("g3.csv", b"Fecha,Concepto,Debito,Credito\n05/08/2026,OTRO NOMBRE,,300.00\n05/08/2026,OTRO NOMBRE,300.00,\n", MONETARY)
+check("Un traslado registrado recuerda si salia o entraba", [bool(r.get("duplicate")) for r in pending()], [False, True])
+clear()
+
+# Cambiar de opinion y movimientos de otras secciones
+add("g2.csv", b"Fecha,Concepto,Debito,Credito\n05/07/2026,DEBITO ACH,310.00,\n05/07/2026,DEBITO ACH,320.00,\n", MONETARY)
+commit()
+with server.db_connection() as conn:
+    conn.execute("UPDATE transactions SET debt_id=? WHERE amount=320", (card_id,))
+add("r2.csv", b"Fecha,Concepto,Debito,Credito\n05/07/2026,N.CREDITO TIF,,310.00\n05/07/2026,N.CREDITO TIF,,320.00\n", RURAL)
+rows = pending()
+check("Lo ligado a una tarjeta no se sugiere", [r["amount"] for r in rows if r.get("transfer")], [310.0])
+request("POST", "/api/imports/transfers", {"ids": [rows[0]["id"]]})
+request("POST", "/api/imports/update", {"id": rows[0]["id"], "suggested_type": "Ingreso", "suggested_category": "Otros ingresos"})
+check("Si la persona lo regresa a ingreso, se olvida", pending()[0]["transfer_match"], None)
+commit()
+with server.db_connection() as conn:
+    check("Y el otro lado queda como gasto", conn.execute("SELECT type FROM transactions WHERE amount=310 AND account=?", (MONETARY,)).fetchone()[0], "Gasto")
+
+GYT_TABLE = ("Fecha,Descripción,Débito,Crédito,Saldo\n02/06/2026,TIENDA,10,,95.5\n01/06/2026,ABONO,,100.5,105.5\n"
+             "No. De créditos:,1,No. De débitos:,{count}\nValor de créditos:,100.5,Valor de débitos:,10\n")
+clear()
+check("Los totales al pie no son filas perdidas", add("t1.csv", GYT_TABLE.format(count=1).encode(), MONETARY)["notices"], [])
+clear()
+check("Y sirven para avisar si falta algo", ["3 movimientos y se leyeron 2" in text for text in add("t2.csv", GYT_TABLE.format(count=2).encode(), MONETARY)["notices"]], [True])
 httpd.shutdown()
 shutil.rmtree(tmp, ignore_errors=True)
 print("TODO OK")

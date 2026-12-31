@@ -2480,7 +2480,14 @@
               </div>
               <p id="importNotices" class="import-warning" role="status" hidden></p>
               <p id="importCurrencyWarning" class="import-warning" role="alert" hidden>El estado está en dólares y la cuenta elegida no. Cambia la cuenta destino antes de importar.</p>
-              <p id="importDuplicateWarning" class="import-warning" role="alert" hidden></p>
+              <div id="importDuplicateWarning" class="import-warning" role="alert" hidden>
+                <span id="importDuplicateText"></span>
+                <button id="importSkipDuplicates" class="ghost" type="button"></button>
+              </div>
+              <div id="importTransferWarning" class="import-warning" role="status" hidden>
+                <span id="importTransferText"></span>
+                <button id="importMarkTransfers" class="ghost" type="button"></button>
+              </div>
               <div class="table-tools">
                 <label>
                   Buscar en bandeja

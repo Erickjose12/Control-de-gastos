@@ -1521,6 +1521,49 @@ button.section-card:focus-visible {
   padding: 10px 12px;
 }
 
+.import-warning:has(> button) {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  justify-content: space-between;
+}
+
+.import-warning > span {
+  flex: 1 1 260px;
+}
+
+.import-transfer {
+  color: var(--muted);
+  display: block;
+  font-size: 12px;
+  margin-top: 3px;
+}
+
+.import-transfer button {
+  background: none;
+  border: 0;
+  color: var(--accent-active-text);
+  cursor: pointer;
+  font: inherit;
+  font-weight: 700;
+  min-height: 24px;
+  padding: 0;
+  text-decoration: underline;
+}
+
+@media (max-width: 700px) {
+  .import-transfer button {
+    min-height: 40px;
+  }
+
+  /* En la lista del celular la celda es una fila flexible: las notas van debajo del texto, no al lado. */
+  .import-text {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+}
+
 .import-warning[hidden] {
   display: none;
 }

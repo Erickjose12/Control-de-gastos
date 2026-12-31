@@ -2173,7 +2173,15 @@ function duplicateNote(row) {
   if (!row.duplicate) return "";
   // La descripcion de lo ya registrado puede traer montos: no se muestra en modo privacidad.
   const name = privacy.on ? row.duplicate.category : row.duplicate.description;
-  return `<small class="import-duplicate">Posible duplicado de «${escapeHtml(name)}» (${escapeHtml(row.duplicate.type)})</small>`;
+  const where = row.duplicate.file ? "también viene en el otro archivo" : row.duplicate.type;
+  return `<small class="import-duplicate">Posible duplicado de «${escapeHtml(name)}» (${escapeHtml(where)})</small>`;
+}
+
+// El mismo monto sale de una cuenta y entra a otra: se sugiere, y la persona decide.
+function transferNote(row) {
+  if (row.transfer_match) return '<small class="import-transfer">Traslado entre tus cuentas</small>';
+  if (!row.transfer) return "";
+  return `<small class="import-transfer">¿Traslado con ${escapeHtml(row.transfer.account)}? <button type="button" data-import-action="transfer">Sí, es traslado</button></small>`;
 }
 
 function importCategories(type) {
@@ -2222,7 +2230,7 @@ function renderImports() {
             (row) => `
             <tr data-id="${row.id}"${row.duplicate ? ' class="is-duplicate"' : ""}>
               <td>${escapeHtml(row.date)}</td>
-              <td class="description">${importDescription(row)}${row.remembered ? '<small class="import-remembered">Como tu corrección anterior</small>' : ""}${duplicateNote(row)}</td>
+              <td class="description"><div class="import-text">${importDescription(row)}${row.remembered ? '<small class="import-remembered">Como tu corrección anterior</small>' : ""}${duplicateNote(row)}${transferNote(row)}</div></td>
               <td><select class="import-edit" data-import-field="suggested_type" aria-label="Tipo">${optionList(importTypes(row), row.suggested_type)}</select></td>
               <td><select class="import-edit" data-import-field="suggested_category" aria-label="Categoría">${optionList(importCategories(row.suggested_type), row.suggested_category)}</select></td>
               <td class="money ${amountClassForType(row.suggested_type)}">${importAmount(row)}</td>
@@ -2254,10 +2262,18 @@ function renderImportWorkflow(filteredCount = state.imports.length) {
   $("importCurrencyWarning").hidden = !wrongCurrency;
   const duplicates = state.imports.filter((row) => row.duplicate).length;
   $("importDuplicateWarning").hidden = !duplicates;
-  $("importDuplicateWarning").textContent =
+  $("importDuplicateText").textContent =
     duplicates === 1
-      ? "1 movimiento parece que ya lo registraste. Si es el mismo, elimínalo antes de importar."
-      : `${duplicates} movimientos parece que ya los registraste. Si son los mismos, elimínalos antes de importar.`;
+      ? "1 movimiento parece repetido: ya está registrado o viene en otro archivo."
+      : `${duplicates} movimientos parecen repetidos: ya están registrados o vienen en otro archivo.`;
+  $("importSkipDuplicates").textContent = duplicates === 1 ? "Omitir el repetido" : `Omitir los ${duplicates} repetidos`;
+  const transfers = state.imports.filter((row) => row.transfer).length;
+  $("importTransferWarning").hidden = !transfers;
+  $("importTransferText").textContent =
+    transfers === 1
+      ? "1 movimiento parece un traslado entre tus cuentas. Como traslado no cuenta como ingreso ni gasto."
+      : `${transfers} movimientos parecen traslados entre tus cuentas. Como traslado no cuentan como ingreso ni gasto.`;
+  $("importMarkTransfers").textContent = transfers === 1 ? "Marcarlo como traslado" : `Marcar los ${transfers} como traslado`;
   $("importSubmitBtn").textContent = hasFile ? "Revisar archivo" : "Selecciona un archivo";
   $("cancelImportBtn").hidden = !hasFile && !hasImports;
 }
@@ -3277,17 +3293,41 @@ $("accountSelect").addEventListener("change", async () => {
 });
 $("accountImportBtn").addEventListener("click", () => openStatementImport(null));
 
+async function skipDuplicates() {
+  const { count } = await api("/api/imports/skip-duplicates", {
+    method: "POST",
+    body: JSON.stringify({ debtId: state.importDebtId || "none" }),
+  });
+  await loadImports();
+  toast(count === 1 ? "Se omitió 1 movimiento repetido." : `Se omitieron ${count} movimientos repetidos.`);
+}
+
+async function markTransfers(ids) {
+  const { count } = await api("/api/imports/transfers", { method: "POST", body: JSON.stringify({ ids }) });
+  await loadImports();
+  if (count) toast(count === 1 ? "Marcado como traslado." : `${count} movimientos marcados como traslado.`);
+}
+
+$("importSkipDuplicates").addEventListener("click", skipDuplicates);
+$("importMarkTransfers").addEventListener("click", () =>
+  markTransfers(state.imports.filter((row) => row.transfer).map((row) => row.id)),
+);
+
 $("commitBtn").addEventListener("click", async () => {
   if (!state.imports.length) return;
   const duplicates = state.imports.filter((row) => row.duplicate).length;
   if (duplicates) {
-    const confirmed = await askDialog({
-      title: "Hay posibles duplicados",
-      message: `${duplicates} de los movimientos parecen ya registrados. Los que sean idénticos no se repiten; los demás pueden quedar dos veces.`,
-      confirmLabel: "Importar de todos modos",
-      danger: true,
+    const answer = await askDialog({
+      title: duplicates === 1 ? "Hay 1 posible repetido" : `Hay ${duplicates} posibles repetidos`,
+      message: "Ya están registrados o vienen en otro archivo de la bandeja. Si los importas, pueden quedar dos veces.",
+      confirmLabel: duplicates === state.imports.length ? "Omitirlos" : "Omitirlos e importar los demás",
+      altLabel: "Importar todos",
     });
-    if (!confirmed) return;
+    if (!answer) return;
+    if (answer !== "alt") {
+      await skipDuplicates();
+      if (!state.imports.length) return;
+    }
   }
   const button = $("commitBtn");
   if (button.getAttribute("aria-busy") === "true") return;
@@ -4329,11 +4369,15 @@ $("importsBody").addEventListener("change", async (event) => {
 });
 
 $("importsBody").addEventListener("click", async (event) => {
-  const button = event.target.closest("button[data-import-action='delete']");
+  const button = event.target.closest("button[data-import-action]");
   if (!button) return;
   const row = button.closest("tr[data-id]");
   if (!row) return;
   const importId = row.dataset.id;
+  if (button.dataset.importAction === "transfer") {
+    await markTransfers([importId]);
+    return;
+  }
   await api(`/api/imports/${importId}`, { method: "DELETE" });
   await loadImports();
 });
