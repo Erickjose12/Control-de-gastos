@@ -344,7 +344,7 @@ function toastDeleted(message, undo) {
       for (const trashId of undo.trashIds) {
         await api(`/api/papelera/${undo.kind}/${trashId}/restore`, { method: "POST" });
       }
-      await Promise.all([refreshAfterPapeleraAction(), refreshMonthlyData(), loadDueSoon()]);
+      await refreshAfterPapeleraAction();
       toast("Se restauró lo que eliminaste.", { type: "success" });
     },
   });
@@ -775,7 +775,9 @@ function papeleraRowHtml(kind, item) {
     if (item.cascadeLabel) subtitle += ` · ${escapeHtml(item.cascadeLabel)}`;
   } else if (kind === "debt") {
     badge = "Deuda";
-    title = `${escapeHtml(item.name)} · ${fmtMoney.format(item.current_balance)}`;
+    // El saldo de una tarjeta va por mes y vuelve al restaurarla.
+    const balance = item.type === "Tarjeta de credito" ? "" : ` · ${fmtMoney.format(item.current_balance)}`;
+    title = `${escapeHtml(item.name)}${balance}`;
     subtitle = [item.type, item.bank].filter(Boolean).map(escapeHtml).join(" · ");
   } else {
     badge = "Ahorro";
@@ -813,7 +815,7 @@ function renderPapelera() {
 }
 
 async function refreshAfterPapeleraAction() {
-  await Promise.all([loadPapelera(), loadDashboard(), loadDebts(), loadAhorros()]);
+  await Promise.all([refreshMonthlyData(), refreshLinkedSections()]);
 }
 
 async function loadImportExchangeRate() {
@@ -910,6 +912,11 @@ async function loadMonthlyControl() {
   if ($("monthInput").value !== month) return;
   state.monthlyControl = data;
   renderMonthlyControl();
+}
+
+// Casa, Boda y Próximos pagos cambian cuando se corrige, elimina o restaura un movimiento suyo.
+function refreshLinkedSections() {
+  return Promise.all([loadHouse(), loadWedding(), loadDueSoon()]);
 }
 
 async function refreshMonthlyData() {
@@ -1200,7 +1207,9 @@ function dueRowHtml(item) {
   const tag = clickable ? "button" : "div";
   const attrs = clickable ? `type="button" data-due-view="${escapeHtml(item.view)}" title="Abrir ${escapeHtml(item.sourceLabel)}"` : "";
   const amount = item.amount === null || item.amount === undefined
-    ? `<strong class="due-amount-unknown">Monto sin definir</strong>`
+    ? item.usdBalance
+      ? `<strong>${escapeHtml(fmtUsd.format(item.usdBalance))}</strong>`
+      : `<strong class="due-amount-unknown">Monto sin definir</strong>`
     : `<strong>${fmtMoney.format(item.amount)}</strong>`;
   const note = item.amountNote ? `${escapeHtml(item.amountNote)} · ` : "";
   return `
@@ -2432,6 +2441,16 @@ function renderHouse() {
 function debtDueInfo(debt) {
   const today = new Date();
   today.setHours(0, 0, 0, 0);
+  if (debt.due_day && debt.carried_from && (debt.current_balance || debt.balance_usd)) {
+    // Saldo que viene de otro mes: venció entonces, igual que en Próximos pagos.
+    const [year, month] = debt.carried_from.split("-").map(Number);
+    const day = Math.min(debt.due_day, new Date(year, month, 0).getDate());
+    const due = new Date(year, month - 1, day);
+    if (due < today) {
+      const dueLabel = formatDisplayDate(`${debt.carried_from}-${String(day).padStart(2, "0")}`);
+      return { label: `Venció el ${dueLabel}`, tone: "soon", days: Math.round((due - today) / (1000 * 60 * 60 * 24)) };
+    }
+  }
   if (debt.due_day) {
     let due = new Date(today.getFullYear(), today.getMonth(), debt.due_day);
     if (due < today) due = new Date(today.getFullYear(), today.getMonth() + 1, debt.due_day);
@@ -2540,7 +2559,7 @@ function renderCardBack(debt, flipped) {
   const money = (value) => (value ? fmtMoney.format(value) : "");
   const rows = isCard
     ? [
-        row("Por pagar", [fmtMoney.format(debt.current_balance), debt.balance_usd ? fmtUsd.format(debt.balance_usd) : ""]),
+        row(debt.carried_from ? `Por pagar (de ${reportMonthLabel(debt.carried_from)})` : "Por pagar", [fmtMoney.format(debt.current_balance), debt.balance_usd ? fmtUsd.format(debt.balance_usd) : ""]),
         row("Disponible", [
           debt.available !== null ? fmtMoney.format(debt.available) : "",
           debt.available_usd !== null ? fmtUsd.format(debt.available_usd) : "",
@@ -3028,7 +3047,7 @@ async function askDeleteTransaction(transactionId) {
   const tx = await api(`/api/transactions/${transactionId}`);
   state.deleteTransactionId = transactionId;
   state.deleteTransactionIds = [Number(transactionId)];
-  $("deleteTransactionText").textContent = `Vas a eliminar "${tx.description}" por ${fmtMoney.format(tx.amount)}. Podrás restaurarlo después desde la Papelera.`;
+  $("deleteTransactionText").textContent = `Vas a eliminar "${tx.description}" por ${fmtMoney.format(tx.amount)}.${tx.linked_section ? ` También se quitará de ${tx.linked_section}.` : ""} Podrás restaurarlo después desde la Papelera.`;
   openModal("deleteTransactionModal");
 }
 
@@ -3068,6 +3087,11 @@ async function showEditTransaction(transactionId) {
   form.elements.usdAmount.value = tx.usd_amount || "";
   form.elements.description.value = tx.description;
   form.dataset.categoryLocked = tx.category_locked ? "1" : "";
+  form.elements.type.disabled = Boolean(tx.type_locked); // deshabilitado no se envia
+  $("editLinkedNote").hidden = !tx.linked_section;
+  $("editLinkedNote").textContent = tx.linked_section
+    ? `Este movimiento viene de ${tx.linked_section}: lo que cambies aquí también cambia ahí.`
+    : "";
   form.dataset.category = tx.category;
   form.dataset.type = tx.type;
   $("editTransactionStatus").textContent = "";
@@ -4742,12 +4766,11 @@ function openDebtEditForm(debt) {
   form.elements.monthlyPayment.value = debt.monthly_payment ?? "";
   form.elements.startDate.value = debt.start_date ?? "";
   form.elements.endDate.value = debt.end_date ?? "";
-  const paidSince = (original, balance) => Math.max(Number(original || 0) - Number(balance || 0), 0);
   cardDebt = {
     original: debt.original_amount ?? "",
     originalUsd: debt.original_amount_usd ?? "",
-    paid: paidSince(debt.original_amount, debt.current_balance),
-    paidUsd: paidSince(debt.original_amount_usd, debt.balance_usd),
+    paid: debt.month_paid || 0,
+    paidUsd: debt.month_paid_usd || 0,
   };
   syncCardAmounts();
   $("debtFormTitle").textContent = "Editar registro";
@@ -4788,6 +4811,9 @@ function showDebtDetail(debtId) {
   if (debt.bank) rows.push(detailItem("Banco", escapeHtml(debt.bank)));
   rows.push(detailItem(isCard ? "Por pagar" : "Saldo actual", escapeHtml(fmtMoney.format(debt.current_balance))));
   if (isCard) {
+    if (debt.carried_from) {
+      rows.push(detailItem("Saldo pendiente de", `${escapeHtml(longMonthLabel(debt.carried_from))} <span class="muted-inline">(sigue aquí hasta que lo pagues o anotes el nuevo)</span>`));
+    }
     if (debt.balance_usd) {
       rows.push(
         detailItem(
@@ -5251,7 +5277,7 @@ $("editTransactionForm").addEventListener("submit", async (event) => {
   }
   closeModals();
   toast("Movimiento actualizado.");
-  await Promise.all([refreshMonthlyData(), loadReports()]);
+  await Promise.all([refreshMonthlyData(), loadReports(), refreshLinkedSections()]);
 });
 
 $("confirmDeleteBtn").addEventListener("click", async () => {
@@ -5291,7 +5317,7 @@ $("confirmDeleteBtn").addEventListener("click", async () => {
     showAhorroDetail(ahorroDetailId);
   } else {
     closeModals();
-    await refreshMonthlyData();
+    await Promise.all([refreshMonthlyData(), refreshLinkedSections()]);
   }
 });
 
