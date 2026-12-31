@@ -1373,29 +1373,52 @@ OWN_BANK_RE = re.compile(r"\b(BANRURAL|AHORROS?)\b")
 PURCHASE_RE = re.compile(r"\b(COMPRAS?|CONSUMOS?|POS|COMISION(ES)?|SEGUROS?|INTERES(ES)?|RETENCION|ISR|IMPUESTOS?)\b")
 
 
+def word_pattern(words: str) -> re.Pattern:
+    """Busca al inicio de una palabra; con «=» al final la palabra tiene que estar completa (GAS= no es GASEOSA)."""
+    parts = [re.escape(word).replace(r"\ ", r"[\s*.\-]*").replace("=", r"(?![A-Z])") for word in words.split("|")]
+    return re.compile(rf"(?<![A-Z])(?:{'|'.join(parts)})")
+
+
+# Categoria de un gasto segun su texto (en mayusculas y sin tildes). Gana la primera que coincide.
+EXPENSE_PATTERNS = [
+    (category, word_pattern(words))
+    for category, words in (
+        # Lo que se confunde con un comercio: impuestos, hoteles y retiros.
+        ("Otros gastos", "SUPERINTENDENCIA|SAT=|HOTEL|HOSTAL|HOSPEDAJE|RETIRO|CAJERO|ATM=|AGENCIA"),
+        ("Entretenimiento", "NETFLIX|SPOTIFY|DISNEY|HBO|PRIME VIDEO|YOUTUBE|CINEPOLIS|CINEMARK|CINE=|CINES=|"
+                            "ALBACINEMA|UNIVERSAL STUDIOS|PLAYSTATION|XBOX|NINTENDO"),
+        ("Comida fuera", "UBER EATS|PEDIDOS YA|MCDONALD|RESTAUR|CAFE|POLLO|PIZZA|PIZZERIA|DOMINOS|STARBUCKS|"
+                         "BURGER|SUBWAY|WENDY|KFC|TACO BELL|LITTLE CAESAR|PANADERIA|HELADERIA|COMEDOR"),
+        ("Servicios", "TIGO|CLARO=|EEGSA|ENERGUATE|EMPAGUA|AGUA=|AGUAS=|TROPIGAS|ZETA GAS|GAS PROPANO"),
+        ("Supermercado", "SUPER=|SUPERMERCADO|SUPERTIENDA|SUPERPAIZ|UNISUPER|ECONOSUPER|WALMART|DESPENSA|PAIZ|"
+                         "PRICESMART|PRICE SMART|LA TORRE="),
+        ("Salud", "GYM|FARMA|MEDIC|HOSPITAL|CLINICA|LABORATORIO|DENTAL|DENTISTA|MEYKOS"),
+        ("Educacion", "UDEMY|COURSERA|UNIVERSIDAD|UNIVERSITARI|COLEGI|ESCUELA"),
+        ("Transporte", "UBER|INDRIVE|TAXI|GASOLIN|GAS=|COMBUSTIBLE|DIESEL|SHELL|TEXACO|PUMA ENERGY|PARQUEO|PEAJE"),
+    )
+]
+# «Uno» es una gasolinera solo al inicio del comercio, no en «Torre Uno».
+UNO_STATION_RE = re.compile(r"^(?:(?:COMPRA|CONSUMO|POS|ESTACION)[\s*.:\-]+)*UNO(?![A-Z])")
+
+
 def suggest_category(description: str, amount: float) -> str:
-    desc = description.upper()
+    desc = plain_header(description).upper()
     if amount > 0:
-        if any(token in desc for token in ("PLANILLA", "SALARIO", "SUELDO")):
-            return "Sueldo GYT"
-        if "CREDITO ACH" in desc:
-            return "Otros ingresos"
-        return "Otros ingresos"
+        return "Sueldo GYT" if SALARY_RE.search(desc) else "Otros ingresos"
     if CARD_BILL_RE.search(desc):
         return "Pago tarjeta"
-    if any(token in desc for token in ("TIGO", "CLARO", "EEGSA", "ENERGUATE", "AGUA")):
-        return "Servicios"
-    if any(token in desc for token in ("SUPER", "WALMART", "DESPENSA", "PAIZ")):
-        return "Supermercado"
-    if any(token in desc for token in ("MCDONALD", "RESTAUR", "CAFE", "POLLO")):
-        return "Comida fuera"
-    if any(token in desc for token in ("GYM", "FARMA", "MEDIC")):
-        return "Salud"
-    if any(token in desc for token in ("UDEMY", "UNIVERS", "COLEG")):
-        return "Educacion"
-    if any(token in desc for token in ("UBER", "GAS", "SHELL", "UNO ")):
-        return "Transporte"
-    return "Otros gastos"
+    for category, pattern in EXPENSE_PATTERNS:
+        if pattern.search(desc):
+            return category
+    return "Transporte" if UNO_STATION_RE.search(desc) else "Otros gastos"
+
+
+def own_category(catalog: dict, kind: str, category: str) -> str:
+    """La categoria sugerida con el nombre que le puso la persona; si la quito de su lista, la general."""
+    for name in (category, (catalog.get("renamed") or {}).get(category)):
+        if name in catalog[kind]:
+            return name
+    return "Otros ingresos" if kind == "income" else "Otros gastos"
 
 
 def suggest_type(description: str, signed_amount: float, product: str = "") -> str:
@@ -1516,11 +1539,9 @@ def default_category_for_type(tx_type: str, account: str = "") -> str:
     if tx_type == "Ingreso":
         catalog = load_catalog()
         salary = "Sueldo BAC USD" if "BAC" in account else "Sueldo GYT" if "GYT" in account else None
-        if salary in catalog["income"]:
-            return salary
-        if "Sueldo" in catalog["income"] and account == catalog["roles"]["main"]:
-            return "Sueldo"
-        return "Otros ingresos"
+        if salary and (own := own_category(catalog, "income", salary)) != "Otros ingresos":
+            return own
+        return own_category(catalog, "income", "Sueldo") if account == catalog["roles"]["main"] else "Otros ingresos"
     return "Otros gastos"
 
 
@@ -1859,7 +1880,21 @@ def plain_header(name) -> str:
     return "".join(char for char in text if not unicodedata.combining(char))
 
 
-NUMERIC_DATE_RE = re.compile(r"(\d{1,2})[/-](\d{1,2})[/-](\d{4}|\d{2})(?!\d)")
+NUMERIC_DATE_RE = re.compile(r"(\d{1,2})[/.-](\d{1,2})[/.-](\d{4}|\d{2})(?![\d.])")
+OLDEST_STATEMENT_YEAR = 2000
+
+
+def usable_date(date: str, text: str, report: dict) -> bool:
+    """Si la fecha de un movimiento sirve; lo que no se pudo leer o no tiene sentido queda en report."""
+    if not date:
+        report.setdefault("bad_dates", []).append(text)
+        return False
+    if not OLDEST_STATEMENT_YEAR <= int(date[:4]) <= datetime.now().year + 1:
+        report.setdefault("odd_years", []).append(text)
+        return False
+    if date > (datetime.now() + timedelta(days=1)).strftime("%Y-%m-%d"):
+        report["future"] = report.get("future", 0) + 1
+    return True
 
 
 def dates_month_first(values) -> bool:
@@ -1890,9 +1925,16 @@ def parse_statement_date(value, month_first: bool = False) -> str:
             day, month = month, day
         if month > 12 >= day:
             day, month = month, day
-    elif match := re.match(r"(\d{1,2})[/ -]([A-Za-z]{3,})\.?[/ -](\d{4}|\d{2})(?!\d)", text):
+    elif match := re.match(
+        r"(\d{1,2})(?:[/ -]|\s+de\s+)([A-Za-z]{3,})\.?,?(?:[/ -]|\s+del?\s+)(\d{4}|\d{2})(?!\d)", text, re.IGNORECASE
+    ):
         day, year = int(match.group(1)), int(match.group(3))
         month = STATEMENT_MONTHS.get(match.group(2)[:3].upper(), 0)
+    elif match := re.match(r"([A-Za-z]{3,})\.?\s+(\d{1,2}),?\s+(\d{4})(?!\d)", text):
+        day, year = int(match.group(2)), int(match.group(3))
+        month = STATEMENT_MONTHS.get(match.group(1)[:3].upper(), 0)
+    elif match := re.fullmatch(r"((?:19|20)\d{2})(\d{2})(\d{2})", text):
+        year, month, day = (int(part) for part in match.groups())
     elif re.fullmatch(r"\d{5}(\.\d+)?", text) and 30000 <= float(text) <= 80000:
         # Excel guarda las fechas como dias desde 1899-12-30.
         return (datetime(1899, 12, 30) + timedelta(days=int(float(text)))).strftime("%Y-%m-%d")
@@ -1904,10 +1946,33 @@ def parse_statement_date(value, month_first: bool = False) -> str:
         return ""
 
 
-def statement_amount(text) -> float | None:
+DOT_THOUSANDS_RE = re.compile(r"\d{1,3}(\.\d{3})+")
+
+
+def bare_amount(text) -> str:
+    """El numero de un monto, sin moneda, signo, espacios ni apostrofos de miles."""
+    return re.sub(r"US\$|GTQ|USD|CR|DB|[Q$\s()+\-−–'’]", "", str(text), flags=re.IGNORECASE)
+
+
+def dots_are_thousands(texts) -> bool:
+    """True si en estas columnas «1.234» es mil doscientos: nadie escribe tres decimales.
+
+    Manda lo que digan los demas montos: «12.50» o «1,234» indican que el punto es decimal."""
+    numbers = [bare_amount(text) for text in texts]
+    if not any(DOT_THOUSANDS_RE.fullmatch(number) and not number.startswith("0") for number in numbers):
+        return False
+    if any(re.fullmatch(r"[\d.]*\d,\d{1,2}|\d{1,3}(\.\d{3}){2,}", number) for number in numbers):
+        return True
+    return not any(re.fullmatch(r"[\d,]*\.(\d{1,2}|\d{4,})|\d{1,3}(,\d{3})+(\.\d+)?|0\.\d+", number) for number in numbers)
+
+
+def statement_amount(text, dot_thousands: bool = False) -> float | None:
     raw = str(text).strip()
-    negative = raw.startswith("(") or "-" in raw
-    cleaned = re.sub(r"US\$|GTQ|USD|CR|DB|[Q$\s()+\-]", "", raw, flags=re.IGNORECASE)
+    negative = raw.startswith("(") or bool(re.search(r"[-−–]", raw))
+    cleaned = bare_amount(raw)
+    if cleaned.count(".") > 1 or dot_thousands:
+        if DOT_THOUSANDS_RE.fullmatch(cleaned):
+            cleaned = cleaned.replace(".", "")
     if re.fullmatch(r"(\d{1,3}(\.\d{3})+|\d+),\d{1,2}", cleaned):
         # Coma decimal ("1.234,50"), como la escriben algunos CSV.
         cleaned = cleaned.replace(".", "").replace(",", ".")
@@ -1942,11 +2007,8 @@ def import_category(tx_type: str, description: str, signed_amount: float, accoun
         if not SALARY_RE.search(text):
             return "Otros ingresos"
         category = default_category_for_type("Ingreso", account)
-        if category == "Otros ingresos" and "Sueldo" in catalog["income"]:
-            return "Sueldo"
-        return category
-    category = suggest_category(text, signed_amount)
-    return category if category in catalog["expense"] else "Otros gastos"
+        return own_category(catalog, "income", "Sueldo") if category == "Otros ingresos" else category
+    return own_category(catalog, "expense", suggest_category(text, signed_amount))
 
 
 def statement_row(source_name, bank, product, account, document, date, description, signed_amount, balance, notes) -> dict:
@@ -2081,6 +2143,8 @@ def parse_generic_pdf(
             continue
         if not date:
             report.setdefault("bad_dates", []).append(date_text)
+            continue
+        if not BALANCE_LINE_RE.match(plain_header(description)) and not usable_date(date, date_text, report):
             continue
         if BALANCE_LINE_RE.match(plain_header(description)):
             previous = statement_amount(amounts[-1])
@@ -2478,9 +2542,19 @@ def table_rows(
         return [cells[index] for cells in table[header_index + 1:] if index is not None and index < len(cells)]
 
     month_first = report["month_first"] = dates_month_first(column("date"))
+    money_fields = ("debit", "credit", "amount", "usd", "balance")
+    # En un .xlsx el punto siempre es decimal: el archivo guarda numeros, no texto.
+    dot_thousands = not source_name.lower().endswith(".xlsx") and dots_are_thousands(
+        text for field in money_fields for text in column(field)
+    )
+    report["dot_thousands"] = dot_thousands
+
+    def money(text: str) -> float | None:
+        return statement_amount(text, dot_thousands)
+
     # Algunas tarjetas traen todo en positivo: ahi solo la descripcion dice cual es un pago.
     unsigned = not any(
-        (statement_amount(text) or 0) < 0 or text.strip().upper().endswith(("CR", "DB")) for text in column("amount")
+        (money(text) or 0) < 0 or text.strip().upper().endswith(("CR", "DB")) for text in column("amount")
     )
     for cells in table[header_index + 1:]:
         def cell(index):
@@ -2493,14 +2567,17 @@ def table_rows(
             continue
         if not date and not description:
             continue
+        other_side = 0.0
         if "debit" in mapping or "credit" in mapping:
-            debit = statement_amount(cell(mapping.get("debit"))) or 0.0
-            credit = statement_amount(cell(mapping.get("credit"))) or 0.0
+            debit = money(cell(mapping.get("debit"))) or 0.0
+            credit = money(cell(mapping.get("credit"))) or 0.0
             signed = abs(credit) if credit else -abs(debit)
+            if debit and credit:
+                other_side = -abs(debit)  # la fila trae los dos: son dos movimientos
             if not signed and "amount" in mapping:
-                signed = statement_amount(cell(mapping["amount"])) or 0.0
+                signed = money(cell(mapping["amount"])) or 0.0
         else:
-            signed = statement_amount(cell(mapping.get("amount"))) or 0.0
+            signed = money(cell(mapping.get("amount"))) or 0.0
             mark = cell(mapping.get("amount")).upper()[-2:]
             if mark in ("CR", "DB"):
                 signed = abs(signed) if mark == "CR" else -abs(signed)
@@ -2510,35 +2587,40 @@ def table_rows(
                 signed = -signed
         dollars = False
         if not signed and "usd" in mapping:
-            signed = statement_amount(cell(mapping["usd"])) or 0.0
+            signed = money(cell(mapping["usd"])) or 0.0
             if mapping.get("positive") == "expense":
                 signed = -signed
             dollars = True
         if not signed:
+            texts = [cell(mapping.get(field)) for field in money_fields if field != "balance"]
+            if any(re.search(r"\w", text) and money(text) is None for text in texts):
+                report["bad_amounts"] = report.get("bad_amounts", 0) + 1
             continue
-        if not date:
-            report.setdefault("bad_dates", []).append(date_text)
+        if not usable_date(date, date_text, report):
             continue
         description = description or "Sin descripción"
         own = cell(extra.get("cuenta")) in (accounts or [])
-        row = statement_row(
-            source_name,
-            (own and cell(extra.get("banco"))) or bank,
-            (own and cell(extra.get("producto"))) or product,
-            cell(extra["cuenta"]) if own else account,
-            cell(mapping.get("document")),
-            date,
-            description,
-            signed,
-            statement_amount(cell(mapping.get("balance"))),
-            f"Importado desde archivo: {source_name}",
-        )
-        names = {"Ingreso": "income", "Gasto": "expense"}.get(row["suggested_type"])
-        if cell(extra.get("categoria")) in (catalog[names] if names else TRANSFER_CATEGORIES):
-            row["suggested_category"] = cell(extra["categoria"])
-        rows.append(row)
-        if dollars:
-            dollar_rows.append(row)
+        if other_side:
+            report["both_sides"] = report.get("both_sides", 0) + 1
+        for value in (signed, other_side) if other_side else (signed,):
+            row = statement_row(
+                source_name,
+                (own and cell(extra.get("banco"))) or bank,
+                (own and cell(extra.get("producto"))) or product,
+                cell(extra["cuenta"]) if own else account,
+                cell(mapping.get("document")),
+                date,
+                description,
+                value,
+                money(cell(mapping.get("balance"))),
+                f"Importado desde archivo: {source_name}",
+            )
+            names = {"Ingreso": "income", "Gasto": "expense"}.get(row["suggested_type"])
+            if cell(extra.get("categoria")) in (catalog[names] if names else TRANSFER_CATEGORIES):
+                row["suggested_category"] = cell(extra["categoria"])
+            rows.append(row)
+            if dollars:
+                dollar_rows.append(row)
     preamble = "\n".join(" ".join(row) for row in table[: header_index + 1])
     if "usd" in mapping:
         convert_dollars(dollar_rows, exchange_rate)
@@ -2558,6 +2640,30 @@ def import_notices(report: dict) -> list[str]:
             f"No se cargó 1 fila porque no se pudo leer su fecha{example}." if len(bad) == 1
             else f"No se cargaron {len(bad)} filas porque no se pudo leer su fecha{example}."
         )
+    odd = report.get("odd_years") or []
+    if odd:
+        example = f" (por ejemplo «{odd[0][:20]}»)"
+        notices.append(
+            f"No se cargó 1 fila porque el año de su fecha no parece correcto{example}." if len(odd) == 1
+            else f"No se cargaron {len(odd)} filas porque el año de su fecha no parece correcto{example}."
+        )
+    if count := report.get("bad_amounts"):
+        notices.append(
+            "No se cargó 1 fila porque no se pudo leer su monto." if count == 1
+            else f"No se cargaron {count} filas porque no se pudo leer su monto."
+        )
+    if count := report.get("future"):
+        notices.append(
+            "1 movimiento tiene una fecha futura. Revisa que esté bien." if count == 1
+            else f"{count} movimientos tienen una fecha futura. Revisa que estén bien."
+        )
+    if count := report.get("both_sides"):
+        notices.append(
+            "1 fila traía débito y crédito: se cargó como dos movimientos." if count == 1
+            else f"{count} filas traían débito y crédito: cada una se cargó como dos movimientos."
+        )
+    if report.get("dot_thousands"):
+        notices.append("En este archivo el punto se leyó como separador de miles. Revisa que los montos estén bien.")
     if report.get("month_first"):
         notices.append("Las fechas de este archivo se leyeron como mes/día/año. Revisa que estén bien.")
     return notices
@@ -2609,6 +2715,14 @@ def save_imports(rows: list[dict]) -> int:
         rules = saved_dict(conn, RULES_SETTING)
         for row in rows:
             row["rule_key"] = import_rule_key(row)
+            kind = {"Ingreso": "income", "Gasto": "expense"}.get(row["suggested_type"])
+            if kind and row["suggested_category"] not in catalog[kind]:
+                # Los lectores de PDF de cada banco sugieren con los nombres originales.
+                wanted = row["suggested_category"]
+                wanted = own_category(catalog, kind, wanted)
+                if wanted == "Otros ingresos" and row["suggested_category"].startswith("Sueldo"):
+                    wanted = own_category(catalog, kind, "Sueldo")
+                row["suggested_category"] = wanted
             rule = rules.get(row["rule_key"])
             if rule and rule.get("category") in valid.get(rule.get("type"), []):
                 row["suggested_type"], row["suggested_category"] = rule["type"], rule["category"]
@@ -4284,6 +4398,17 @@ def change_catalog(body: dict) -> None:
                 if kind == "accounts":
                     catalog["roles"] = {role: new if value == old else value for role, value in catalog["roles"].items()}
                 rename_everywhere(conn, ACCOUNT_COLUMNS if kind == "accounts" else CATEGORY_COLUMNS, old, new)
+                if kind != "accounts":
+                    # Lo que se sugiere al importar, y lo que la persona ya corrigio, sigue al nombre nuevo.
+                    renamed = {key: new if value == old else value for key, value in (catalog.get("renamed") or {}).items()}
+                    if old not in (catalog.get("renamed") or {}).values():
+                        renamed[old] = new
+                    catalog["renamed"] = {key: value for key, value in renamed.items() if key != value}
+                    rules = saved_dict(conn, RULES_SETTING)
+                    for rule in rules.values():
+                        if rule.get("category") == old:
+                            rule["category"] = new
+                    set_setting(conn, RULES_SETTING, json.dumps(rules))
         elif action == "roles":
             roles = body.get("roles")
             if not isinstance(roles, dict) or any(roles.get(role) not in catalog["accounts"] for role in ROLE_KEYS):

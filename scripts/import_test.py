@@ -420,7 +420,69 @@ check("tarjeta otra vez", signed_file("t2.csv", CARD, debtId=card_id), (False, [
 split = {"date": 0, "description": 1, "debit": 2, "credit": 3, "positive": "income"}
 check("sin signos sirve para otra cuenta", server.recall_mapping({"a|b": split}, "a|b", "a|b\nOtra", 4), (split, None))
 check("tarjeta que no existe", upload("x.csv", b"Fecha,Concepto,Monto\n01/12/2026,A,-5\n", account="Efectivo", debtId="99999")[0], 400)
-print("49) Columnas recordadas por cuenta o tarjeta OK")
+# --- Categorias, fechas y montos que se leian mal ---
+suggested = lambda text: server.suggest_category(text, -10)
+for category, texts in {
+    "Otros gastos": ("SUPERINTENDENCIA SAT", "HOTEL MANAGUA", "HOTEL LA TORRE", "RETIRO ATM WALMART", "PELUQUERIA", "TORRE UNO", "CLAROSCURO", "SUPERVIVENCIA"),
+    "Comida fuera": ("UBER EATS", "UBER *EATS 123", "Pizza Hut", "STARBUCKS CAFE", "CAFÉ BARISTA", "RESTAURANTE LA TORRE"),
+    "Entretenimiento": ("NETFLIX.COM", "SPOTIFY AB", "UNIVERSAL STUDIOS", "CINE"),
+    "Supermercado": ("PRICESMART", "LA TORRE Z10", "SUPER24", "SUPERMERCADO X", "COMPRA WALMART", "MAXI DESPENSA", "PAIZ"),
+    "Transporte": ("UBER TRIP", "UBER", "UNO GAS", "COMPRA UNO ZONA 10", "GASOLINERA PUMA", "SHELL"),
+    "Servicios": ("CLARO GT", "CLARO502", "TIGO", "AGUA PURA", "TROPIGAS"),
+    "Salud": ("FARMACIA MEYKOS", "GASTOS MEDICOS"),
+    "Educacion": ("UNIVERSIDAD X", "COLEGIO Y"),
+}.items():
+    check(category, {text: suggested(text) for text in texts}, {text: category for text in texts})
+
+clear()
+request("POST", "/api/catalog", {"action": "rename", "kind": "expense", "name": "Transporte", "newName": "Carro"})
+request("POST", "/api/catalog", {"action": "rename", "kind": "expense", "name": "Carro", "newName": "Auto"})
+_, found = load("Fecha,Concepto,Monto\n11/12/2026,UBER TRIP,-5\n11/12/2026,TIENDA RARA,-6\n", "r1.csv")
+by_text = lambda rows: {row["description"]: row["suggested_category"] for row in rows}
+check("Una categoria renombrada se sugiere con su nombre", by_text(found)["UBER TRIP"], "Auto")
+rare = next(row for row in found if row["description"] == "TIENDA RARA")
+request("POST", "/api/imports/update", {"id": rare["id"], "suggested_category": "Auto"})
+request("POST", "/api/catalog", {"action": "rename", "kind": "expense", "name": "Auto", "newName": "Vehiculo"})
+clear()
+_, found = load("Fecha,Concepto,Monto\n12/12/2026,TIENDA RARA,-7\n", "r2.csv")
+check("Y la correccion guardada tambien la sigue", by_text(found), {"TIENDA RARA": "Vehiculo"})
+request("POST", "/api/catalog", {"action": "rename", "kind": "expense", "name": "Vehiculo", "newName": "Transporte"})
+request("POST", "/api/catalog", {"action": "remove", "kind": "expense", "name": "Salud"})
+clear()
+_, found = load("Fecha,Concepto,Monto\n12/12/2026,FARMACIA,-7\n12/12/2026,SHELL,-8\n", "r3.csv")
+check("Una quitada de la lista va a la general", by_text(found), {"FARMACIA": "Otros gastos", "SHELL": "Transporte"})
+request("POST", "/api/catalog", {"action": "add", "kind": "expense", "name": "Salud"})
+
+check("Fechas escritas de otras formas",
+      [server.parse_statement_date(text) for text in ("05 de diciembre de 2026", "5 de dic. del 2026", "Dic 5, 2026", "05.12.2026", "20261205", "5-dic-26")],
+      ["2026-12-05"] * 6)
+check("Y lo que no es fecha", [server.parse_statement_date(text) for text in ("5 de nada de 2026", "20261305", "1.234.567", "05.12")], [""] * 4)
+
+
+def table(body, header="Fecha,Concepto,Monto", name="x.csv", mapping=None):
+    lines = [line.split(";") for line in [header.replace(",", ";"), *body]]
+    report = {}
+    rows = server.table_rows(lines, 0, mapping or {"date": 0, "description": 1, "amount": 2, "positive": "income"},
+                             name, "Banco", "Cuenta de ahorro", "Efectivo", 7.8, report=report)
+    return [-row["amount"] if row["suggested_type"] == "Gasto" else row["amount"] for row in rows], server.import_notices(report)
+
+
+year = server.datetime.now().year
+amounts, notices = table(["05/12/1926;A;-1", f"05/12/{year + 9};B;-2", f"31/12/{year + 1};C;-3", "05/11/2020;D;-4"])
+check("Años imposibles no se cargan y una fecha futura se avisa", (amounts, len(notices), "05/12/1926" in notices[0], "futura" in notices[1]),
+      ([-3.0, -4.0], 2, True, True))
+check("Punto de miles", table(["05/11/2020;A;1.234", "05/11/2020;B;-500", "05/11/2020;C;-2.500"])[0], [1234.0, -500.0, -2500.0])
+check("Punto de miles con coma decimal", table(["05/11/2020;A;1.234", "05/11/2020;B;-12,50"])[0], [1234.0, -12.5])
+check("Punto decimal si otro monto lo muestra", table(["05/11/2020;A;1.234", "05/11/2020;B;-12.50"]), ([1.23, -12.5], []))
+check("En un Excel el punto es decimal", table(["05/11/2020;A;1.234"], name="x.xlsx"), ([1.23], []))
+check("Se avisa como se leyo el punto", len(table(["05/11/2020;A;1.234"])[1]), 1)
+check("Millones con punto, apostrofos y signo menos largo", [server.statement_amount(text) for text in ("1.234.567", "1'234.50", "−30.00", "–5", "1.234,50")],
+      [1234567.0, 1234.5, -30.0, -5.0, 1234.5])
+amounts, notices = table(["05/11/2020;A;abc", "05/11/2020;B;0.00", "05/11/2020;C;-", "05/11/2020;D;-4"])
+check("Un monto que no se entiende se avisa; vacio o cero no", (amounts, notices), ([-4.0], ["No se cargó 1 fila porque no se pudo leer su monto."]))
+both = {"date": 0, "description": 1, "debit": 2, "credit": 3, "positive": "income"}
+amounts, notices = table(["05/11/2020;C;10;30", "05/11/2020;D;0.00;5", "05/11/2020;E;7;"], "Fecha,Concepto,Debito,Credito", mapping=both)
+check("Debito y credito en la misma fila son dos movimientos", (amounts, len(notices)), ([30.0, -10.0, 5.0, -7.0], 1))
 httpd.shutdown()
 shutil.rmtree(tmp, ignore_errors=True)
 print("TODO OK")
