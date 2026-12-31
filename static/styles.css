@@ -3662,7 +3662,7 @@ td select {
   margin: 0 0 8px 12px;
 }
 
-/* Pantalla "¿Que bancos usas?": va encima de la app, debajo del login. Solo se desplaza el centro. */
+/* Pantalla "Tus cuentas y tarjetas": va encima de la app, debajo del login. Solo se desplaza el centro. */
 .login-screen.bank-setup {
   z-index: 49;
 }
@@ -3693,9 +3693,9 @@ body:has(#loginScreen:not([hidden])) {
 .bank-setup-body {
   align-content: start;
   display: grid;
-  gap: 14px;
+  gap: 10px;
   overflow-y: auto;
-  padding: 4px 28px 20px;
+  padding: 4px 28px 0;
 }
 
 .bank-grid {
@@ -3788,22 +3788,154 @@ body:has(#loginScreen:not([hidden])) {
   top: 6px;
 }
 
-.bank-hint {
-  border: 1px dashed var(--line);
-  border-radius: 10px;
-  margin: 0;
-  padding: 14px;
-  text-align: center;
-}
-
-.bank-hint[hidden],
-.bank-row[hidden] {
+.bank-row[hidden],
+#setupSavingsField[hidden] {
   display: none;
 }
 
-.bank-list {
+/* Agregar una cuenta o tarjeta (bienvenida y Perfil). */
+.account-form {
   display: grid;
   gap: 10px;
+  min-width: 0;
+}
+
+.account-form input[type="text"] {
+  background: var(--field);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  color: var(--ink);
+  min-height: 44px;
+  min-width: 0;
+  padding: 8px 12px;
+  width: 100%;
+}
+
+.account-form input[type="text"][hidden] {
+  display: none;
+}
+
+/* Bancos pequeños: todo el formulario cabe sin desplazarse. */
+.account-form .bank-grid {
+  gap: 8px;
+  grid-template-columns: repeat(auto-fill, minmax(100px, 1fr));
+}
+
+.account-form .bank-tile {
+  background: var(--panel);
+  font-size: 12px;
+  gap: 5px;
+  padding: 8px 4px 7px;
+}
+
+.account-form .bank-tile > span {
+  height: 32px;
+  width: 46px;
+}
+
+.account-form .bank-tile > span img {
+  padding: 3px;
+}
+
+.account-form .bank-tile::after {
+  right: 6px;
+  top: 2px;
+}
+
+/* «Agregar» se ve siempre, aunque el formulario sea mas alto que la pantalla. */
+.bank-setup-body .account-form-foot {
+  background: var(--panel);
+  bottom: 0;
+  padding: 10px 0;
+  position: sticky;
+  z-index: 1;
+}
+
+.login-card #setupSavingsField:not([hidden]) {
+  align-items: center;
+  color: var(--ink);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+}
+
+#setupSavingsField select {
+  flex: 1 1 220px;
+  min-width: 0;
+}
+
+.account-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.account-chips li {
+  align-items: center;
+  background: color-mix(in srgb, var(--violet) 14%, transparent);
+  border-radius: 999px;
+  display: inline-flex;
+  font-size: 13px;
+  font-weight: 700;
+  min-height: 34px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  padding: 4px 14px;
+}
+
+.account-chips li:has(button) {
+  padding: 0 2px 0 14px;
+}
+
+.account-chips button {
+  background: none;
+  border: 0;
+  color: inherit;
+  cursor: pointer;
+  font-size: 18px;
+  min-height: 34px;
+  min-width: 34px;
+  padding: 0;
+}
+
+.account-form-end {
+  display: grid;
+  gap: 10px;
+  grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+}
+
+.account-form .account-form-name {
+  align-content: start;
+  color: var(--ink);
+}
+
+.account-form-name span {
+  font-size: 14px;
+  font-weight: 800;
+}
+
+.account-form-name small {
+  color: var(--muted);
+  font-weight: 600;
+}
+
+.account-form-foot {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  justify-content: flex-end;
+}
+
+.account-form-foot .status {
+  flex: 1 1 220px;
+  margin: 0;
+  min-height: 0;
+  overflow-wrap: anywhere;
+  padding: 0;
 }
 
 .bank-row {
@@ -3832,19 +3964,20 @@ body:has(#loginScreen:not([hidden])) {
   gap: 8px;
 }
 
-.login-card .bank-kinds label {
+.account-form .bank-kinds label {
   background: var(--panel);
   border: 1px solid var(--line);
   border-radius: 999px;
   color: var(--ink);
   cursor: pointer;
   display: inline-flex;
+  font-size: 14px;
   font-weight: 600;
-  padding: 7px 13px;
+  padding: 9px 15px;
   position: relative;
 }
 
-.login-card .bank-kinds input {
+.account-form .bank-kinds input {
   cursor: pointer;
   inset: 0;
   margin: 0;
@@ -3853,17 +3986,17 @@ body:has(#loginScreen:not([hidden])) {
   position: absolute;
 }
 
-.login-card .bank-kinds label:has(input:checked) {
+.account-form .bank-kinds label:has(input:checked) {
   background: var(--violet);
   border-color: var(--violet);
   color: var(--accent-contrast);
 }
 
-.login-card .bank-kinds label:has(input:checked) span::before {
+.account-form .bank-kinds label:has(input:checked) span::before {
   content: "✓ ";
 }
 
-.login-card .bank-kinds label:has(input:focus-visible) {
+.account-form .bank-kinds label:has(input:focus-visible) {
   outline: 2px solid var(--ink);
   outline-offset: 2px;
 }
@@ -3889,13 +4022,6 @@ body:has(#loginScreen:not([hidden])) {
   display: none;
 }
 
-.bank-setup-card footer > span {
-  color: var(--muted);
-  flex-basis: 100%;
-  font-size: 13px;
-  font-weight: 700;
-}
-
 .bank-setup-card footer .bank-back {
   margin-right: auto;
 }
@@ -3916,9 +4042,41 @@ body:has(#loginScreen:not([hidden])) {
     padding-right: 16px;
   }
 
-  .bank-setup-card footer .primary {
+  .bank-setup-card footer .primary,
+  .account-form-foot button {
     width: 100%;
   }
+
+  .account-chips button {
+    min-height: 40px;
+    min-width: 40px;
+  }
+
+  .bank-setup-card h1 {
+    font-size: 22px;
+  }
+
+  .account-form .bank-row {
+    padding: 10px;
+  }
+
+  .account-form .bank-grid {
+    gap: 6px;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .account-form .bank-kinds label {
+    font-size: 13px;
+    padding: 10px 11px;
+  }
+
+  .bank-setup-card footer .bank-back,
+  .bank-setup-card footer .login-link {
+    font-size: 13px;
+    padding-left: 8px;
+    padding-right: 8px;
+  }
+
 }
 
 .catalog-panel {

@@ -275,5 +275,38 @@ accounts = sofia.req("GET", "/api/meta")[1]["accounts"]
 assert "CHN - Cuenta ahorro" not in accounts and "Cooperativa" not in str(accounts) and "GYT - Cuenta monetaria" in accounts, accounts
 assert owner.req("GET", "/api/meta")[1]["accounts"] == with_list
 print("17) restaurar trae la lista del respaldo y no toca la de otros OK")
+
+# --- Cuentas una por una: quetzales, dolares y tarjetas de cualquier banco ---
+rosa = Client("10.0.3.2")
+assert rosa.req("POST", "/api/register", {**good, "firstName": "Rosa", "username": "rosa", "email": "rosa@example.com"})[0] == 200
+change = lambda **body: rosa.req("POST", "/api/catalog", body)
+st, state = change(action="setup", accounts=[]); assert st == 200 and set(state["roles"].values()) == {"Efectivo"}, state
+st, state = change(action="add", kind="accounts", names=["CHN - Tarjeta crédito"])
+assert st == 200 and set(state["roles"].values()) == {"Efectivo"}, "una tarjeta no recibe el sueldo ni los ahorros"
+st, state = change(action="add", kind="accounts", names=["CHN - Cuenta"])
+assert set(state["roles"].values()) == {"CHN - Cuenta"}, state["roles"]
+st, state = change(action="add", kind="accounts", names=["BAM - Cuenta", "BAM - Cuenta USD"])
+assert state["accounts"] == ["Efectivo", "CHN - Tarjeta crédito", "CHN - Cuenta", "BAM - Cuenta", "BAM - Cuenta USD"], state["accounts"]
+assert state["roles"] == {"main": "CHN - Cuenta", "savings": "CHN - Cuenta", "usd": "BAM - Cuenta USD"}, state["roles"]
+st, state = change(action="add", kind="accounts", names=["GYT - Cuenta", "bam - cuenta"])
+assert st == 400 and "GYT - Cuenta" not in rosa.req("GET", "/api/meta")[1]["accounts"], "si una se repite no entra ninguna"
+long_card = f"{'B' * 30} - Tarjeta crédito {'N' * 24}"
+assert change(action="add", kind="accounts", names=[long_card])[0] == 200
+for wrong in ([], ["x" * 81], "GYT - Cuenta", [None]):
+    assert change(action="add", kind="accounts", names=wrong)[0] == 400, wrong
+assert with_account("rosa", lambda: server.account_for_bank("CHN")) == "CHN - Cuenta", "un estado de cuenta no va a la tarjeta"
+assert with_account("rosa", lambda: server.infer_product("CHN - Tarjeta crédito Viaje")) == "Tarjeta de credito"
+assert with_account("rosa", lambda: [server.statement_currency("", name) for name in ("BAM - Cuenta", "BAM - Viaje USD")]) == ["GTQ", "USD"]
+print("18) agregar cuentas en quetzales, dolares y tarjetas OK")
+
+eva = Client("10.0.3.3")
+assert eva.req("POST", "/api/register", {**good, "firstName": "Eva", "username": "eva", "email": "eva@example.com"})[0] == 200
+picked = ["GYT - Cuenta", "Banrural - Cuenta", "BAC - Cuenta USD"]
+state = eva.req("POST", "/api/catalog", {"action": "setup", "accounts": picked, "savings": "Banrural - Cuenta"})[1]
+assert state["roles"] == {"main": picked[0], "savings": picked[1], "usd": picked[2]}, state["roles"]
+assert server.pick_roles(["Efectivo", "BAC - Cuenta", "BAC - Ahorro casa"])["savings"] == "BAC - Ahorro casa"
+assert server.pick_roles(["Efectivo", "BAC - Cuenta USD"])["main"] == "BAC - Cuenta USD"
+assert owner.req("GET", "/api/meta")[1]["roles"]["savings"] == new_savings
+print("19) la cuenta de los ahorros es la que elige la persona OK")
 httpd.shutdown(); shutil.rmtree(tmp, ignore_errors=True)
 print("TODO OK")

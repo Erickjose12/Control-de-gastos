@@ -1739,11 +1739,14 @@ function renderCatalog(data) {
   Object.entries(ROLE_SELECTS).forEach(([role, id]) => {
     $(id).innerHTML = optionList(data.accounts, data.roles[role]);
   });
-  const bank = $("newAccountBank").value;
-  $("newAccountBank").innerHTML = optionList([...data.banks, "Otro"], bank || data.banks[0]);
-  $("newAccountKind").innerHTML = Object.entries(data.kinds)
-    .map(([key, label]) => `<option value="${key}">${escapeHtml(label)}</option>`)
-    .join("");
+  if (!accountForms.profileAccountForm) {
+    mountAccountForm("profileAccountForm", {
+      banks: data.banks,
+      taken: () => state.catalog.accounts,
+      onAdd: (names) =>
+        changeCatalog({ action: "add", kind: "accounts", names }, names.length === 1 ? "Agregada." : "Se agregaron las dos cuentas."),
+    });
+  }
 }
 
 async function loadCatalog() {
@@ -1802,26 +1805,14 @@ document.querySelectorAll("form[data-catalog-add]").forEach((form) => {
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
     const kind = form.dataset.catalogAdd;
-    let name = form.elements.name?.value.trim() || "";
-    if (kind === "accounts") {
-      const bank = form.elements.bank.value === "Otro" ? "" : form.elements.bank.value;
-      const label = state.catalog.kinds[form.elements.kind.value];
-      // Con banco "Otro" se escribe el nombre completo o el del banco.
-      name = bank ? `${bank} - ${label}` : name && !name.includes(" - ") ? `${name} - ${label}` : name;
-    }
+    const name = form.elements.name.value.trim();
     if (!name) {
       toast("Escribe un nombre.", { type: "error" });
       return;
     }
     if (await changeCatalog({ action: "add", kind, name }, "Agregado.")) form.reset();
-    if (kind === "accounts") syncNewAccountName();
   });
 });
-
-function syncNewAccountName() {
-  $("newAccountNameField").hidden = $("newAccountBank").value !== "Otro";
-}
-$("newAccountBank").addEventListener("change", syncNewAccountName);
 
 Object.values(ROLE_SELECTS).forEach((id) => {
   $(id).addEventListener("change", () => {
@@ -1830,7 +1821,6 @@ Object.values(ROLE_SELECTS).forEach((id) => {
   });
 });
 
-// Primera entrada de una cuenta nueva: elegir los bancos que usa.
 const BANK_INITIALS = {
   "Banco Industrial": "BI",
   Banrural: "BR",
@@ -1855,89 +1845,193 @@ const BANK_ICONS = {
   CHN: "chn.png",
 };
 
+// Una cuenta o tarjeta a la vez: que es, de que banco y en que moneda. Lo usan la bienvenida y el Perfil.
+// onAdd(names) guarda y responde si se agregaron; taken() da los nombres que ya existen.
+const accountForms = {};
+
+function mountAccountForm(id, { banks, taken, onAdd }) {
+  const host = $(id);
+  const tile = (bank) => `
+    <button class="bank-tile" type="button" data-bank="${escapeHtml(bank)}" aria-pressed="false">
+      <span aria-hidden="true">${BANK_INITIALS[bank] || "+"}${BANK_ICONS[bank] ? `<img src="/bancos/${BANK_ICONS[bank]}" alt="" />` : ""}</span>
+      ${escapeHtml(bank || "Otro banco")}
+    </button>`;
+  const pill = (type, name, value, label, checked) =>
+    `<label><input type="${type}" name="${id}-${name}" value="${value}"${checked ? " checked" : ""} /><span>${label}</span></label>`;
+  host.innerHTML = `
+    <fieldset class="bank-row">
+      <legend>¿Qué quieres agregar?</legend>
+      <div class="bank-kinds">${pill("radio", "type", "cuenta", "Cuenta bancaria", true)}${pill("radio", "type", "tarjeta", "Tarjeta de crédito")}</div>
+    </fieldset>
+    <fieldset class="bank-row">
+      <legend>¿De qué banco?</legend>
+      <div class="bank-grid">${[...banks, ""].map(tile).join("")}</div>
+      <input type="text" data-field="bank" maxlength="30" placeholder="Nombre del banco" aria-label="Nombre del otro banco" hidden />
+    </fieldset>
+    <div class="account-form-end">
+      <fieldset class="bank-row" data-field="currency">
+        <legend>¿En qué moneda?</legend>
+        <div class="bank-kinds">${pill("checkbox", "currency", "GTQ", "Quetzales", true)}${pill("checkbox", "currency", "USD", "Dólares")}</div>
+      </fieldset>
+      <label class="bank-row account-form-name"><span>Nombre <small>(opcional)</small></span>
+        <input type="text" data-field="name" maxlength="24" placeholder="Ej. Viaje, Sueldo" autocomplete="off" /></label>
+    </div>
+    <div class="account-form-foot">
+      <p class="status" role="status"></p>
+      <button class="ghost" type="button" data-add>Agregar</button>
+    </div>`;
+  const field = (name) => host.querySelector(`[data-field="${name}"]`);
+  const value = (name) => host.querySelector(`input[name="${id}-${name}"]:checked`)?.value;
+  const status = host.querySelector(".status");
+  let bank = null; // "" es «Otro banco»
+  let touched = false; // hay algo elegido que todavia no se agrega
+
+  const say = (text, error = false) => {
+    status.textContent = text;
+    status.classList.toggle("error", error);
+  };
+
+  // {names} listos para agregar, o {error} con lo que falta.
+  function read() {
+    const card = value("type") === "tarjeta";
+    if (bank === null) return { error: "Elige el banco." };
+    const bankName = (bank || field("bank").value).replace(/\s+/g, " ").trim();
+    if (!bankName) return { error: "Escribe el nombre del otro banco." };
+    if (bankName.includes(" - ")) return { error: "Escribe solo el nombre del banco, sin « - »." };
+    const name = field("name").value.replace(/\s+/g, " ").trim();
+    if (/\b(usd|tarjeta)\b/i.test(name)) return { error: "Escribe el nombre sin «USD» ni «tarjeta»: eso se elige arriba." };
+    let names;
+    if (card) names = [`${bankName} - Tarjeta crédito${name ? ` ${name}` : ""}`];
+    else {
+      const currencies = [...host.querySelectorAll(`input[name="${id}-currency"]:checked`)].map((box) => box.value);
+      if (!currencies.length) return { error: "Elige al menos una moneda." };
+      names = currencies.map((currency) => `${bankName} - ${name || "Cuenta"}${currency === "USD" ? " USD" : ""}`);
+    }
+    const used = taken().map((item) => item.toLowerCase());
+    const repeated = names.find((item) => used.includes(item.toLowerCase()));
+    if (repeated) return { error: `Ya tienes «${repeated}». Si es otra, escríbele un nombre para distinguirla.` };
+    return { names };
+  }
+
+  function refresh() {
+    host.querySelectorAll(".bank-tile").forEach((item) => item.setAttribute("aria-pressed", String(item.dataset.bank === bank)));
+    field("bank").hidden = bank !== "";
+    field("currency").hidden = value("type") === "tarjeta";
+    const { names } = read();
+    say(touched && names ? `Se agregará: ${names.join(" y ")}` : "");
+  }
+
+  async function add() {
+    const { names, error } = read();
+    if (error) {
+      say(error, true);
+      return false;
+    }
+    if (!(await onAdd(names))) return false;
+    // El banco queda elegido: lo normal es agregar otra cuenta del mismo.
+    field("name").value = "";
+    touched = false;
+    refresh();
+    return true;
+  }
+
+  host.addEventListener("click", (event) => {
+    const chosen = event.target.closest(".bank-tile");
+    if (chosen) {
+      bank = chosen.dataset.bank;
+      touched = true;
+      refresh();
+      if (!bank) field("bank").focus();
+    } else if (event.target.closest("[data-add]")) add();
+  });
+  host.addEventListener("input", () => {
+    touched = bank !== null;
+    refresh();
+  });
+  // Enter en un campo agrega la cuenta; no envia la pantalla completa.
+  host.addEventListener("keydown", (event) => {
+    if (event.key !== "Enter" || !event.target.matches("input")) return;
+    event.preventDefault();
+    add();
+  });
+  // load/error no burbujean: se escuchan en la fase de captura.
+  host.addEventListener("load", (event) => event.target.parentElement.classList.add("has-icon"), true);
+  host.addEventListener("error", (event) => event.target.remove(), true);
+  accountForms[id] = { add, pending: () => (touched ? read().names || null : null), unfinished: () => touched };
+  refresh();
+}
+
+// Primera entrada de una cuenta nueva. Nada se guarda hasta «Guardar y empezar».
+let setupAccounts = []; // {name, fixed}: fixed = ya estaba en la cuenta
+
 async function openBankSetup() {
   if (!$("bankSetup").hidden) return;
   const data = await api("/api/catalog");
-  const banks = [...data.banks, ""];
-  $("bankSetupBanks").innerHTML = banks
-    .map(
-      (bank) => `
-      <button class="bank-tile" type="button" data-bank="${escapeHtml(bank)}" aria-pressed="false">
-        <span aria-hidden="true">${BANK_INITIALS[bank] || "+"}${BANK_ICONS[bank] ? `<img src="/bancos/${BANK_ICONS[bank]}" alt="" />` : ""}</span>
-        ${escapeHtml(bank || "Otro banco")}
-      </button>`,
-    )
-    .join("");
-  $("bankSetupList").innerHTML = banks
-    .map(
-      (bank) => `
-      <fieldset class="bank-row" data-bank="${escapeHtml(bank)}" hidden>
-        <legend>${escapeHtml(bank || "Otro banco")}</legend>
-        ${bank ? "" : '<input type="text" maxlength="30" placeholder="Nombre del banco" aria-label="Nombre de otro banco" />'}
-        <div class="bank-kinds">
-          ${Object.entries(data.kinds)
-            .map(([key, label]) => `<label><input type="checkbox" value="${key}" /><span>${escapeHtml(label)}</span></label>`)
-            .join("")}
-        </div>
-      </fieldset>`,
-    )
-    .join("");
-  updateBankSetupSummary();
+  setupAccounts = data.accounts.map((name) => ({ name, fixed: true }));
+  $("setupSavings").value = "";
+  mountAccountForm("setupAccountForm", {
+    banks: data.banks,
+    taken: () => setupAccounts.map((item) => item.name),
+    onAdd: (names) => {
+      setupAccounts.push(...names.map((name) => ({ name, fixed: false })));
+      renderBankSetup();
+      return true;
+    },
+  });
+  renderBankSetup();
   $("bankSetup").hidden = false;
 }
 
-function updateBankSetupSummary() {
-  const open = [...$("bankSetupList").querySelectorAll(".bank-row:not([hidden])")];
-  const total = open.reduce((sum, row) => sum + row.querySelectorAll("input:checked").length, 0);
-  $("bankSetupHint").hidden = open.length > 0;
-  $("bankSetupCount").textContent = total ? `${total} ${total === 1 ? "cuenta" : "cuentas"} + Efectivo` : "Efectivo ya está incluido";
+function renderBankSetup() {
+  $("setupAccountList").innerHTML = setupAccounts
+    .map(
+      ({ name, fixed }) => `
+      <li><span>${escapeHtml(name)}</span>${
+        fixed ? "" : `<button type="button" data-setup-remove="${escapeHtml(name)}" aria-label="Quitar ${escapeHtml(name)}" title="Quitar">×</button>`
+      }</li>`,
+    )
+    .join("");
+  // Con una sola cuenta no hay nada que preguntar.
+  const own = setupAccounts.map((item) => item.name).filter((name) => name !== "Efectivo" && !name.includes("Tarjeta cr"));
+  const select = $("setupSavings");
+  const chosen = select.value;
+  $("setupSavingsField").hidden = own.length < 2;
+  select.innerHTML = `<option value="">En ninguna en especial</option>${optionList(own, own.includes(chosen) ? chosen : null)}`;
   $("bankSetupStatus").textContent = "";
 }
 
-$("bankSetupBanks").addEventListener("click", (event) => {
-  const tile = event.target.closest(".bank-tile");
-  if (!tile) return;
-  const list = $("bankSetupList");
-  const row = [...list.children].find((item) => item.dataset.bank === tile.dataset.bank);
-  const selected = tile.getAttribute("aria-pressed") !== "true";
-  tile.setAttribute("aria-pressed", String(selected));
-  row.hidden = !selected;
-  // Cada banco elegido pasa al final: aparecen en el orden en que se tocan.
-  if (selected) list.append(row);
-  updateBankSetupSummary();
-  if (selected) {
-    row.scrollIntoView({ block: "nearest", behavior: "smooth" });
-    row.querySelector("input[type=text]")?.focus({ preventScroll: true });
-  }
+$("setupAccountList").addEventListener("click", (event) => {
+  const button = event.target.closest("[data-setup-remove]");
+  if (!button) return;
+  setupAccounts = setupAccounts.filter((item) => item.name !== button.dataset.setupRemove);
+  renderBankSetup();
 });
-$("bankSetupList").addEventListener("change", updateBankSetupSummary);
-// load/error no burbujean: se escuchan en la fase de captura.
-$("bankSetupBanks").addEventListener("load", (event) => event.target.parentElement.classList.add("has-icon"), true);
-$("bankSetupBanks").addEventListener("error", (event) => event.target.remove(), true);
 
 async function saveBankSetup(skip) {
-  const kinds = state.catalog?.kinds || (await api("/api/catalog")).kinds;
-  const accounts = [];
   if (!skip) {
-    for (const row of $("bankSetupList").querySelectorAll(".bank-row:not([hidden])")) {
-      const checked = [...row.querySelectorAll("input[type=checkbox]:checked")];
-      const bank = row.dataset.bank || row.querySelector("input[type=text]").value.trim();
-      if (!bank) {
-        $("bankSetupStatus").textContent = "Escribe el nombre del otro banco.";
-        return;
-      }
-      if (!checked.length) {
-        $("bankSetupStatus").textContent = `Marca qué tienes en ${bank}, o toca el banco otra vez para quitarlo.`;
-        return;
-      }
-      checked.forEach((box) => accounts.push(`${bank} - ${kinds[box.value]}`));
+    const form = accountForms.setupAccountForm;
+    const pending = form.pending();
+    if (pending) {
+      // Lo elegido y no agregado se perderia sin avisar.
+      const answer = await askDialog({
+        title: "Falta agregar una cuenta",
+        message: `Elegiste ${pending.join(" y ")}, pero no pulsaste «Agregar».`,
+        confirmLabel: "Agregar y empezar",
+        altLabel: "Empezar sin eso",
+      });
+      if (!answer || (answer !== "alt" && !(await form.add()))) return;
+    } else if (form.unfinished()) {
+      await form.add(); // muestra que le falta
+      return;
     }
-    if (!accounts.length) {
-      $("bankSetupStatus").textContent = "Elige al menos un banco, o usa «Lo hago después».";
+    if (!setupAccounts.some((item) => item.name !== "Efectivo")) {
+      $("bankSetupStatus").textContent = "Agrega al menos una cuenta o tarjeta, o usa «Lo hago después».";
       return;
     }
   }
-  if (await changeCatalog({ action: "setup", accounts }, skip ? "" : "Tus cuentas quedaron listas.")) $("bankSetup").hidden = true;
+  const accounts = skip ? [] : setupAccounts.filter((item) => !item.fixed).map((item) => item.name);
+  const savings = skip || $("setupSavingsField").hidden ? "" : $("setupSavings").value;
+  if (await changeCatalog({ action: "setup", accounts, savings }, skip ? "" : "Tus cuentas quedaron listas.")) $("bankSetup").hidden = true;
 }
 
 $("bankSetupForm").addEventListener("submit", (event) => {
@@ -2828,7 +2922,7 @@ function updateImportAccountForBank() {
   // La primera cuenta del usuario en ese banco (prefiere la de ahorro).
   const own = state.meta.accounts.filter((account) => account.startsWith(`${bank} - `));
   const card = state.importDebtId ? own.find((account) => account.includes("Tarjeta cr")) : null;
-  const preferred = card || own.find((account) => account.includes("Cuenta ahorro")) || own[0];
+  const preferred = card || own.find((account) => account.includes("Cuenta ahorro")) || own.find((account) => !account.includes("Tarjeta")) || own[0];
   if (preferred) {
     $("accountSelect").innerHTML = optionList(state.meta.accounts, preferred);
   }

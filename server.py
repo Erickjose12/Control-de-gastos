@@ -1345,7 +1345,7 @@ def infer_product(account: str) -> str:
     account_upper = account.upper().replace("É", "E")
     if "TARJETA CREDITO" in account_upper:
         return "Tarjeta de credito"
-    if "USD" in account_upper or ("BAC" in account_upper and account_id() is None):
+    if "USD" in account_upper or (account_upper == "BAC" and account_id() is None):
         return "Cuenta ahorro USD"
     if "BANRURAL" in account_upper:
         return "Cuenta ahorro Banrural"
@@ -1358,7 +1358,8 @@ def account_for_bank(bank: str, fallback: str = "GYT - Cuenta ahorro sueldo") ->
     bank_upper = bank.upper()
     if account_id() is not None:
         accounts = load_catalog()["accounts"]
-        return next((name for name in accounts if name.upper().startswith(f"{bank_upper} - ")), fallback)
+        own = [name for name in accounts if name.upper().startswith(f"{bank_upper} - ")]
+        return next((name for name in own if "Tarjeta" not in name), own[0] if own else fallback)
     if "BANRURAL" in bank_upper:
         return "Banrural - Cuenta ahorro"
     if "INDUSTRIAL" in bank_upper or bank_upper == "BI":
@@ -4608,13 +4609,9 @@ BANK_CHOICES = [
     "Banco Industrial", "Banrural", "GYT", "BAC", "BAM", "Banco Promerica", "Bantrab", "Ficohsa", "CHN",
 ]
 OTHER_BANK = "Otro banco"
-ACCOUNT_KINDS = {
-    "ahorro": "Cuenta ahorro",
-    "monetaria": "Cuenta monetaria",
-    "debito": "Tarjeta débito",
-    "credito": "Tarjeta crédito",
-    "usd": "Cuenta ahorro USD",
-}
+# Una cuenta nueva se llama «Banco - Cuenta» (con « USD» al final si es en dolares) o «Banco - Tarjeta crédito»;
+# ahorro y monetaria se llevan igual. Los nombres viejos («Cuenta ahorro», «Cuenta monetaria») siguen valiendo.
+ACCOUNT_NAME_MAX = 80
 CATALOG_KINDS = ("accounts", "income", "expense")
 ROLE_KEYS = ("main", "savings", "usd")
 # El sistema depende de estos nombres: no se pueden quitar ni renombrar.
@@ -4636,17 +4633,15 @@ def unique_names(names) -> list[str]:
 def pick_roles(accounts: list[str], wanted: dict | None = None) -> dict:
     """Cuenta del sueldo, de ahorro y en dolares: la elegida si sigue en la lista, o la mas parecida."""
     wanted = wanted or {}
-    banks = [name for name in accounts if name != CASH_ACCOUNT]
+    # Una tarjeta no recibe el sueldo ni guarda ahorros.
+    banks = [name for name in accounts if name != CASH_ACCOUNT and "Tarjeta cr" not in name]
+    local = [name for name in banks if "USD" not in name.upper()]
 
-    def first(test, fallback: str) -> str:
-        return next((name for name in banks if test(name)), fallback)
+    def first(names: list[str], word: str, fallback: str) -> str:
+        return next((name for name in names if word in name.upper()), fallback)
 
-    main = first(lambda n: "Cuenta monetaria" in n, first(lambda n: "Cuenta ahorro" in n and "USD" not in n, banks[0] if banks else CASH_ACCOUNT))
-    guess = {
-        "main": main,
-        "savings": first(lambda n: "Cuenta ahorro" in n and "USD" not in n, main),
-        "usd": first(lambda n: "USD" in n, main),
-    }
+    main = first(local, "CUENTA MONETARIA", (local or banks or [CASH_ACCOUNT])[0])
+    guess = {"main": main, "savings": first(local, "AHORRO", main), "usd": first(banks, "USD", main)}
     return {role: wanted.get(role) if wanted.get(role) in accounts else guess[role] for role in ROLE_KEYS}
 
 
@@ -4710,14 +4705,13 @@ def build_catalog_state() -> dict:
         **{key: catalog[key] for key in ("accounts", "income", "expense", "roles", "setupDone")},
         "fixed": list(FIXED_NAMES),
         "banks": BANK_CHOICES,
-        "kinds": ACCOUNT_KINDS,
     }
 
 
-def clean_catalog_name(value: object) -> str:
+def clean_catalog_name(value: object, longest: int = 60) -> str:
     name = " ".join(str(value or "").split())
-    if not 2 <= len(name) <= 60 or any(char in name for char in "<>") or not name.isprintable():
-        raise ValueError("Escribe un nombre de 2 a 60 caracteres, sin los signos < >")
+    if not 2 <= len(name) <= longest or any(char in name for char in "<>") or not name.isprintable():
+        raise ValueError(f"Escribe un nombre de 2 a {longest} caracteres, sin los signos < >")
     return name
 
 
@@ -4748,12 +4742,25 @@ def change_catalog(body: dict) -> None:
                 raise ValueError("Lista no válida")
             names = catalog[kind]
         if action == "add":
-            name = clean_catalog_name(body.get("name"))
-            if name_taken(catalog, kind, name):
-                raise ValueError("Ese nombre ya existe")
-            if len(names) >= 60:
-                raise ValueError("La lista ya está llena")
-            names.append(name)
+            # Una cuenta en quetzales y otra en dolares se agregan juntas: entran las dos o ninguna.
+            wanted = body.get("names") if kind == "accounts" and body.get("names") else [body.get("name")]
+            if not isinstance(wanted, list) or len(wanted) > 40:
+                raise ValueError("Selección no válida")
+            had_bank = any(name != CASH_ACCOUNT and "Tarjeta cr" not in name for name in catalog["accounts"])
+            for value in wanted:
+                name = clean_catalog_name(value, ACCOUNT_NAME_MAX if kind == "accounts" else 60)
+                if name_taken(catalog, kind, name):
+                    raise ValueError(f"Ya tienes «{name}»" if kind == "accounts" else "Ese nombre ya existe")
+                if len(names) >= 60:
+                    raise ValueError("La lista ya está llena")
+                names.append(name)
+            if kind == "accounts":
+                # Lo que se habia elegido solo por no haber otra cosa se vuelve a elegir con las cuentas nuevas.
+                roles = catalog["roles"]
+                if not had_bank:
+                    roles.clear()
+                elif "USD" not in roles["usd"].upper():
+                    del roles["usd"]
         elif action in {"rename", "remove"}:
             old = body.get("name")
             if old not in names:
@@ -4763,7 +4770,7 @@ def change_catalog(body: dict) -> None:
             if action == "remove":
                 names.remove(old)
             else:
-                new = clean_catalog_name(body.get("newName"))
+                new = clean_catalog_name(body.get("newName"), ACCOUNT_NAME_MAX if kind == "accounts" else 60)
                 if name_taken(catalog, kind, new, ignore=old):
                     raise ValueError("Ese nombre ya existe")
                 names[names.index(old)] = new
@@ -4790,9 +4797,10 @@ def change_catalog(body: dict) -> None:
             chosen = body.get("accounts")
             if not isinstance(chosen, list) or len(chosen) > 40:
                 raise ValueError("Selección no válida")
-            chosen = [clean_catalog_name(name) for name in chosen]
+            chosen = [clean_catalog_name(name, ACCOUNT_NAME_MAX) for name in chosen]
             catalog["accounts"] = unique_names([*catalog["accounts"], *chosen])
-            catalog["roles"] = {}
+            # La unica pregunta que el nombre no responde: donde guarda sus ahorros. Sin respuesta, se sugiere.
+            catalog["roles"] = {"savings": body.get("savings")}
             catalog["setupDone"] = True
         else:
             raise ValueError("Acción no válida")

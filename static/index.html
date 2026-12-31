@@ -141,18 +141,17 @@
       <form id="bankSetupForm" class="login-card bank-setup-card">
         <header>
           <button class="ghost screen-theme" type="button" data-screen-theme></button>
-          <h1>¿Qué bancos usas?</h1>
-          <p>Toca tus bancos y marca qué tienes en cada uno. Puedes cambiarlo después en tu Perfil.</p>
+          <h1>Tus cuentas y tarjetas</h1>
+          <p>Agrega las que usas, una por una. Puedes cambiarlas después en tu Perfil.</p>
         </header>
         <div class="bank-setup-body">
-          <div id="bankSetupBanks" class="bank-grid" role="group" aria-label="Bancos"></div>
-          <p id="bankSetupHint" class="bank-hint">Aún no has elegido ningún banco.</p>
-          <div id="bankSetupList" class="bank-list"></div>
+          <ul id="setupAccountList" class="account-chips" aria-label="Cuentas agregadas"></ul>
+          <label id="setupSavingsField" hidden>¿En cuál guardas tus ahorros?<select id="setupSavings"></select></label>
+          <div id="setupAccountForm" class="account-form"></div>
         </div>
         <footer>
           <p id="bankSetupStatus" class="status error" role="status"></p>
-          <span id="bankSetupCount"></span>
-          <button id="bankSetupBack" class="ghost bank-back" type="button">← Regresar al inicio de sesión</button>
+          <button id="bankSetupBack" class="ghost bank-back" type="button" title="Regresar al inicio de sesión">← Regresar</button>
           <button id="bankSetupSkip" class="login-link" type="button">Lo hago después</button>
           <button class="primary" type="submit">Guardar y empezar</button>
         </footer>
@@ -1640,12 +1639,7 @@
                 </div>
                 <div class="profile-section-body">
                   <ul id="catalogAccounts" class="catalog-list"></ul>
-                  <form class="catalog-add" data-catalog-add="accounts">
-                    <label>Banco<select id="newAccountBank" name="bank"></select></label>
-                    <label>Tipo<select id="newAccountKind" name="kind"></select></label>
-                    <label id="newAccountNameField" hidden>Nombre<input name="name" maxlength="40" placeholder="Ej. Cooperativa" /></label>
-                    <button class="primary" type="submit">Agregar cuenta</button>
-                  </form>
+                  <div id="profileAccountForm" class="account-form"></div>
                   <div class="backup-block">
                     <h3>Cuentas principales</h3>
                     <p class="backup-hint">Se ofrecen ya seleccionadas al registrar un sueldo, un ahorro o dólares.</p>
