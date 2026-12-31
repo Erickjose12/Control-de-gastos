@@ -3187,6 +3187,12 @@ function chosenImportColumns() {
   return mapping;
 }
 
+// Filas que no se pudieron leer o fechas en otro orden: queda a la vista mientras se revisa la bandeja.
+function showImportNotices(notices = []) {
+  $("importNotices").textContent = notices.join(" ");
+  $("importNotices").hidden = !notices.length;
+}
+
 async function submitImport({ remap = false } = {}) {
   const form = $("importForm");
   const data = new FormData(form);
@@ -3199,6 +3205,7 @@ async function submitImport({ remap = false } = {}) {
   if (remap) data.append("remap", "1");
   else if (!$("importMapping").hidden) data.append("mapping", JSON.stringify(chosenImportColumns()));
   $("importStatus").textContent = "Leyendo archivo...";
+  showImportNotices();
   try {
     const result = await api("/api/import", { method: "POST", body: data });
     if (result.needsMapping) {
@@ -3207,6 +3214,7 @@ async function submitImport({ remap = false } = {}) {
       return;
     }
     done("importStatus", result.count ? `${result.count} movimientos cargados a revisión.` : "No hay movimientos nuevos: ese archivo ya se había cargado.");
+    showImportNotices(result.notices);
     hideImportMapping();
     // Con Excel o CSV se conserva el archivo, por si hay que corregir las columnas.
     if (result.table) {
@@ -3258,7 +3266,7 @@ $("commitBtn").addEventListener("click", async () => {
   if (duplicates) {
     const confirmed = await askDialog({
       title: "Hay posibles duplicados",
-      message: `${duplicates} de los movimientos parecen ya registrados. Si los importas, pueden quedar dos veces.`,
+      message: `${duplicates} de los movimientos parecen ya registrados. Los que sean idénticos no se repiten; los demás pueden quedar dos veces.`,
       confirmLabel: "Importar de todos modos",
       danger: true,
     });
@@ -3279,7 +3287,15 @@ $("commitBtn").addEventListener("click", async () => {
   } finally {
     button.removeAttribute("aria-busy");
   }
-  done("importStatus", `Se registraron ${result.count} movimientos.`);
+  const saved = result.count === 1 ? "Se registró 1 movimiento." : `Se registraron ${result.count} movimientos.`;
+  done("importStatus", result.count || !result.repeated ? saved : "No se registró nada nuevo.");
+  showImportNotices(
+    result.repeated
+      ? [
+          `${result.repeated === 1 ? "1 ya estaba registrado igual y no se repitió." : `${result.repeated} ya estaban registrados iguales y no se repitieron.`} Si alguno es otro movimiento, anótalo con «+ Registrar».`,
+        ]
+      : [],
+  );
   $("importRemapBtn").hidden = true;
   await loadImports();
   if (state.importDebtId) {
@@ -3293,6 +3309,7 @@ async function clearImportDraft(message = "Carga cancelada.") {
   // Se vacia solo el archivo: la cuenta elegida se mantiene.
   $("fileInput").value = "";
   hideImportMapping();
+  showImportNotices();
   syncSelectedFileName();
   done("importStatus", message);
   await loadImports();
@@ -4647,6 +4664,7 @@ function openStatementImport(debtId) {
     ? optionList(state.meta.accounts, roleAccount("main"))
     : `<option value="">Elige la cuenta</option>${optionList(state.meta.accounts, "")}`;
   $("importStatus").textContent = "";
+  showImportNotices();
   hideImportMapping();
   syncSelectedFileName();
   // Pre-selecciona el banco de la tarjeta si coincide con las opciones del importador.

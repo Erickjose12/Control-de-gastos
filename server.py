@@ -10,6 +10,7 @@ import hashlib
 import hmac
 import io
 import json
+import math
 import mimetypes
 import os
 import re
@@ -1783,7 +1784,12 @@ STATEMENT_LINE_RE = re.compile(
 STATEMENT_MONEY = r"\(?-?(?:Q|US\$|\$)?-?(?:\d{1,3}(?:,\d{3})+|\d+)\.\d{2}\)?-?(?:CR)?"
 STATEMENT_INTEGER = r"(?:\d{1,3}(?:,\d{3})+|\d+)"
 BALANCE_LINE_RE = re.compile(r"(saldo (anterior|inicial|al corte|final|del periodo)|total(es)?\b)")
-CARD_PAYMENT_RE = re.compile(r"\b(PAGO|ABONO|GRACIAS)\b")
+CARD_PAYMENT_RE = re.compile(r"\b(PAGOS?|ABONOS?|GRACIAS)\b")
+# En una tabla sin signos: un abono a la tarjeta, no una compra como «PAGO LUZ EEGSA».
+CARD_RECEIVED_RE = re.compile(
+    rf"\b(GRACIAS|ABONOS?)\b|\bPAGOS?\s+(RECIBIDO|EFECTUADO|REALIZADO|APLICADO)S?\b"
+    rf"|^\W*(?:SU\s+)?PAGOS?(?:\s+{CARD_FILLER}\b|[\s\d*.\-])*$|{CARD_BILL_RE.pattern}"
+)
 SALARY_RE = re.compile(r"PLANILLA|SALARIO|SUELDO")
 MAX_TABLE_ROWS = 5000
 MAX_TABLE_XML_BYTES = 20 * 1024 * 1024
@@ -1811,14 +1817,35 @@ def plain_header(name) -> str:
     return "".join(char for char in text if not unicodedata.combining(char))
 
 
-def parse_statement_date(value) -> str:
+NUMERIC_DATE_RE = re.compile(r"(\d{1,2})[/-](\d{1,2})[/-](\d{4}|\d{2})(?!\d)")
+
+
+def dates_month_first(values) -> bool:
+    """True si las fechas del archivo vienen como mes/dia/año (bancos y programas en ingles).
+
+    Lo dice cualquier fecha con un numero mayor a 12. Si todas sirven de las dos formas, se leen
+    dia/mes, salvo que asi queden movimientos en el futuro y al reves no."""
+    texts = [str(value).strip() for value in values]
+    pairs = [(match, text) for text in texts if (match := NUMERIC_DATE_RE.match(text))]
+    if any(int(match.group(1)) > 12 for match, _ in pairs):
+        return False
+    if any(int(match.group(2)) > 12 for match, _ in pairs):
+        return True
+    tomorrow = (datetime.now() + timedelta(days=1)).strftime("%Y-%m-%d")
+    future = [any(parse_statement_date(text, first) > tomorrow for _, text in pairs) for first in (False, True)]
+    return future == [True, False]
+
+
+def parse_statement_date(value, month_first: bool = False) -> str:
     """Fecha de un estado de cuenta en formato AAAA-MM-DD; "" si no es una fecha."""
     text = str(value).strip()
     year = month = day = 0
     if match := re.match(r"(\d{4})[-/](\d{1,2})[-/](\d{1,2})", text):
         year, month, day = (int(part) for part in match.groups())
-    elif match := re.match(r"(\d{1,2})[/-](\d{1,2})[/-](\d{4}|\d{2})(?!\d)", text):
+    elif match := NUMERIC_DATE_RE.match(text):
         day, month, year = (int(part) for part in match.groups())
+        if month_first:
+            day, month = month, day
         if month > 12 >= day:
             day, month = month, day
     elif match := re.match(r"(\d{1,2})[/ -]([A-Za-z]{3,})\.?[/ -](\d{4}|\d{2})(?!\d)", text):
@@ -1846,6 +1873,8 @@ def statement_amount(text) -> float | None:
     try:
         amount = float(cleaned)
     except ValueError:
+        return None
+    if not math.isfinite(amount):
         return None
     return -amount if negative else amount
 
@@ -1987,7 +2016,9 @@ def parse_generic_pdf(
     product: str,
     account: str,
     exchange_rate: float = DEFAULT_USD_GTQ_RATE,
+    report: dict | None = None,
 ) -> list[dict]:
+    report = {} if report is None else report
     text = extract_pdf_text(path)
     columns = statement_columns(text)
     card = product == "Tarjeta de credito"
@@ -1995,14 +2026,19 @@ def parse_generic_pdf(
     previous = statement_amount(opening.group(1)) if opening else None
 
     movements = []
-    for document, date_text, rest in statement_entries(text, integers=columns is not None):
-        date = parse_statement_date(date_text)
+    found = statement_entries(text, integers=columns is not None)
+    month_first = report["month_first"] = dates_month_first(date_text for _, date_text, _ in found)
+    for document, date_text, rest in found:
+        date = parse_statement_date(date_text, month_first)
         rest = re.sub(rf"^(?:{STATEMENT_DATE})\s+", "", rest, flags=re.IGNORECASE)
         if not document and (match := re.match(r"(\d{4,})\s+", rest)):
             document, rest = match.group(1), rest[match.end():]
         description, amounts = split_amounts(rest, integers=columns is not None)
         description = description.strip(" -|")
-        if not date or not amounts:
+        if not amounts:
+            continue
+        if not date:
+            report.setdefault("bad_dates", []).append(date_text)
             continue
         if BALANCE_LINE_RE.match(plain_header(description)):
             previous = statement_amount(amounts[-1])
@@ -2115,6 +2151,7 @@ def parse_pdf_upload(
     account: str,
     exchange_rate: float = DEFAULT_USD_GTQ_RATE,
     keep_account: bool = False,
+    report: dict | None = None,
 ) -> list[dict]:
     """keep_account: la persona eligio la cuenta (no viene de una tarjeta), asi que se respeta."""
     if keep_account:
@@ -2157,7 +2194,7 @@ def parse_pdf_upload(
             for row in rows:
                 row["account"] = detected_account
         return rows
-    return parse_generic_pdf(path, source_name, detected_bank, detected_product, detected_account, exchange_rate)
+    return parse_generic_pdf(path, source_name, detected_bank, detected_product, detected_account, exchange_rate, report)
 
 
 class HtmlTableReader(HTMLParser):
@@ -2228,8 +2265,9 @@ def read_xlsx_table(data: bytes) -> list[list[str]]:
                         value = shared[int(value)]
                 cells.extend([""] * (column - len(cells) + 1))
                 cells[column] = value.strip()
-            table.append(cells)
-            if len(table) >= MAX_TABLE_ROWS:
+            if any(cells):
+                table.append(cells)
+            if len(table) > MAX_TABLE_ROWS:
                 break
     return table
 
@@ -2237,18 +2275,27 @@ def read_xlsx_table(data: bytes) -> list[list[str]]:
 def read_statement_table(data: bytes, filename: str) -> list[list[str]]:
     """Filas de un estado de cuenta en Excel (.xlsx), Excel en HTML (.xls) o texto separado."""
     if data.startswith(b"\xd0\xcf\x11\xe0"):
-        raise ValueError("Este es un Excel antiguo (.xls). Ábrelo y guárdalo como .xlsx o CSV.")
+        raise ValueError(
+            "Este es un Excel antiguo (.xls) o con contraseña. Ábrelo y guárdalo como .xlsx sin contraseña o como CSV."
+        )
     if data.startswith(b"PK"):
         try:
             table = read_xlsx_table(data)
-        except (zipfile.BadZipFile, KeyError, ElementTree.ParseError) as error:
-            raise ValueError("No se pudo leer el archivo de Excel.") from error
+        except ValueError:
+            raise
+        except Exception as error:  # zip dañado, cifrado o con partes que faltan
+            raise ValueError("No se pudo leer el archivo de Excel: puede estar dañado. Descárgalo otra vez.") from error
     else:
+        utf16 = data.startswith((b"\xff\xfe", b"\xfe\xff"))
+        if b"\0" in data and not utf16:
+            raise ValueError("Ese archivo no es un estado de cuenta en Excel, CSV o PDF.")
         try:
-            text = data.decode("utf-8-sig")
+            text = data.decode("utf-16" if utf16 else "utf-8-sig")
         except UnicodeDecodeError:
             # Excel en Guatemala suele exportar en Windows-1252; cp1252 es un respaldo seguro.
             text = data.decode("cp1252", errors="replace")
+        # El lector de CSV rechaza los saltos de linea de las Mac antiguas.
+        text = text.replace("\r\n", "\n").replace("\r", "\n")
         if "<table" in text[:20000].lower():
             reader = HtmlTableReader()
             reader.feed(text)
@@ -2256,8 +2303,16 @@ def read_statement_table(data: bytes, filename: str) -> list[list[str]]:
         else:
             sample = text.splitlines()[:40]
             delimiter = max((",", ";", "\t", "|"), key=lambda mark: sum(line.count(mark) for line in sample))
-            table = [[cell.strip() for cell in row] for row in csv.reader(io.StringIO(text), delimiter=delimiter)]
-    return [row for row in table[:MAX_TABLE_ROWS] if any(row)]
+            try:
+                table = [[cell.strip() for cell in row] for row in csv.reader(io.StringIO(text), delimiter=delimiter)]
+            except csv.Error as error:
+                raise ValueError("No se pudo leer el archivo: puede estar dañado. Descárgalo otra vez.") from error
+    table = [row for row in table if any(row)]
+    if len(table) > MAX_TABLE_ROWS:
+        raise ValueError(
+            f"El archivo tiene más de {MAX_TABLE_ROWS:,} filas. Descárgalo por períodos más cortos y súbelos uno por uno."
+        )
+    return table
 
 
 def guess_columns(headers: list[str]) -> dict:
@@ -2344,20 +2399,39 @@ def table_rows(
     product: str,
     account: str,
     exchange_rate: float = DEFAULT_USD_GTQ_RATE,
+    accounts: list[str] | None = None,
+    report: dict | None = None,
 ) -> list[dict]:
+    """accounts: cuentas que el archivo puede indicar por fila; report recibe lo que no se pudo leer."""
+    report = {} if report is None else report
     headers = [plain_header(header) for header in table[header_index]]
     card = product == "Tarjeta de credito"
-    # El formato de CSV de este sistema puede traer estas columnas ademas de las del banco.
+    # El formato de CSV de este sistema puede traer estas columnas ademas de las del banco. Solo valen si
+    # nombran una cuenta de la persona: en el archivo de un banco «Cuenta» es el numero y manda la elegida.
     extra = {name: headers.index(name) for name in ("cuenta", "banco", "producto", "categoria") if name in headers}
+    catalog = load_catalog()
     rows = []
     dollar_rows = []
+
+    def column(field: str) -> list[str]:
+        index = mapping.get(field)
+        return [cells[index] for cells in table[header_index + 1:] if index is not None and index < len(cells)]
+
+    month_first = report["month_first"] = dates_month_first(column("date"))
+    # Algunas tarjetas traen todo en positivo: ahi solo la descripcion dice cual es un pago.
+    unsigned = not any(
+        (statement_amount(text) or 0) < 0 or text.strip().upper().endswith(("CR", "DB")) for text in column("amount")
+    )
     for cells in table[header_index + 1:]:
         def cell(index):
             return cells[index].strip() if index is not None and index < len(cells) else ""
 
-        date = parse_statement_date(cell(mapping.get("date")))
+        date_text = cell(mapping.get("date"))
+        date = parse_statement_date(date_text, month_first)
         description = " ".join(cell(mapping.get("description")).split())
-        if not date or not description or BALANCE_LINE_RE.match(plain_header(description)):
+        if any(BALANCE_LINE_RE.match(plain_header(text)) for text in (description, date_text)):
+            continue
+        if not date and not description:
             continue
         if "debit" in mapping or "credit" in mapping:
             debit = statement_amount(cell(mapping.get("debit"))) or 0.0
@@ -2367,10 +2441,13 @@ def table_rows(
                 signed = statement_amount(cell(mapping["amount"])) or 0.0
         else:
             signed = statement_amount(cell(mapping.get("amount"))) or 0.0
-            if mapping.get("positive") == "expense":
-                signed = -signed
-            elif cell(mapping.get("amount")).upper().endswith("CR"):
+            mark = cell(mapping.get("amount")).upper()[-2:]
+            if mark in ("CR", "DB"):
+                signed = abs(signed) if mark == "CR" else -abs(signed)
+            elif card and unsigned and CARD_RECEIVED_RE.search(plain_header(description).upper()):
                 signed = abs(signed)
+            elif mapping.get("positive") == "expense":
+                signed = -signed
         dollars = False
         if not signed and "usd" in mapping:
             signed = statement_amount(cell(mapping["usd"])) or 0.0
@@ -2379,11 +2456,16 @@ def table_rows(
             dollars = True
         if not signed:
             continue
+        if not date:
+            report.setdefault("bad_dates", []).append(date_text)
+            continue
+        description = description or "Sin descripción"
+        own = cell(extra.get("cuenta")) in (accounts or [])
         row = statement_row(
             source_name,
-            cell(extra.get("banco")) or bank,
-            cell(extra.get("producto")) or product,
-            cell(extra.get("cuenta")) or account,
+            (own and cell(extra.get("banco"))) or bank,
+            (own and cell(extra.get("producto"))) or product,
+            cell(extra["cuenta"]) if own else account,
             cell(mapping.get("document")),
             date,
             description,
@@ -2391,7 +2473,8 @@ def table_rows(
             statement_amount(cell(mapping.get("balance"))),
             f"Importado desde archivo: {source_name}",
         )
-        if cell(extra.get("categoria")):
+        names = {"Ingreso": "income", "Gasto": "expense"}.get(row["suggested_type"])
+        if cell(extra.get("categoria")) in (catalog[names] if names else TRANSFER_CATEGORIES):
             row["suggested_category"] = cell(extra["categoria"])
         rows.append(row)
         if dollars:
@@ -2402,6 +2485,22 @@ def table_rows(
     elif statement_currency(preamble, currency_account(product, account)) == "USD":
         convert_dollars(rows, exchange_rate)
     return rows
+
+
+def import_notices(report: dict) -> list[str]:
+    """Lo que la persona debe saber de la lectura del archivo antes de guardar."""
+    notices = []
+    bad = report.get("bad_dates") or []
+    if bad:
+        shown = next((text for text in bad if text), "")[:20]
+        example = f" (por ejemplo «{shown}»)" if shown else ""
+        notices.append(
+            f"No se cargó 1 fila porque no se pudo leer su fecha{example}." if len(bad) == 1
+            else f"No se cargaron {len(bad)} filas porque no se pudo leer su fecha{example}."
+        )
+    if report.get("month_first"):
+        notices.append("Las fechas de este archivo se leyeron como mes/día/año. Revisa que estén bien.")
+    return notices
 
 
 def import_rule_key(row) -> str:
@@ -2520,6 +2619,8 @@ def import_scope(debt_id) -> tuple[str, tuple]:
     if debt_id == "none":
         return " AND debt_id IS NULL", ()
     if debt_id not in (None, ""):
+        if not re.fullmatch(r"\d{1,12}", str(debt_id)):
+            raise InputError("Esa tarjeta no existe.")
         return " AND debt_id = ?", (int(debt_id),)
     return "", ()
 
@@ -5899,6 +6000,7 @@ class App(BaseHTTPRequestHandler):
         def refuse(message: str, status: int = 422) -> None:
             self.send_json({"ok": False, "message": message}, status=status)
 
+        report: dict = {}
         is_table = Path(name).suffix.lower() != ".pdf"
         if not is_table:
             with tempfile.NamedTemporaryFile(delete=False, suffix=".pdf") as tmp:
@@ -5906,7 +6008,7 @@ class App(BaseHTTPRequestHandler):
                 tmp_path = Path(tmp.name)
             try:
                 rows = parse_pdf_upload(
-                    tmp_path, name, bank, product, account, exchange_rate, keep_account=debt_id is None
+                    tmp_path, name, bank, product, account, exchange_rate, keep_account=debt_id is None, report=report
                 )
             except Exception as error:
                 # Sin esto la conexion se cortaba y la pantalla no decia por que.
@@ -5931,6 +6033,9 @@ class App(BaseHTTPRequestHandler):
                 return
             header_index = find_header_row(table)
             headers = table[header_index]
+            if not table[header_index + 1 :]:
+                refuse("El archivo no tiene movimientos.")
+                return
             signature = table_signature(headers)
             chosen = fields.get("mapping")
             mapping = None
@@ -5948,7 +6053,10 @@ class App(BaseHTTPRequestHandler):
             rows = []
             if mapping:
                 bank_name = account.split(" - ")[0] if " - " in account else bank_from_account(account)
-                rows = table_rows(table, header_index, mapping, name, bank_name, product, account, exchange_rate)
+                rows = table_rows(
+                    table, header_index, mapping, name, bank_name, product, account, exchange_rate,
+                    accounts=load_catalog()["accounts"] if debt_id is None else None, report=report,
+                )
             if not rows and not chosen:
                 guess = guess_columns(headers)
                 guess["positive"] = "expense" if product == "Tarjeta de credito" else "income"
@@ -5973,7 +6081,7 @@ class App(BaseHTTPRequestHandler):
         for row in rows:
             row["debt_id"] = debt_id
         count = save_imports(rows)
-        self.send_json({"ok": True, "count": count, "table": is_table})
+        self.send_json({"ok": True, "count": count, "table": is_table, "notices": import_notices(report)})
 
     def read_wedding_expense_payload(self) -> tuple[dict, dict | None]:
         content_type = self.headers.get("Content-Type", "")
@@ -6028,7 +6136,13 @@ class App(BaseHTTPRequestHandler):
     def update_import(self, body: dict) -> None:
         allowed = {"suggested_type", "suggested_category", "account", "action", "notes"}
         updates = {k: v for k, v in body.items() if k in allowed}
+        if not re.fullmatch(r"\d{1,12}", str(body.get("id"))):
+            raise InputError("Ese movimiento ya no está en la bandeja.")
         import_id = int(body["id"])
+        if updates.get("suggested_type", "Gasto") not in TRANSACTION_TYPES:
+            raise InputError("Elige un tipo de movimiento de la lista.")
+        if "account" in updates and updates["account"] not in load_catalog()["accounts"]:
+            raise InputError("Elige una de tus cuentas.")
         rate = optional_float(body.get("exchange_rate"))
         with db_connection() as conn:
             row = conn.execute("SELECT * FROM imports WHERE id=?", (import_id,)).fetchone()
@@ -6948,6 +7062,7 @@ class App(BaseHTTPRequestHandler):
             debt_balance_deltas: dict[int, float] = {}
             existing_counts: dict[tuple, int] = {}
             seen_counts: dict[tuple, int] = {}
+            repeated = 0
             for row in rows:
                 tx_type = row["suggested_type"]
                 if tx_type == "Ahorro":
@@ -6982,6 +7097,7 @@ class App(BaseHTTPRequestHandler):
                     existing_counts[key] = count_row[0]
                 seen_counts[key] = seen_counts.get(key, 0) + 1
                 if seen_counts[key] <= existing_counts[key]:
+                    repeated += 1
                     conn.execute("UPDATE imports SET action='Registrado' WHERE id=?", (row["id"],))
                     continue
                 conn.execute(
@@ -7011,7 +7127,7 @@ class App(BaseHTTPRequestHandler):
                     debt_balance_deltas[row["debt_id"]] = debt_balance_deltas.get(row["debt_id"], 0) + delta
             self._adjust_debt_balances(conn, debt_balance_deltas)
         month = rows[0]["date"][:7] if rows else None
-        self.send_json({"ok": True, "count": len(rows), "month": month})
+        self.send_json({"ok": True, "count": len(rows) - repeated, "repeated": repeated, "month": month})
 
     def recurring_values(self, body: dict) -> tuple:
         name = (body.get("name", "").strip())[:90]

@@ -296,6 +296,103 @@ upload("banco.csv", csv_file, account="Efectivo", mapping=json.dumps(first["gues
 clear()
 check("Las columnas marcadas se recuerdan", upload("banco.csv", csv_file, account="Efectivo")[1].get("count"), 1)
 
+# --- Cuenta, fechas y pagos de tarjeta ---
+def load(data, name="nuevo.csv", debt=None, **mapping):
+    """Sube una tabla con las columnas que se detectan solas (o las indicadas) y devuelve (respuesta, filas)."""
+    raw = data.encode("utf-8") if isinstance(data, str) else data
+    table = server.read_statement_table(raw, name)
+    chosen = {**server.guess_columns(table[server.find_header_row(table)]), **mapping}
+    scope = {"debtId": debt} if debt else {}
+    request("DELETE", f"/api/imports?debtId={debt or 'none'}")
+    status, answer = upload(name, raw, account="Efectivo", mapping=json.dumps(chosen), **scope)
+    assert status == 200, answer
+    return answer, request("GET", f"/api/imports?debtId={debt or 'none'}")[1]
+
+
+answer, found = load("Fecha,Cuenta,Banco,Descripcion,Monto,Categoria\n05/12/2026,0012345678,BANCO X,Compra,-10.00,Inventada\n"
+                     f"06/12/2026,{BAC},BAC,Compra,-11.00,Salud\n")
+check(
+    "La cuenta elegida manda; la del archivo solo vale si es una de las tuyas",
+    [(r["account"], r["bank"], r["suggested_category"]) for r in found],
+    [("Efectivo", "Efectivo", "Otros gastos"), (BAC, "BAC", "Salud")],
+)
+check("Un archivo sin problemas no avisa nada", answer["notices"], [])
+answer, found = load("Fecha,Concepto,Monto\n11/05/2026,A,-1.00\n11/25/2026,B,-2.00\n")
+check("Fechas mes/dia de un archivo en ingles", [r["date"] for r in found], ["2026-11-05", "2026-11-25"])
+check("Y se avisa como se leyeron", "mes/día/año" in answer["notices"][0], True)
+answer, found = load("Fecha,Concepto,Monto\n05/11/2026,A,-1.00\n25/11/2026,B,-2.00\n")
+check("Fechas dia/mes como siempre, sin aviso", ([r["date"] for r in found], answer["notices"]), (["2026-11-05", "2026-11-25"], []))
+year = server.datetime.now().year
+check("Si todas sirven de las dos formas, no se dejan en el futuro",
+      (server.dates_month_first([f"01/12/{year + 1}"]), server.dates_month_first([f"01/12/{year - 1}"]),
+       server.dates_month_first([f"12/01/{year - 1}"])), (False, False, False))
+real_datetime = server.datetime
+
+
+class FixedDate(real_datetime):
+    @classmethod
+    def now(cls, tz=None):
+        return cls(2026, 3, 10)
+
+
+server.datetime = FixedDate
+check("Ambiguas: 03/05 y 03/09 vistas en marzo son de marzo",
+      (server.dates_month_first(["03/05/2026", "03/09/2026"]), server.dates_month_first(["05/03/2026", "09/03/2026"])), (True, False))
+server.datetime = real_datetime
+check("PDF con fechas mes/dia", read_pdf_text("11/05/2026 COMPRA 75.00 925.00\n11/25/2026 COMPRA 25.00 900.00"),
+      [("2026-11-05", "Gasto", 75.0), ("2026-11-25", "Gasto", 25.0)])
+
+request("POST", "/api/debts", {"type": "Tarjeta de credito", "name": "Prueba", "bank": "BAC", "month": "2026-12"})
+with server.db_connection() as conn:
+    card_id = conn.execute("SELECT id FROM debts").fetchone()["id"]
+header = "Fecha,Cuenta,Comercio,Monto\n"
+kinds = lambda found: [r["suggested_type"] for r in found]
+_, found = load(header + "01/12/2026,45551234,SUPER,100.00\n02/12/2026,45551234,PAGO RECIBIDO,1000.00\n"
+                "03/12/2026,45551234,PAGO LUZ EEGSA,50.00\n04/12/2026,45551234,SU PAGO GRACIAS,20.00\n", debt=card_id, positive="expense")
+check("Tarjeta sin signos: el pago recibido no es un gasto", kinds(found), ["Gasto", "Transferencia", "Gasto", "Transferencia"])
+check("En una tarjeta tampoco manda la columna Cuenta", {r["account"] for r in found}, {"Efectivo"})
+_, found = load(header + "01/12/2026,1,SUPER,100.00\n02/12/2026,1,PAGO RECIBIDO,-1000.00\n", debt=card_id, positive="expense")
+check("Tarjeta con signos: se respetan", kinds(found), ["Gasto", "Transferencia"])
+_, found = load("Fecha,Concepto,Monto\n01/12/2026,COMPRA,500.00 DB\n02/12/2026,DEPOSITO,300.00 CR\n")
+check("Montos marcados DB y CR", kinds(found), ["Gasto", "Ingreso"])
+
+# --- Nada se omite sin avisar ---
+answer, found = load("Fecha,Concepto,Monto\n05/12,A,-1.00\n31/02/2026,B,-2.00\n05/12/2026,,-3.00\n06/12/2026,C,-4.00\n,TOTALES,-10.00\nTotal,,-10.00\n")
+check("Avisa las filas sin fecha legible y no pierde las que no traen descripcion",
+      (answer["notices"], [r["description"] for r in found]),
+      (["No se cargaron 2 filas porque no se pudo leer su fecha (por ejemplo «05/12»)."], ["Sin descripción", "C"]))
+big = "Fecha,Concepto,Monto\n" + "05/12/2026,A,-1.00\n" * 5000
+
+
+def refused(name, data) -> str:
+    status, answer = upload(name, data, account="Efectivo")
+    assert status == 422, (status, answer)
+    return answer["message"]
+
+
+check("Un archivo con demasiadas filas no se corta: se explica", "más de 5,000 filas" in refused("g.csv", big.encode()), True)
+rows_xlsx = [["Fecha", "Concepto", "Monto"]] + [["05/12/2026", "A", -1]] * 5000
+check("Tambien en Excel", "más de 5,000 filas" in refused("g.xlsx", make_xlsx(rows_xlsx)), True)
+check("CSV de Mac antiguo", read_table(b"Fecha,Concepto,Monto\r05/12/2026,A,-1.00\r"), [("2026-12-05", "Gasto", 1.0)])
+check("CSV en UTF-16", read_table("Fecha\tConcepto\tMonto\n05/12/2026\tCafé\t-1.00\n".encode("utf-16")), [("2026-12-05", "Gasto", 1.0)])
+check("Un campo enorme se explica", "dañado" in refused("x.csv", b'Fecha,Concepto,Monto\n05/12/2026,"' + b"a" * 140000 + b'",1\n'), True)
+check("Un programa no es un estado de cuenta", "no es un estado" in refused("x.exe", b"MZ\x00\x01\x00"), True)
+check("Solo encabezados", refused("x.csv", b"Fecha,Concepto,Monto\n"), "El archivo no tiene movimientos.")
+check("Excel roto", "dañado" in refused("x.xlsx", b"PK\x03\x04roto"), True)
+check("Montos imposibles", [server.statement_amount(text) for text in ("nan", "inf", "1e999", "-5")], [None, None, None, -5.0])
+
+# --- Conteo real y datos no validos ---
+once = "Fecha,Concepto,Monto\n08/12/2026,CAFE,-15.00\n08/12/2026,CAFE,-15.00\n"
+load(once, "a.csv")
+commit = lambda: {k: v for k, v in request("POST", "/api/imports/commit", {"debtId": "none"})[1].items() if k in ("count", "repeated")}
+check("Dos compras iguales del mismo estado cuentan las dos", commit(), {"count": 2, "repeated": 0})
+load(once + "09/12/2026,PAN,-5.00\n", "b.csv")
+check("Al registrar dice cuantos entraron y cuantos ya estaban", commit(), {"count": 1, "repeated": 2})
+_, found = load("Fecha,Concepto,Monto\n10/12/2026,X,-1.00\n", "c.csv")
+for body in ({}, {"id": "x"}, {"id": found[0]["id"], "suggested_type": "Loteria"}, {"id": found[0]["id"], "account": "No existe"}):
+    assert request("POST", "/api/imports/update", body)[0] == 400, body
+check("Datos no validos se rechazan sin cortar la conexion", request("GET", "/api/imports?debtId=abc")[0], 400)
+
 httpd.shutdown()
 shutil.rmtree(tmp, ignore_errors=True)
 print("TODO OK")
