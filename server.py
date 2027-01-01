@@ -20,6 +20,7 @@ import smtplib
 import sqlite3
 import ssl
 import tempfile
+import textwrap
 import threading
 import time
 import traceback
@@ -6654,12 +6655,10 @@ class App(BaseHTTPRequestHandler):
                 window_days = 15
             self.send_json(build_due_soon_state(window_days))
         elif path == "/api/reports":
-            month = query.get("month", [datetime.now().strftime("%Y-%m")])[0]
-            self.send_json(build_reports(month))
+            self.send_json(build_reports(**report_filters(query)))
         elif path == "/api/reports/export":
-            month = query.get("month", [datetime.now().strftime("%Y-%m")])[0]
             file_format = query.get("format", ["csv"])[0].lower()
-            self.serve_report_export(month, file_format)
+            self.serve_report_export(build_reports(**report_filters(query)), file_format)
         else:
             self.send_error(404)
 
@@ -9812,11 +9811,10 @@ class App(BaseHTTPRequestHandler):
             f"pago-casa-{month}.xlsx",
         )
 
-    def serve_report_export(self, month: str, file_format: str) -> None:
-        report = build_reports(month)
+    def serve_report_export(self, report: dict, file_format: str) -> None:
         if file_format in ("xlsx", "excel"):
             payload = build_report_xlsx(report)
-            filename = f"reporte-financiero-{report['month']}.xlsx"
+            filename = f"{report_file_name(report)}.xlsx"
             self.send_file_bytes(
                 payload,
                 "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -9825,10 +9823,10 @@ class App(BaseHTTPRequestHandler):
             return
         if file_format == "pdf":
             payload = build_report_pdf(report)
-            filename = f"reporte-financiero-{report['month']}.pdf"
+            filename = f"{report_file_name(report)}.pdf"
             self.send_file_bytes(payload, "application/pdf", filename)
             return
-        self.serve_report_csv(month)
+        self.serve_report_csv(report)
 
     def export_backup(self) -> None:
         buffer = io.BytesIO()
@@ -9909,11 +9907,10 @@ class App(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(payload)
 
-    def serve_report_csv(self, month: str) -> None:
-        report = build_reports(month)
+    def serve_report_csv(self, report: dict) -> None:
         output = io.StringIO()
         writer = SafeCsvWriter(output)
-        writer.writerow(["Reporte financiero", report["month"]])
+        writer.writerow(["Reporte financiero", report["periodText"], report_scope(report)])
         writer.writerow([])
         writer.writerow(["Resumen", "Monto Q"])
         writer.writerow(["Ingresos", report["summary"]["income"]])
@@ -9921,7 +9918,7 @@ class App(BaseHTTPRequestHandler):
         writer.writerow(["Ahorro", report["summary"]["savings"]])
         writer.writerow(["Resultado", report["summary"]["balance"]])
         writer.writerow([])
-        writer.writerow(["Comparativo mes contra mes", "Actual Q", "Anterior Q", "Diferencia Q", "Cambio %"])
+        writer.writerow([f"Comparado con {report['comparison']['periodText']}", "Actual Q", "Anterior Q", "Diferencia Q", "Cambio %"])
         for label, key in (
             ("Ingresos", "income"),
             ("Gastos", "expenses"),
@@ -9975,8 +9972,8 @@ class App(BaseHTTPRequestHandler):
         writer.writerow(["Métodos de pago recurrentes", "Mensual equivalente Q"])
         writer.writerows(report["byPaymentMethod"])
         writer.writerow([])
-        writer.writerow(["Gastos principales", "Fecha", "Categoría", "Cuenta", "Monto Q"])
-        for row in report["topExpenses"]:
+        writer.writerow(["Gastos", "Fecha", "Categoría", "Cuenta", "Monto Q"])
+        for row in report["expenses"]:
             writer.writerow(
                 [row["description"], row["date"], row["category"], row["account"], row["amount"]]
             )
@@ -9985,7 +9982,7 @@ class App(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "text/csv; charset=utf-8")
         self.send_header(
             "Content-Disposition",
-            f'attachment; filename="reporte-financiero-{report["month"]}.csv"',
+            f'attachment; filename="{report_file_name(report)}.csv"',
         )
         self.send_header("Content-Length", str(len(payload)))
         self.end_headers()
@@ -10261,21 +10258,104 @@ def month_sequence(end_month: str, count: int = 6) -> list[str]:
     return months
 
 
-def build_reports(month: str) -> dict:
-    months = month_sequence(month, 6)
-    first_month = months[0]
-    last_month = months[-1]
+def report_filters(query: dict) -> dict:
+    """Periodo, cuenta y categoría que se eligieron en Reportes. Sin fechas vale el mes."""
+    def value(key: str) -> str:
+        return str(query.get(key, [""])[0]).strip()
+
+    filters = {"account": value("account")[:MAX_CHOICE_LENGTH], "category": value("category")[:MAX_CHOICE_LENGTH]}
+    days = []
+    if value("from") or value("to"):
+        for key, label in (("from", "inicial"), ("to", "final")):
+            try:
+                day = datetime.strptime(value(key), "%Y-%m-%d")
+            except ValueError:
+                raise InputError(f"Elige una fecha {label} válida.") from None
+            if not 1950 <= day.year <= 2100:
+                raise InputError("Revisa el año de la fecha.")
+            days.append(day.strftime("%Y-%m-%d"))
+        if days[0] > days[1]:
+            raise InputError("La fecha inicial no puede ser después de la final.")
+    else:
+        days = month_days(value("month") or datetime.now().strftime("%Y-%m"))
+    return {**filters, "start": days[0], "end": days[1]}
+
+
+def month_days(month: str) -> list[str]:
+    """Primer y último día del mes."""
+    year, number = map(int, month.split("-"))
+    return [f"{month}-01", f"{month}-{calendar.monthrange(year, number)[1]:02d}"]
+
+
+def previous_period(start: str, end: str) -> tuple[str, str]:
+    """Lo que se compara: los mismos meses completos, o la misma cantidad de días, justo antes."""
+    first, last = datetime.strptime(start, "%Y-%m-%d"), datetime.strptime(end, "%Y-%m-%d")
+    before = first - timedelta(days=1)
+    if first.day == 1 and month_days(end[:7])[1] == end:
+        count = (last.year - first.year) * 12 + last.month - first.month + 1
+        return month_sequence(before.strftime("%Y-%m"), count)[0] + "-01", before.strftime("%Y-%m-%d")
+    return (first - (last - first) - timedelta(days=1)).strftime("%Y-%m-%d"), before.strftime("%Y-%m-%d")
+
+
+def period_text(start: str, end: str) -> str:
+    """«diciembre de 2026» si es un mes completo; si no, «Del 05/12/2026 al 20/12/2026»."""
+    if month_days(start[:7]) == [start, end]:
+        return report_month_name(start[:7])
+    return "Del {} al {}".format(*("/".join(reversed(day.split("-"))) for day in (start, end)))
+
+
+def report_headline(summary: dict, by_category: list, account: str, category: str, count: int) -> list:
+    """El reporte en una frase, en partes: los números se escriben como dinero donde se muestren
+    (en la pantalla pasan por fmtMoney, para respetar el modo privacidad)."""
+    income, expenses, savings, balance = (summary[key] for key in ("income", "expenses", "savings", "balance"))
+    if not count:
+        return ["No hay movimientos en este periodo" + (" con estos filtros." if account or category else ".")]
+    parts: list = []
+    if category:
+        for verb, amount in (("Recibiste ", income), ("Gastaste ", expenses), ("Ahorraste ", savings)):
+            if amount > 0:
+                parts += [f" {verb}" if parts else verb, amount, f" en {category}."]
+        return parts or [f"No hay ingresos ni gastos en {category}."]
+    if income and expenses:
+        parts = ["Recibiste ", income, " y gastaste ", expenses, "."]
+        # De una sola cuenta no se sabe cuánto quedó: pudo moverse a otra.
+        if not account:
+            if balance > 0:
+                parts += [" Te quedaron ", balance, "."]
+            elif balance < 0:
+                parts += [" Gastaste ", -balance, " más de lo que recibiste."]
+            else:
+                parts += [" Gastaste lo mismo que recibiste."]
+    elif income:
+        parts = ["Recibiste ", income, " y no hay gastos registrados."]
+    elif expenses:
+        parts = ["Gastaste ", expenses, " y no hay ingresos registrados."]
+    else:
+        parts = ["No hay ingresos ni gastos en este periodo."]
+    if len(by_category) > 1:
+        parts += [f" En lo que más gastaste fue {by_category[0][0]}: ", by_category[0][1], "."]
+    return parts
+
+
+def build_reports(month: str = "", start: str = "", end: str = "", account: str = "", category: str = "") -> dict:
+    """Reporte de un mes (Dashboard) o del periodo, la cuenta y la categoría elegidos en Reportes."""
+    if not start:
+        start, end = month_days(month_sequence(month, 1)[0])
+    last_month = end[:7]
+    single_month = [start, end] == month_days(last_month)
+    before_start, before_end = previous_period(start, end)
+    span = (int(end[:4]) - int(start[:4])) * 12 + int(end[5:7]) - int(start[5:7]) + 1
+    months = month_sequence(last_month, min(24, max(6, span)))
     with db_connection() as conn:
+        where, values = "", []
+        for column, value in (("account", account), ("category", category)):
+            if value:
+                where += f" AND {column}=?"
+                values.append(value)
         all_rows = conn.execute(
-            """
-            SELECT *
-            FROM transactions
-            WHERE substr(date,1,7) BETWEEN ? AND ?
-            ORDER BY date, id
-            """,
-            (first_month, last_month),
+            f"SELECT * FROM transactions WHERE date BETWEEN ? AND ?{where} ORDER BY date, id",
+            (min(before_start, months[0] + "-01"), month_days(last_month)[1], *values),
         ).fetchall()
-        rows = [row for row in all_rows if row["ahorro_id"] is None and row["fund_id"] is None]
         recurring_rows = conn.execute(
             """
             SELECT account, amount, frequency
@@ -10284,26 +10364,34 @@ def build_reports(month: str) -> dict:
             """
         ).fetchall()
         funds = fund_ids(conn)
+        options = {
+            key: [row[0] for row in conn.execute(f"SELECT DISTINCT {column} FROM transactions WHERE {column}<>''")]
+            for key, column in (("accounts", "account"), ("categories", "category"))
+        }
+        house_paid = conn.execute(
+            "SELECT COALESCE(SUM(amount), 0) AS total, COUNT(*) AS count FROM house_payments WHERE payment_date BETWEEN ? AND ?",
+            (start, end),
+        ).fetchone()
+        house_ever = conn.execute("SELECT 1 FROM house_payments LIMIT 1").fetchone()
 
-    ahorro_rows = [row for row in all_rows if row["ahorro_id"] is not None]
+    def totals(first: str, last: str) -> dict:
+        period = [row for row in all_rows if first <= row["date"] <= last]
+        plain = [row for row in period if row["ahorro_id"] is None and row["fund_id"] is None]
+        income = sum(row["amount"] for row in plain if row["type"] == "Ingreso")
+        expenses = sum(row["amount"] for row in plain if row["type"] == "Gasto")
+        return {
+            "income": round(income, 2),
+            "expenses": round(expenses, 2),
+            "savings": round(savings_net(period, funds), 2),
+            "balance": round(income - expenses, 2),
+        }
 
-    trend = []
-    for item_month in months:
-        month_rows = [row for row in rows if row["date"][:7] == item_month]
-        income = sum(row["amount"] for row in month_rows if row["type"] == "Ingreso")
-        expenses = sum(row["amount"] for row in month_rows if row["type"] == "Gasto")
-        savings = savings_net([row for row in ahorro_rows if row["date"][:7] == item_month], funds)
-        trend.append(
-            {
-                "month": item_month,
-                "income": round(income, 2),
-                "expenses": round(expenses, 2),
-                "savings": round(savings, 2),
-                "balance": round(income - expenses, 2),
-            }
-        )
+    trend = [{"month": item, **totals(*month_days(item))} for item in months]
+    selected = totals(start, end)
+    previous = totals(before_start, before_end)
+    period_rows = [row for row in all_rows if start <= row["date"] <= end]
+    selected_rows = [row for row in period_rows if row["ahorro_id"] is None and row["fund_id"] is None]
 
-    selected_rows = [row for row in rows if row["date"][:7] == last_month]
     by_category: dict[str, float] = {}
     by_account: dict[str, float] = {}
     by_bank: dict[str, dict[str, float | int]] = {}
@@ -10345,14 +10433,6 @@ def build_reports(month: str) -> dict:
         equivalent = row["amount"] if row["frequency"] == "Mensual" else row["amount"] / 12
         by_payment_method[row["account"]] = by_payment_method.get(row["account"], 0) + equivalent
 
-    selected = trend[-1]
-    previous = trend[-2] if len(trend) > 1 else {"expenses": 0}
-    expense_change = (
-        (selected["expenses"] - previous["expenses"]) / previous["expenses"]
-        if previous["expenses"]
-        else 0
-    )
-
     def compare_metric(key: str) -> dict:
         current = float(selected.get(key, 0) or 0)
         previous_value = float(previous.get(key, 0) or 0)
@@ -10367,63 +10447,64 @@ def build_reports(month: str) -> dict:
             "percent": percent,
         }
 
-    top_expenses = sorted(
-        [
-            {
-                "date": row["date"],
-                "description": row["description"],
-                "category": row["category"],
-                "account": row["account"],
-                "amount": row["amount"],
-            }
+    categories = [(name, round(amount, 2)) for name, amount in sorted(by_category.items(), key=lambda item: item[1], reverse=True)]
+    expenses = sorted(
+        (
+            {key: row[key] for key in ("date", "description", "category", "account", "amount")}
             for row in selected_rows
             if row["type"] == "Gasto"
-        ],
+        ),
         key=lambda item: item["amount"],
         reverse=True,
-    )[:8]
+    )
+    comparison = {key: compare_metric(key) for key in ("income", "expenses", "savings", "balance")}
+    metrics = ["income", "expenses", "savings", "balance"]
+    if category:
+        # De una sola categoría solo interesan las cifras que tiene.
+        metrics = [key for key in metrics[:3] if selected[key] or previous[key]] or ["expenses"]
 
-    recurring_summary = build_recurring_state(last_month)["summary"]
-
+    # Boda y casa no son de una cuenta ni de una categoría: con un filtro no se mezclan.
+    filtered = bool(account or category)
     wedding_state = build_wedding_state()
     wedding = {
-        "hasData": len(wedding_state["expenses"]) > 0,
-        "budget": wedding_state["budget"],
-        "spent": wedding_state["spent"],
-        "paid": wedding_state["paid"],
-        "pending": wedding_state["pending"],
-        "available": wedding_state["available"],
-        "progress": wedding_state["progress"],
+        "hasData": not filtered and len(wedding_state["expenses"]) > 0,
+        **{key: wedding_state[key] for key in ("budget", "spent", "paid", "pending", "available", "progress")},
     }
-
-    house_state = build_house_state(last_month)
-    with db_connection() as conn:
-        house_ever = conn.execute("SELECT 1 FROM house_payments LIMIT 1").fetchone()
     house = {
-        "hasData": house_ever is not None,
-        "total": house_state["total"],
-        "count": house_state["count"],
+        "hasData": not filtered and house_ever is not None,
+        "total": round(house_paid["total"], 2),
+        "count": house_paid["count"],
     }
 
     return {
         "month": last_month,
+        "start": start,
+        "end": end,
+        "singleMonth": single_month,
+        "periodText": period_text(start, end),
+        "account": account,
+        "category": category,
+        "filtered": filtered,
+        "options": options,
+        "metrics": metrics,
+        "headline": report_headline(selected, categories, account, category, len(period_rows)),
         "summary": {
             **selected,
             "savingsRate": selected["savings"] / selected["income"] if selected["income"] else 0,
-            "expenseChange": expense_change,
         },
         "trend": trend,
         "comparison": {
             "currentMonth": last_month,
-            "previousMonth": previous.get("month", ""),
-            "income": compare_metric("income"),
-            "expenses": compare_metric("expenses"),
-            "savings": compare_metric("savings"),
-            "balance": compare_metric("balance"),
+            "previousMonth": before_end[:7],
+            "start": before_start,
+            "end": before_end,
+            "periodText": period_text(before_start, before_end),
+            "hasData": any(before_start <= row["date"] <= before_end for row in all_rows),
+            **comparison,
         },
-        "byCategory": sorted(by_category.items(), key=lambda item: item[1], reverse=True),
-        "byAccount": sorted(by_account.items(), key=lambda item: item[0]),
-        "byBank": [
+        "byCategory": categories,
+        "byAccount": [] if account else sorted(by_account.items(), key=lambda item: item[0]),
+        "byBank": [] if account else [
             {"bank": bank, **values}
             for bank, values in sorted(
                 by_bank.items(), key=lambda item: abs(float(item[1]["net"])), reverse=True
@@ -10432,11 +10513,28 @@ def build_reports(month: str) -> dict:
         "byPaymentMethod": sorted(
             by_payment_method.items(), key=lambda item: item[1], reverse=True
         ),
-        "recurringSummary": recurring_summary,
+        "recurringSummary": build_recurring_state(last_month)["summary"],
         "wedding": wedding,
         "house": house,
-        "topExpenses": top_expenses,
+        "expenses": expenses,
     }
+
+
+REPORT_METRICS = {"income": "Ingresos", "expenses": "Gastos", "savings": "Ahorro", "balance": "Resultado"}
+
+
+def report_scope(report: dict) -> str:
+    """Filtros del reporte en palabras, para el PDF y el Excel."""
+    return f"{report['account'] or 'Todas las cuentas'} · {report['category'] or 'Todas las categorías'}"
+
+
+def report_sentence(report: dict) -> str:
+    return "".join(part if isinstance(part, str) else report_money(part) for part in report["headline"])
+
+
+def report_file_name(report: dict) -> str:
+    period = report["month"] if report["singleMonth"] else f"{report['start']}_{report['end']}"
+    return f"reporte-financiero-{period}{'-filtrado' if report['filtered'] else ''}"
 
 
 def report_money(value: float | int | None) -> str:
@@ -10523,89 +10621,35 @@ def xlsx_sheet(rows: list[dict], widths: list[int]) -> str:
 
 
 def report_rows(report: dict) -> dict[str, list[dict]]:
-    summary = report["summary"]
-    comparison = report["comparison"]
-    rows = {
-        "Resumen": [
-            {"values": ["Reporte financiero", report_month_name(report["month"])], "style": 1, "height": 24},
-            {"values": []},
-            {"values": ["Resumen", "Monto"], "style": 2},
-            {"values": ["Ingresos", summary["income"]], "styles": [0, 4]},
-            {"values": ["Gastos", summary["expenses"]], "styles": [0, 5]},
-            {"values": ["Ahorro", summary["savings"]], "styles": [0, 3]},
-            {"values": ["Resultado", summary["balance"]], "styles": [0, 3]},
-            {"values": ["Tasa de ahorro", report_percent(summary.get("savingsRate"))], "styles": [0, 0]},
-            {"values": []},
-            {"values": ["Comparativo mes contra mes", "Actual", "Anterior", "Diferencia", "Cambio %"], "style": 2},
-        ],
-        "Bancos": [
-            {"values": ["Resumen por banco", report_month_name(report["month"])], "style": 1, "height": 24},
-            {"values": []},
-            {"values": ["Banco", "Ingresos", "Gastos", "Ahorro", "Transferencias", "Neto", "Movimientos"], "style": 2},
-        ],
-        "Tendencia": [
-            {"values": ["Tendencia de 6 meses", report_month_name(report["month"])], "style": 1, "height": 24},
-            {"values": []},
-            {"values": ["Mes", "Ingresos", "Gastos", "Ahorro", "Resultado"], "style": 2},
-        ],
-        "Categorías": [
-            {"values": ["Gastos por categoría", report_month_name(report["month"])], "style": 1, "height": 24},
-            {"values": []},
-            {"values": ["Categoría", "Monto"], "style": 2},
-        ],
-        "Gastos principales": [
-            {"values": ["Gastos principales", report_month_name(report["month"])], "style": 1, "height": 24},
-            {"values": []},
-            {"values": ["Fecha", "Descripción", "Categoría", "Cuenta", "Monto"], "style": 2},
-        ],
-        "Compromisos": [
-            {"values": ["Compromisos fijos del mes", report_month_name(report["month"])], "style": 1, "height": 24},
-            {"values": []},
-            {"values": ["Concepto", "Monto"], "style": 2},
-        ],
-    }
-    recurring_summary = report["recurringSummary"]
-    for label, key, style in (
-        ("Debido este mes", "dueThisMonth", 3),
-        ("Pagado este mes", "paidThisMonth", 4),
-        ("Pendiente este mes", "pendingThisMonth", 5),
-        ("Equivalente mensual", "monthlyEquivalent", 3),
-        ("Provision anual", "annualProvision", 3),
-    ):
-        rows["Compromisos"].append({"values": [label, recurring_summary.get(key, 0)], "styles": [0, style]})
-    if report["wedding"]["hasData"]:
-        wedding = report["wedding"]
-        rows["Boda"] = [
-            {"values": ["Presupuesto de boda", report_month_name(report["month"])], "style": 1, "height": 24},
-            {"values": []},
-            {"values": ["Concepto", "Monto"], "style": 2},
-            {"values": ["Presupuesto", wedding["budget"]], "styles": [0, 3]},
-            {"values": ["Gastado", wedding["spent"]], "styles": [0, 5]},
-            {"values": ["Pagado", wedding["paid"]], "styles": [0, 4]},
-            {"values": ["Pendiente", wedding["pending"]], "styles": [0, 5]},
-            {"values": ["Disponible", wedding["available"]], "styles": [0, 3]},
-            {"values": ["Ejecutado", report_percent(wedding["progress"])], "styles": [0, 0]},
+    """Las mismas cifras y secciones que la pantalla de Reportes con los filtros elegidos."""
+    summary, comparison, period = report["summary"], report["comparison"], report["periodText"]
+    tones = {"income": 4, "expenses": 5, "savings": 3, "balance": 3}
+
+    def sheet(title: str, headers: list[str]) -> list[dict]:
+        return [
+            {"values": [title, period], "style": 1, "height": 24},
+            {"values": [report_scope(report)]},
+            {"values": headers, "style": 2},
         ]
-    if report["house"]["hasData"]:
-        house = report["house"]
-        rows["Casa"] = [
-            {"values": ["Pago de la casa", report_month_name(report["month"])], "style": 1, "height": 24},
-            {"values": []},
-            {"values": ["Concepto", "Monto"], "style": 2},
-            {"values": ["Pagado este mes", house["total"]], "styles": [0, 4]},
-            {"values": ["Cantidad de pagos", house["count"]], "styles": [0, 0]},
-        ]
-    for label, key in (
-        ("Ingresos", "income"),
-        ("Gastos", "expenses"),
-        ("Ahorro", "savings"),
-        ("Resultado", "balance"),
-    ):
+
+    resumen = sheet("Reporte financiero", ["Resumen", "Monto"])
+    resumen += [
+        {"values": [REPORT_METRICS[key], summary[key]], "styles": [0, tones[key]]} for key in report["metrics"]
+    ]
+    if not report["filtered"]:
+        resumen.append({"values": ["Tasa de ahorro", report_percent(summary["savingsRate"])], "styles": [0, 0]})
+    resumen += [
+        {"values": []},
+        {"values": [report_sentence(report)]},
+        {"values": []},
+        {"values": [f"Comparado con {comparison['periodText']}", "Actual", "Anterior", "Diferencia", "Cambio %"], "style": 2},
+    ]
+    for key in report["metrics"]:
         metric = comparison[key]
-        rows["Resumen"].append(
+        resumen.append(
             {
                 "values": [
-                    label,
+                    REPORT_METRICS[key],
                     metric["current"],
                     metric["previous"],
                     metric["delta"],
@@ -10614,50 +10658,79 @@ def report_rows(report: dict) -> dict[str, list[dict]]:
                 "styles": [0, 3, 3, 3, 0],
             }
         )
-    for bank in report["byBank"]:
-        rows["Bancos"].append(
+    rows = {"Resumen": resumen}
+
+    rows["Categorías"] = sheet("Gastos por categoría", ["Categoría", "Monto", "Del total"]) + [
+        {"values": [name, amount, report_percent(amount / summary["expenses"])], "styles": [0, 5, 0]}
+        for name, amount in report["byCategory"]
+    ]
+    if not report["account"]:
+        rows["Bancos"] = sheet(
+            "Resumen por banco", ["Banco", "Ingresos", "Gastos", "Ahorro", "Transferencias", "Neto", "Movimientos"]
+        ) + [
             {
-                "values": [
-                    bank["bank"],
-                    bank["income"],
-                    bank["expenses"],
-                    bank["savings"],
-                    bank["transfers"],
-                    bank["net"],
-                    bank["count"],
-                ],
+                "values": [bank[key] for key in ("bank", "income", "expenses", "savings", "transfers", "net", "count")],
                 "styles": [0, 4, 5, 3, 3, 3, 0],
             }
-        )
-    for item in report["trend"]:
-        rows["Tendencia"].append(
-            {
-                "values": [
-                    report_month_name(item["month"]),
-                    item["income"],
-                    item["expenses"],
-                    item["savings"],
-                    item["balance"],
-                ],
-                "styles": [0, 4, 5, 3, 3],
-            }
-        )
-    for category, amount in report["byCategory"]:
-        rows["Categorías"].append({"values": [category, amount], "styles": [0, 5]})
-    for expense in report["topExpenses"]:
-        rows["Gastos principales"].append(
-            {
-                "values": [
-                    expense["date"],
-                    expense["description"],
-                    expense["category"],
-                    expense["account"],
-                    expense["amount"],
-                ],
-                "styles": [0, 0, 0, 0, 5],
-            }
-        )
+            for bank in report["byBank"]
+        ]
+        rows["Cuentas"] = sheet("Flujo por cuenta", ["Cuenta", "Neto"]) + [
+            {"values": [name, amount], "styles": [0, 3]} for name, amount in report["byAccount"]
+        ]
+    rows["Tendencia"] = sheet(
+        f"Tendencia de {len(report['trend'])} meses", ["Mes", "Ingresos", "Gastos", "Ahorro", "Resultado"]
+    ) + [
+        {
+            "values": [report_month_name(item["month"]), *(item[key] for key in REPORT_METRICS)],
+            "styles": [0, 4, 5, 3, 3],
+        }
+        for item in report["trend"]
+    ]
+    rows["Gastos"] = sheet("Gastos, del mayor al menor", ["Fecha", "Descripción", "Categoría", "Cuenta", "Monto"]) + [
+        {
+            "values": [expense[key] for key in ("date", "description", "category", "account", "amount")],
+            "styles": [0, 0, 0, 0, 5],
+        }
+        for expense in report["expenses"]
+    ]
+    for title, items in report_extras(report):
+        rows[title] = sheet(title, ["Concepto", "Monto"]) + [
+            {"values": [label, value], "styles": [0, 3 if money else 0]} for label, value, money in items
+        ]
     return rows
+
+
+def report_extras(report: dict) -> list[tuple[str, list[tuple]]]:
+    """Compromisos, boda y casa: (título, [(concepto, valor, es dinero)]). Con filtros no salen."""
+    extras = []
+    if report["singleMonth"] and not report["filtered"]:
+        recurring = report["recurringSummary"]
+        extras.append(("Compromisos fijos del mes", [
+            (label, recurring.get(key, 0), True)
+            for label, key in (
+                ("Debido este mes", "dueThisMonth"),
+                ("Pagado este mes", "paidThisMonth"),
+                ("Pendiente este mes", "pendingThisMonth"),
+                ("Equivalente mensual", "monthlyEquivalent"),
+                ("Provisión anual", "annualProvision"),
+            )
+        ]))
+    wedding, house = report["wedding"], report["house"]
+    if wedding["hasData"]:
+        extras.append(("Presupuesto de boda", [
+            ("Presupuesto", wedding["budget"], True),
+            ("Gastado", wedding["spent"], True),
+            ("Pagado", wedding["paid"], True),
+            ("Pendiente", wedding["pending"], True),
+            ("Disponible", wedding["available"], True),
+            ("Ejecutado", report_percent(wedding["progress"]), False),
+        ]))
+    if house["hasData"]:
+        extras.append(("Pago de la casa", [
+            ("Pagado en el periodo", house["total"], True),
+            ("Cantidad de pagos", str(house["count"]), False),
+        ]))
+    return extras
 
 
 def build_xlsx_workbook(sheets: dict[str, list[dict]], widths: dict[str, list[int]]) -> bytes:
@@ -10750,14 +10823,13 @@ def build_xlsx_workbook(sheets: dict[str, list[dict]], widths: dict[str, list[in
 def build_report_xlsx(report: dict) -> bytes:
     sheets = report_rows(report)
     widths = {
-        "Resumen": [28, 18, 18, 18, 14],
+        "Resumen": [40, 18, 18, 18, 14],
         "Bancos": [28, 16, 16, 16, 18, 16, 14],
         "Tendencia": [22, 16, 16, 16, 16],
-        "Categorías": [34, 18],
-        "Gastos principales": [14, 45, 22, 30, 16],
-        "Compromisos": [28, 18],
-        "Boda": [28, 18],
-        "Casa": [28, 18],
+        "Cuentas": [34, 18],
+        "Categorías": [34, 18, 12],
+        "Gastos": [14, 45, 22, 30, 16],
+        **{title: [28, 18] for title, _ in report_extras(report)},
     }
     return build_xlsx_workbook(sheets, widths)
 
@@ -11187,21 +11259,25 @@ def pdf_escape_text(value) -> str:
     return text.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
 
 
+REPORT_PDF_EXPENSES = 100
+
+
 def build_report_pdf(report: dict) -> bytes:
     commands: list[str] = []
     pages: list[bytes] = []
-    y = 750
+    y = 720
+    table_header: tuple | None = None
 
     def new_page() -> None:
         nonlocal commands, y
         if commands:
             pages.append("\n".join(commands).encode("latin-1", errors="replace"))
         commands = []
-        y = 750
+        y = 720  # debajo de la franja del encabezado
         commands.append("0.96 0.98 1 rg 0 0 612 792 re f")
         commands.append("0.09 0.22 0.36 rg 0 742 612 50 re f")
-        add_text(42, 762, "Reporte financiero", 18, "white")
-        add_text(420, 762, report_month_name(report["month"]), 11, "white")
+        add_text(42, 769, "Reporte financiero", 16, "white")
+        add_text(42, 751, f"{report['periodText']} · {report_scope(report)}"[:110], 9, "white")
 
     def color_cmd(color: str) -> str:
         return {
@@ -11218,8 +11294,9 @@ def build_report_pdf(report: dict) -> bytes:
         commands.append(f"{color_cmd(color)} BT /F1 {size} Tf {x} {yy} Td ({pdf_escape_text(text)}) Tj ET")
 
     def add_section(title: str) -> None:
-        nonlocal y
-        if y < 120:
+        nonlocal y, table_header
+        table_header = None
+        if y < 150:
             new_page()
         y -= 24
         commands.append("0.88 0.92 0.97 rg 36 " + str(y - 8) + " 540 24 re f")
@@ -11227,37 +11304,33 @@ def build_report_pdf(report: dict) -> bytes:
         y -= 22
 
     def add_row(columns: list[str], widths: list[int], header: bool = False) -> None:
-        nonlocal y
+        nonlocal y, table_header
         if y < 70:
             new_page()
+            if table_header and not header:
+                add_row(*table_header, True)
+        if header:
+            table_header = (columns, widths)
         x = 42
         if header:
             commands.append("0.09 0.22 0.36 rg 36 " + str(y - 7) + " 540 22 re f")
         for idx, col in enumerate(columns):
-            add_text(x, y, col[:42], 8 if header else 9, "white" if header else "black")
+            add_text(x, y, col[: int(widths[idx] / 4.7)], 8 if header else 9, "white" if header else "black")
             x += widths[idx]
         y -= 22
 
     new_page()
-    summary = report["summary"]
-    add_section("Resumen del mes")
-    add_row(["Ingresos", "Gastos", "Ahorro", "Resultado"], [135, 135, 135, 135], True)
-    add_row(
-        [
-            report_money(summary["income"]),
-            report_money(summary["expenses"]),
-            report_money(summary["savings"]),
-            report_money(summary["balance"]),
-        ],
-        [135, 135, 135, 135],
-    )
-    add_section("Comparativo mes contra mes")
+    summary, comparison = report["summary"], report["comparison"]
+    for line in textwrap.wrap(report_sentence(report), 105):
+        add_text(42, y, line, 10, "navy")
+        y -= 15
+    add_section("Resumen")
     add_row(["Concepto", "Actual", "Anterior", "Diferencia", "Cambio"], [120, 105, 105, 105, 105], True)
-    for label, key in (("Ingresos", "income"), ("Gastos", "expenses"), ("Ahorro", "savings"), ("Resultado", "balance")):
-        metric = report["comparison"][key]
+    for key in report["metrics"]:
+        metric = comparison[key]
         add_row(
             [
-                label,
+                REPORT_METRICS[key],
                 report_money(metric["current"]),
                 report_money(metric["previous"]),
                 report_money(metric["delta"]),
@@ -11265,71 +11338,58 @@ def build_report_pdf(report: dict) -> bytes:
             ],
             [120, 105, 105, 105, 105],
         )
-    add_section("Resumen por banco")
-    add_row(["Banco", "Ingresos", "Gastos", "Neto", "Movs"], [170, 100, 100, 100, 70], True)
-    for bank in report["byBank"]:
-        add_row(
-            [
-                bank["bank"],
-                report_money(bank["income"]),
-                report_money(bank["expenses"]),
-                report_money(bank["net"]),
-                str(bank["count"]),
-            ],
-            [170, 100, 100, 100, 70],
-        )
-    add_section("Tendencia de 6 meses")
-    add_row(["Mes", "Ingresos", "Gastos", "Ahorro", "Resultado"], [140, 100, 100, 100, 100], True)
+    add_text(42, y, f"Anterior: {comparison['periodText']}", 8, "muted")
+    y -= 10
+    add_section("Gastos por categoría")
+    add_row(["Categoría", "Monto", "Del total"], [300, 140, 100], True)
+    for name, amount in report["byCategory"]:
+        add_row([name, report_money(amount), report_percent(amount / summary["expenses"])], [300, 140, 100])
+    if not report["account"]:
+        add_section("Resumen por banco")
+        add_row(["Banco", "Ingresos", "Gastos", "Neto", "Movs"], [170, 100, 100, 100, 70], True)
+        for bank in report["byBank"]:
+            add_row(
+                [
+                    bank["bank"],
+                    report_money(bank["income"]),
+                    report_money(bank["expenses"]),
+                    report_money(bank["net"]),
+                    str(bank["count"]),
+                ],
+                [170, 100, 100, 100, 70],
+            )
+        add_section("Flujo por cuenta")
+        add_row(["Cuenta", "Neto"], [300, 240], True)
+        for name, amount in report["byAccount"]:
+            add_row([name, report_money(amount)], [300, 240])
+    add_section(f"Tendencia de {len(report['trend'])} meses")
+    add_row(["Mes", *REPORT_METRICS.values()], [140, 100, 100, 100, 100], True)
     for item in report["trend"]:
         add_row(
-            [
-                report_month_name(item["month"]),
-                report_money(item["income"]),
-                report_money(item["expenses"]),
-                report_money(item["savings"]),
-                report_money(item["balance"]),
-            ],
+            [report_month_name(item["month"]), *(report_money(item[key]) for key in REPORT_METRICS)],
             [140, 100, 100, 100, 100],
         )
-    add_section("Compromisos fijos del mes")
-    add_row(["Concepto", "Monto"], [300, 240], True)
-    recurring_summary = report["recurringSummary"]
-    for label, key in (
-        ("Debido este mes", "dueThisMonth"),
-        ("Pagado este mes", "paidThisMonth"),
-        ("Pendiente este mes", "pendingThisMonth"),
-        ("Equivalente mensual", "monthlyEquivalent"),
-        ("Provision anual", "annualProvision"),
-    ):
-        add_row([label, report_money(recurring_summary.get(key, 0))], [300, 240])
-    if report["wedding"]["hasData"]:
-        wedding = report["wedding"]
-        add_section("Presupuesto de boda")
+    for title, items in report_extras(report):
+        add_section(title)
         add_row(["Concepto", "Monto"], [300, 240], True)
-        add_row(["Presupuesto", report_money(wedding["budget"])], [300, 240])
-        add_row(["Gastado", report_money(wedding["spent"])], [300, 240])
-        add_row(["Pagado", report_money(wedding["paid"])], [300, 240])
-        add_row(["Pendiente", report_money(wedding["pending"])], [300, 240])
-        add_row(["Disponible", report_money(wedding["available"])], [300, 240])
-        add_row(["Ejecutado", report_percent(wedding["progress"])], [300, 240])
-    if report["house"]["hasData"]:
-        house = report["house"]
-        add_section("Pago de la casa")
-        add_row(["Concepto", "Monto"], [300, 240], True)
-        add_row(["Pagado este mes", report_money(house["total"])], [300, 240])
-        add_row(["Cantidad de pagos", str(house["count"])], [300, 240])
-    add_section("Gastos principales")
-    add_row(["Fecha", "Descripción", "Categoría", "Monto"], [85, 255, 115, 85], True)
-    for expense in report["topExpenses"][:12]:
+        for label, value, money in items:
+            add_row([label, report_money(value) if money else value], [300, 240])
+    add_section("Gastos, del mayor al menor")
+    widths = [60, 175, 95, 135, 75]
+    add_row(["Fecha", "Descripción", "Categoría", "Cuenta", "Monto"], widths, True)
+    for expense in report["expenses"][:REPORT_PDF_EXPENSES]:
         add_row(
             [
-                expense["date"],
+                "/".join(reversed(expense["date"].split("-"))),
                 expense["description"],
                 expense["category"],
+                expense["account"],
                 report_money(expense["amount"]),
             ],
-            [85, 255, 115, 85],
+            widths,
         )
+    if len(report["expenses"]) > REPORT_PDF_EXPENSES:
+        add_text(42, y, f"Hay {len(report['expenses']) - REPORT_PDF_EXPENSES} gastos más: están todos en el Excel.", 9, "muted")
     pages.append("\n".join(commands).encode("latin-1", errors="replace"))
 
     objects: list[bytes] = []

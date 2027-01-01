@@ -769,55 +769,87 @@
         </section>
 
         <section id="reportsView" class="view-section">
-          <section class="report-toolbar">
-            <div>
-              <h2>Reporte financiero</h2>
-              <p>Genera el reporte completo del mes seleccionado (resumen, tendencias y detalle).</p>
+          <section class="panel report-filters" aria-label="Filtros del reporte">
+            <div class="report-periods" role="group" aria-label="Periodo">
+              <button type="button" class="report-tab" data-report-period="this">Este mes</button>
+              <button type="button" class="report-tab" data-report-period="last">Mes pasado</button>
+              <button type="button" class="report-tab" data-report-period="three">Últimos 3 meses</button>
+              <button type="button" class="report-tab" data-report-period="year">Este año</button>
+              <button type="button" class="report-tab" data-report-period="month">Otro mes</button>
+              <button type="button" class="report-tab" data-report-period="custom">Elegir fechas</button>
             </div>
-            <div class="report-actions">
-              <button id="exportReportPdfBtn" class="primary" type="button">Exportar PDF</button>
-              <button id="exportReportExcelBtn" class="ghost" type="button">Exportar Excel</button>
+            <div class="report-filter-fields">
+              <label id="reportMonthField" hidden>Mes<input id="reportMonth" type="month" /></label>
+              <label id="reportFromField" hidden>Desde<input id="reportFrom" type="date" /></label>
+              <label id="reportToField" hidden>Hasta<input id="reportTo" type="date" /></label>
+              <label>Cuenta<select id="reportAccount"><option value="">Todas las cuentas</option></select></label>
+              <label>Categoría<select id="reportCategory"><option value="">Todas las categorías</option></select></label>
+              <button id="reportClearBtn" class="ghost" type="button" hidden>Limpiar filtros</button>
+            </div>
+            <div class="report-filter-foot">
+              <div>
+                <p id="reportScope" class="report-scope" aria-live="polite"></p>
+                <p id="reportStatus" class="status" role="status"></p>
+              </div>
+              <div class="report-actions">
+                <button id="exportReportPdfBtn" class="ghost" type="button">Exportar PDF</button>
+                <button id="exportReportExcelBtn" class="ghost" type="button">Exportar Excel</button>
+              </div>
             </div>
           </section>
 
           <div class="report-tabs" role="tablist">
             <button type="button" class="report-tab active" data-report-tab="summary">Resumen</button>
-            <button type="button" class="report-tab" data-report-tab="trends">Tendencias</button>
+            <button type="button" class="report-tab" data-report-tab="trends">Mes a mes</button>
             <button type="button" class="report-tab" data-report-tab="detail">Detalle</button>
           </div>
 
           <div class="report-tab-panel" data-report-tab-panel="summary">
-            <section class="kpis report-kpis" aria-label="Resumen del reporte">
-              <article class="kpi income">
-                <span>Ingresos</span>
-                <strong id="reportIncomeKpi">Q0.00</strong>
-              </article>
-              <article class="kpi expense">
-                <span>Gastos</span>
-                <strong id="reportExpenseKpi">Q0.00</strong>
-              </article>
-              <article class="kpi rate">
-                <span>Ahorro</span>
-                <strong id="reportSavingsKpi">Q0.00</strong>
-              </article>
-              <article class="kpi balance">
-                <span>Resultado del mes</span>
-                <strong id="reportBalanceKpi">Q0.00</strong>
-              </article>
-            </section>
+            <p id="reportHeadline" class="report-headline"></p>
+            <section id="reportKpis" class="kpis report-kpis" aria-label="Resumen del reporte"></section>
+            <p id="reportCompared" class="report-compared"></p>
 
             <section class="panel">
               <div class="panel-head">
                 <div>
-                  <h2>Comparativo mes contra mes</h2>
-                  <p>Diferencia contra el mes anterior para detectar subidas y bajadas.</p>
+                  <h2>¿En qué se fue el dinero?</h2>
+                  <p>Gastos por categoría, de mayor a menor. Toca una para ver sus movimientos.</p>
                 </div>
-                <span id="reportComparisonLabel" class="report-change">Sin comparación</span>
               </div>
-              <div id="reportComparison" class="report-comparison-grid"></div>
+              <div id="reportCategories" class="report-categories"></div>
             </section>
+          </div>
 
+          <div class="report-tab-panel" data-report-tab-panel="trends" hidden>
             <section class="panel">
+              <div class="panel-head">
+                <div>
+                  <h2>Ingresos y gastos mes a mes</h2>
+                  <p id="reportTrendHint"></p>
+                </div>
+              </div>
+              <div class="chart-panel-body">
+                <canvas id="reportTrendCanvas" role="img" aria-label="Ingresos y gastos de cada mes"></canvas>
+              </div>
+              <div class="table-wrap">
+                <table class="stack-table report-trend-table">
+                  <thead>
+                    <tr>
+                      <th>Mes</th>
+                      <th class="money">Ingresos</th>
+                      <th class="money">Gastos</th>
+                      <th class="money">Ahorro</th>
+                      <th class="money">Resultado</th>
+                    </tr>
+                  </thead>
+                  <tbody id="reportTrendRows"></tbody>
+                </table>
+              </div>
+            </section>
+          </div>
+
+          <div class="report-tab-panel" data-report-tab-panel="detail" hidden>
+            <section id="reportBankPanel" class="panel">
               <div class="panel-head">
                 <div>
                   <h2>Resumen por banco</h2>
@@ -826,44 +858,12 @@
               </div>
               <div id="reportBankSummary" class="report-bank-summary"></div>
             </section>
-          </div>
 
-          <div class="report-tab-panel" data-report-tab-panel="trends" hidden>
-            <section class="layout">
-              <section class="panel">
-                <div class="panel-head">
-                  <div>
-                    <h2>Ingresos vs gastos</h2>
-                    <p>Últimos 6 meses.</p>
-                  </div>
-                  <span id="reportExpenseChange" class="report-change">Sin comparación</span>
-                </div>
-                <div class="chart-panel-body">
-                  <canvas id="reportTrendCanvas" role="img" aria-label="Ingresos y gastos de los últimos 6 meses"></canvas>
-                </div>
-              </section>
-
-              <section class="panel">
-                <div class="panel-head">
-                  <div>
-                    <h2>Gastos por categoría</h2>
-                    <p>Distribución del mes seleccionado.</p>
-                  </div>
-                </div>
-                <div class="chart-panel-body">
-                  <canvas id="reportCategoryCanvas" role="img" aria-label="Gastos por categoría del mes"></canvas>
-                  <p id="reportCategoryEmpty" class="empty" hidden>Sin gastos por categoría en este mes.</p>
-                </div>
-              </section>
-            </section>
-          </div>
-
-          <div class="report-tab-panel" data-report-tab-panel="detail" hidden>
-            <section class="panel">
+            <section id="reportAccountPanel" class="panel">
               <div class="panel-head">
                 <div>
                   <h2>Flujo por cuenta</h2>
-                  <p>Entradas y salidas netas del mes.</p>
+                  <p>Lo que entró menos lo que salió de cada cuenta.</p>
                 </div>
               </div>
               <div id="reportAccountFlow" class="report-breakdown"></div>
@@ -882,19 +882,19 @@
             <section class="panel">
               <div class="panel-head">
                 <div>
-                  <h2>Gastos principales</h2>
-                  <p>Los movimientos de gasto con mayor monto.</p>
+                  <h2>Todos los gastos</h2>
+                  <p>Del mayor al menor. Toca un título para ordenarlos.</p>
                 </div>
               </div>
               <div class="table-wrap">
                 <table class="stack-table report-expenses-table">
                   <thead>
                     <tr>
-                      <th>Fecha</th>
-                      <th>Descripción</th>
-                      <th>Categoría</th>
-                      <th>Cuenta</th>
-                      <th>Monto</th>
+                      <th data-sort="date" data-sort-key="reportExpenses" aria-sort="none" tabindex="0">Fecha</th>
+                      <th data-sort="description" data-sort-key="reportExpenses" aria-sort="none" tabindex="0">Descripción</th>
+                      <th data-sort="category" data-sort-key="reportExpenses" aria-sort="none" tabindex="0">Categoría</th>
+                      <th data-sort="account" data-sort-key="reportExpenses" aria-sort="none" tabindex="0">Cuenta</th>
+                      <th data-sort="amount" data-sort-key="reportExpenses" aria-sort="none" tabindex="0">Monto</th>
                     </tr>
                   </thead>
                   <tbody id="reportTopExpenses"></tbody>

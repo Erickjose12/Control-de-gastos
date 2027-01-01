@@ -77,7 +77,7 @@ const state = {
   ahorroMovementAhorroId: null,
   theme: localStorage.getItem("finanzas-theme") || "dark",
   uiBound: false,
-  charts: { category: null, trend: null, reportsCategory: null, reportsTrend: null },
+  charts: { category: null, trend: null, reportsTrend: null },
   activeReportTab: "summary",
 };
 
@@ -882,7 +882,8 @@ async function loadReports() {
   const data = await api(`/api/reports?month=${encodeURIComponent(month)}`);
   if ($("monthInput").value !== month) return;
   state.reports = data;
-  renderReports();
+  renderDashboardExtras();
+  if (state.activeView === "reportsView") await loadReportView();
 }
 
 // Sin monto para el mes no hay disponible que calcular (month_available en server.py).
@@ -1332,28 +1333,6 @@ function renderReportBreakdown(targetId, rows, emptyText) {
           .join("");
 }
 
-function renderComparisonCard(label, metric, toneWhenUp = "positive") {
-  const delta = Number(metric?.delta || 0);
-  const hasPercent = metric?.percent !== null && metric?.percent !== undefined;
-  const tone =
-    delta === 0 ? "neutral" : delta > 0 ? toneWhenUp : toneWhenUp === "positive" ? "negative" : "positive";
-  const sign = delta > 0 ? "+" : "";
-  // El porcentaje solo tiene signo propio cuando viene de una base positiva real (ver
-  // compare_metric en server.py); si no, mostramos solo el monto para no dar un "+-100%".
-  const percentText = !hasPercent
-    ? null
-    : delta === 0
-      ? "0%"
-      : `${Math.round(Number(metric.percent) * 100)}%`;
-  return `
-    <article class="comparison-card ${tone}">
-      <span>${escapeHtml(label)}</span>
-      <strong>${fmtMoney.format(metric?.current || 0)}</strong>
-      <small>Antes: ${fmtMoney.format(metric?.previous || 0)}</small>
-      <em>${sign}${fmtMoney.format(delta)}${percentText !== null ? ` · ${percentText}` : ""}</em>
-    </article>`;
-}
-
 function goalsCardsHtml(wedding, house) {
   const cards = [];
   if (wedding.hasData) {
@@ -1469,40 +1448,224 @@ function renderDashboardSections(projects) {
   $("dashboardSectionCards").innerHTML = [...cards, ...extra, add].join("");
 }
 
+// ---- Reportes: periodo, cuenta y categoría. El Dashboard sigue con el mes del encabezado (state.reports);
+// esta pantalla tiene su propio reporte (state.reportView), que es también el que se exporta.
+const reportFilters = { period: "", base: "", month: "", from: "", to: "", account: "", category: "" };
+let reportRequest = 0;
+
+// Primer y último día de un mes, contando meses desde el actual (-1 = mes pasado).
+function monthRange(offset, count = 1) {
+  const now = new Date();
+  const year = now.getFullYear();
+  const month = now.getMonth() + offset;
+  return [todayLocalIso(new Date(year, month, 1)), todayLocalIso(new Date(year, month + count, 0))];
+}
+
+function reportRange() {
+  const { period, month, from, to } = reportFilters;
+  if (period === "last") return monthRange(-1);
+  if (period === "three") return monthRange(-2, 3);
+  // El año llega hasta este mes: compararlo completo con el pasado haría ver bajas que no existen.
+  if (period === "year") return monthRange(-new Date().getMonth(), new Date().getMonth() + 1);
+  if (period === "custom") return [from, to];
+  if (period === "month" && month) {
+    const [year, number] = month.split("-").map(Number);
+    return [`${month}-01`, todayLocalIso(new Date(year, number, 0))];
+  }
+  return monthRange(0);
+}
+
+function reportQuery() {
+  const [from, to] = reportRange();
+  const { account, category } = reportFilters;
+  return new URLSearchParams({ from, to, account, category }).toString();
+}
+
+// Al entrar se muestra el mes elegido en el resto del sistema.
+function openReports() {
+  const base = $("monthInput").value;
+  if (base !== reportFilters.base) {
+    const current = todayLocalIso().slice(0, 7);
+    Object.assign(reportFilters, { base, month: base, period: !base || base === current ? "this" : "month" });
+  }
+  return loadReportView();
+}
+
+async function loadReportView() {
+  renderReportFilters();
+  const [from, to] = reportRange();
+  const status = $("reportStatus");
+  const problem = !from || !to ? "Elige las dos fechas." : from > to ? "La fecha «Desde» no puede ser después de «Hasta»." : "";
+  const request = ++reportRequest;
+  status.textContent = problem;
+  $("exportReportPdfBtn").disabled = $("exportReportExcelBtn").disabled = Boolean(problem);
+  if (problem) return;
+  const query = reportQuery();
+  try {
+    const data = await api(`/api/reports?${query}`);
+    if (request !== reportRequest) return;
+    state.reportView = { ...data, query };
+    renderReports();
+  } catch (error) {
+    if (request === reportRequest) status.textContent = readableError(error);
+  }
+}
+
+function setReportFilter(changes) {
+  Object.assign(reportFilters, changes);
+  loadReportView();
+}
+
+function renderReportFilters() {
+  const { period, month, from, to, account, category } = reportFilters;
+  document.querySelectorAll("[data-report-period]").forEach((button) => {
+    const active = button.dataset.reportPeriod === period;
+    button.classList.toggle("active", active);
+    button.setAttribute("aria-pressed", String(active));
+  });
+  $("reportMonthField").hidden = period !== "month";
+  $("reportFromField").hidden = $("reportToField").hidden = period !== "custom";
+  $("reportMonth").value = month;
+  // Mientras se escribe una fecha no se toca su campo.
+  if (document.activeElement !== $("reportFrom")) $("reportFrom").value = from;
+  if (document.activeElement !== $("reportTo")) $("reportTo").value = to;
+  $("reportClearBtn").hidden = period === "this" && !account && !category;
+}
+
+document.querySelectorAll("[data-report-period]").forEach((button) => {
+  button.addEventListener("click", () => {
+    const period = button.dataset.reportPeriod;
+    // «Otro mes» y «Elegir fechas» parten de lo que ya se está viendo.
+    const [from, to] = reportRange();
+    const changes = { period };
+    if (period === "custom" && reportFilters.period !== "custom") Object.assign(changes, { from, to });
+    if (period === "month" && reportFilters.period !== "month") changes.month = (to || todayLocalIso()).slice(0, 7);
+    setReportFilter(changes);
+  });
+});
+$("reportMonth").addEventListener("change", (event) => event.target.value && setReportFilter({ month: event.target.value }));
+$("reportFrom").addEventListener("change", (event) => setReportFilter({ from: event.target.value }));
+$("reportTo").addEventListener("change", (event) => setReportFilter({ to: event.target.value }));
+$("reportAccount").addEventListener("change", (event) => setReportFilter({ account: event.target.value }));
+$("reportCategory").addEventListener("change", (event) => setReportFilter({ category: event.target.value }));
+$("reportClearBtn").addEventListener("click", () => setReportFilter({ period: "this", account: "", category: "" }));
+
+// «Q 200.00 menos que en noviembre (-15%)»
+function reportChangeText(metric, comparison, singleMonth) {
+  const before = singleMonth ? `en ${longMonthLabel(comparison.previousMonth).replace(/ de \d+$/, "")}` : "en el periodo anterior";
+  if (!comparison.hasData) return `Sin movimientos ${before}`;
+  const delta = Number(metric.delta || 0);
+  if (!delta) return `Igual que ${before}`;
+  const percent = metric.percent === null ? "" : ` (${delta > 0 ? "+" : ""}${Math.round(metric.percent * 100)}%)`;
+  return `${fmtMoney.format(Math.abs(delta))} ${delta > 0 ? "más" : "menos"} que ${before}${percent}`;
+}
+
+const REPORT_CARDS = {
+  income: ["Ingresos", "income", 1],
+  expenses: ["Gastos", "expense", -1],
+  savings: ["Ahorro", "rate", 1],
+  balance: ["Ingresos menos gastos", "balance", 1],
+};
+
+function reportExpenseRows(rows) {
+  return rows
+    .map(
+      (item) => `
+        <li>
+          <span><strong>${escapeHtml(item.description)}</strong><small>${formatDisplayDate(item.date)} · ${escapeHtml(item.account)}</small></span>
+          <b>${fmtMoney.format(item.amount)}</b>
+        </li>`,
+    )
+    .join("");
+}
+
+function renderReportCategories(data) {
+  const target = $("reportCategories");
+  const open = new Set([...target.querySelectorAll("details[open]")].map((item) => item.dataset.category));
+  const total = Number(data.summary.expenses || 0);
+  const byCategory = {};
+  data.expenses.forEach((item) => (byCategory[item.category] ||= []).push(item));
+  target.innerHTML = data.byCategory.length
+    ? data.byCategory
+        .map(([name, amount]) => {
+          const percent = total ? (amount / total) * 100 : 0;
+          const rows = byCategory[name] || [];
+          return `
+            <details class="report-category" data-category="${escapeHtml(name)}" ${open.has(name) || data.category ? "open" : ""}>
+              <summary>
+                <span class="report-category-head">
+                  <span>${escapeHtml(name)} <small>${rows.length} ${rows.length === 1 ? "gasto" : "gastos"}</small></span>
+                  <span><strong>${fmtMoney.format(amount)}</strong><small>${percent > 0 && percent < 1 ? "menos de 1" : Math.round(percent)}%</small></span>
+                </span>
+                <span class="report-mini-track"><span class="report-mini-fill" style="width:${Math.max(1, percent)}%"></span></span>
+              </summary>
+              <ul tabindex="0" aria-label="Gastos de ${escapeHtml(name)}">${reportExpenseRows(rows)}</ul>
+            </details>`;
+        })
+        .join("")
+    : emptyState({ icon: "inbox", title: "Sin gastos en este periodo", text: "Prueba con otras fechas o quita los filtros." });
+}
+
 function renderReports() {
-  const data = state.reports;
-  const summary = data.summary || {};
-  $("reportIncomeKpi").textContent = fmtMoney.format(summary.income || 0);
-  $("reportExpenseKpi").textContent = fmtMoney.format(summary.expenses || 0);
-  $("reportSavingsKpi").textContent = summary.income
-    ? `${fmtMoney.format(summary.savings || 0)} / ${Math.round(Number(summary.savingsRate || 0) * 100)}%`
-    : fmtMoney.format(summary.savings || 0);
-  $("reportBalanceKpi").textContent = fmtMoney.format(summary.balance || 0);
+  const data = state.reportView;
+  if (!data) return;
+  const summary = data.summary;
+  const comparison = data.comparison;
 
-  const expenseChange = Number(summary.expenseChange || 0);
-  $("reportExpenseChange").textContent =
-    expenseChange === 0
-      ? "Sin cambio vs. mes anterior"
-      : `${expenseChange > 0 ? "+" : ""}${Math.round(expenseChange * 100)}% gastos vs. mes anterior`;
-  $("reportExpenseChange").className = `report-change ${expenseChange > 0 ? "negative" : "positive"}`;
+  // Solo lo que tiene movimientos; lo elegido se conserva aunque ya no tenga.
+  for (const [id, values, selected, label] of [
+    ["reportAccount", data.options.accounts, reportFilters.account, "Todas las cuentas"],
+    ["reportCategory", data.options.categories, reportFilters.category, "Todas las categorías"],
+  ]) {
+    fillFilterSelect(id, [...values, selected], label);
+    $(id).value = selected;
+  }
 
-  const comparison = data.comparison || {};
-  $("reportComparisonLabel").textContent =
-    comparison.previousMonth && comparison.currentMonth
-      ? `${reportMonthLabel(comparison.previousMonth)} vs. ${reportMonthLabel(comparison.currentMonth)}`
-      : "Sin comparación";
-  $("reportComparison").innerHTML = `
-    ${renderComparisonCard("Ingresos", comparison.income, "positive")}
-    ${renderComparisonCard("Gastos", comparison.expenses, "negative")}
-    ${renderComparisonCard("Ahorro", comparison.savings, "positive")}
-    ${renderComparisonCard("Resultado", comparison.balance, "positive")}
-  `;
+  $("reportScope").textContent =
+    `Del ${formatDisplayDate(data.start)} al ${formatDisplayDate(data.end)} · ${data.account || "Todas las cuentas"} · ${data.category || "Todas las categorías"}`;
+  $("reportHeadline").textContent = data.headline.map((part) => (typeof part === "number" ? fmtMoney.format(part) : part)).join("");
+  $("reportKpis").innerHTML = data.metrics
+    .map((key) => {
+      const [label, tone, good] = REPORT_CARDS[key];
+      const delta = comparison.hasData ? Number(comparison[key].delta || 0) * good : 0;
+      const share =
+        key === "savings" && !data.filtered && summary.income > 0 && summary.savings > 0
+          ? `<small>${Math.round(summary.savingsRate * 100)}% de tus ingresos</small>`
+          : "";
+      return `
+        <article class="kpi ${tone}">
+          <span>${label}</span>
+          <strong>${fmtMoney.format(summary[key])}</strong>
+          ${share}
+          <em class="${delta > 0 ? "positive" : delta < 0 ? "negative" : ""}">${reportChangeText(comparison[key], comparison, data.singleMonth)}</em>
+        </article>`;
+    })
+    .join("");
+  $("reportCompared").textContent =
+    `Se compara con el periodo del ${formatDisplayDate(comparison.start)} al ${formatDisplayDate(comparison.end)}.`;
+  renderReportCategories(data);
 
-  const banks = data.byBank || [];
+  $("reportTrendHint").textContent = `Meses completos, los últimos ${data.trend.length}.`;
+  $("reportTrendRows").innerHTML = [...data.trend]
+    .reverse()
+    .map(
+      (item) => `
+        <tr>
+          <td>${longMonthLabel(item.month)}</td>
+          <td class="money">${fmtMoney.format(item.income)}</td>
+          <td class="money">${fmtMoney.format(item.expenses)}</td>
+          <td class="money">${fmtMoney.format(item.savings)}</td>
+          <td class="money">${fmtMoney.format(item.balance)}</td>
+        </tr>`,
+    )
+    .join("");
+  renderReportsTrendChart();
+
+  $("reportBankPanel").hidden = $("reportAccountPanel").hidden = Boolean(data.account);
   $("reportBankSummary").innerHTML =
-    banks.length === 0
-      ? emptyState({ icon: "bank", title: "Sin movimientos por banco", text: "Aparecerán cuando registres o importes movimientos de este mes." })
-      : banks
+    data.byBank.length === 0
+      ? emptyState({ icon: "bank", title: "Sin movimientos por banco", text: "No hay movimientos en este periodo." })
+      : data.byBank
           .map((bank) => {
             const tone = Number(bank.net || 0) >= 0 ? "positive" : "negative";
             const movementLabel = Number(bank.count || 0) === 1 ? "movimiento" : "movimientos";
@@ -1524,75 +1687,43 @@ function renderReports() {
               </article>`;
           })
           .join("");
-
-  renderReportsTrendChart();
-  renderReportsCategoryChart();
-
-  renderReportBreakdown("reportAccountFlow", data.byAccount || [], "Sin movimientos por cuenta.");
-
-  renderReportGoals(data.wedding || {}, data.house || {});
-
-  const topExpenses = data.topExpenses || [];
-  $("reportTopExpenses").innerHTML =
-    topExpenses.length === 0
-      ? emptyRow(5, { icon: "inbox", title: "Sin gastos en este mes", text: "Tus gastos más altos aparecerán aquí." })
-      : topExpenses
-          .map(
-            (expense) => `
-              <tr>
-                <td>${escapeHtml(expense.date)}</td>
-                <td class="description">${escapeHtml(expense.description)}</td>
-                <td>${escapeHtml(expense.category)}</td>
-                <td>${escapeHtml(expense.account)}</td>
-                <td class="money amount-expense">${fmtMoney.format(expense.amount)}</td>
-              </tr>`,
-          )
-          .join("");
-
-  renderDashboardExtras();
+  renderReportBreakdown("reportAccountFlow", data.byAccount, "Sin movimientos por cuenta.");
+  renderReportGoals(data.wedding, data.house);
+  renderReportExpenses();
 }
 
-function renderReportsCategoryChart() {
-  if (typeof Chart === "undefined" || state.activeReportTab !== "trends") return;
-  const canvas = $("reportCategoryCanvas");
-  const byCategory = state.reports?.byCategory || [];
-  const hasData = byCategory.length > 0;
-  $("reportCategoryEmpty").hidden = hasData;
-  canvas.hidden = !hasData;
-  if (!hasData) {
-    if (state.charts.reportsCategory) {
-      state.charts.reportsCategory.destroy();
-      state.charts.reportsCategory = null;
-    }
-    return;
-  }
-  const labels = byCategory.map(([category]) => category);
-  const values = byCategory.map(([, amount]) => Number(amount || 0));
-  const palette = chartPalette();
-  const colors = labels.map((_, index) => palette[index % palette.length] || "#8292b5");
-  const textColor = cssVar("--ink");
-  if (state.charts.reportsCategory) {
-    state.charts.reportsCategory.destroy();
-  }
-  state.charts.reportsCategory = new Chart(canvas, {
-    type: "doughnut",
-    data: { labels, datasets: [{ data: values, backgroundColor: colors, borderWidth: 0 }] },
-    options: {
-      responsive: true,
-      maintainAspectRatio: false,
-      plugins: {
-        legend: { position: "bottom", labels: { color: textColor, boxWidth: 12, padding: 10, font: { size: 11 } } },
-        tooltip: { callbacks: { label: (ctx) => `${ctx.label}: ${fmtMoney.format(ctx.parsed)}` } },
-      },
-    },
+function renderReportExpenses() {
+  const data = state.reportView;
+  const body = $("reportTopExpenses");
+  const rows = sortRows("reportExpenses", data.expenses, {
+    date: (item) => item.date,
+    description: (item) => item.description,
+    category: (item) => item.category,
+    account: (item) => item.account,
+    amount: (item) => Number(item.amount),
   });
+  const shown = paginate("reportExpenses", rows, body, renderReportExpenses, pagerSignature(data.query));
+  body.innerHTML = shown.length
+    ? shown
+        .map(
+          (expense) => `
+            <tr>
+              <td>${formatDisplayDate(expense.date)}</td>
+              <td class="description">${escapeHtml(expense.description)}</td>
+              <td>${escapeHtml(expense.category)}</td>
+              <td>${escapeHtml(expense.account)}</td>
+              <td class="money amount-expense">${fmtMoney.format(expense.amount)}</td>
+            </tr>`,
+        )
+        .join("")
+    : emptyRow(5, { icon: "inbox", title: "Sin gastos en este periodo", text: "Prueba con otras fechas o quita los filtros." });
 }
 
 function renderReportsTrendChart() {
   if (typeof Chart === "undefined" || state.activeReportTab !== "trends") return;
   const canvas = $("reportTrendCanvas");
-  const trend = state.reports?.trend || [];
-  const labels = trend.map((item) => reportMonthLabel(item.month));
+  const trend = state.reportView?.trend || [];
+  const labels = trend.map((item) => `${reportMonthLabel(item.month)}${trend.length > 6 ? ` ${item.month.slice(2, 4)}` : ""}`);
   const textColor = cssVar("--ink");
   const gridColor = cssVar("--line");
   const data = {
@@ -1643,10 +1774,7 @@ function setReportTab(tab) {
   document.querySelectorAll(".report-tab-panel").forEach((panel) => {
     panel.hidden = panel.dataset.reportTabPanel !== tab;
   });
-  if (tab === "trends" && state.reports) {
-    renderReportsTrendChart();
-    renderReportsCategoryChart();
-  }
+  if (tab === "trends") renderReportsTrendChart();
 }
 
 document.querySelectorAll(".report-tab[data-report-tab]").forEach((btn) => {
@@ -2058,8 +2186,9 @@ setProfileTab(sessionStorage.getItem("finanzas-profile-tab") || "datos");
 function exportReport(format) {
   const link = document.createElement("a");
   const extension = format === "pdf" ? "pdf" : "xlsx";
-  link.href = `/api/reports/export?month=${encodeURIComponent(state.reports.month)}&format=${format}`;
-  link.download = `reporte-financiero-${state.reports.month}.${extension}`;
+  // El nombre del archivo lo pone el servidor segun el periodo.
+  link.href = `/api/reports/export?${reportQuery()}&format=${format}`;
+  link.download = `reporte-financiero.${extension}`;
   link.hidden = true;
   document.body.appendChild(link);
   link.click();
@@ -2873,10 +3002,11 @@ function setActiveView(viewId) {
     jobsView: ["Trabajos", "Lo que te paga cada empresa: sueldo mensual, aguinaldo, bono 14 y más."],
     weddingView: ["Gastos de boda", "Presupuesto, abonos y proveedores del evento."],
     houseView: ["Gastos de la casa", "Control de pagos, documentos y evidencias de la casa."],
-    reportsView: ["Reportes", "Analiza tendencias, categorías y comportamiento mensual."],
+    reportsView: ["Reportes", "Elige el periodo y mira en qué se fue tu dinero."],
     profileView: ["Mi perfil", "Tus datos, la apariencia del sistema, tu acceso y tus respaldos."],
   };
   if (viewId === "profileView") loadBackups();
+  if (viewId === "reportsView") openReports();
   // Al volver al Dashboard se piden sus datos: pudo crearse una seccion o un primer registro.
   if (viewId === "summaryView" && state.dashboard) Promise.all([loadDashboard(), loadReports()]);
   state.projectId = project?.id ?? null;
@@ -2886,8 +3016,8 @@ function setActiveView(viewId) {
     : titles[viewId] || titles.summaryView;
   $("viewTitle").textContent = state.profile?.preferences?.viewLabels?.[viewId]?.name || title;
   $("viewSubtitle").textContent = subtitle;
-  // El perfil no depende del mes: se oculta el selector y el chip queda marcado.
-  document.querySelector(".page-heading .month-picker").hidden = viewId === "profileView" || Boolean(project);
+  // El perfil no depende del mes y Reportes tiene su propio periodo: se oculta el selector.
+  document.querySelector(".page-heading .month-picker").hidden = ["profileView", "reportsView"].includes(viewId) || Boolean(project);
   $("profileChip").classList.toggle("active", viewId === "profileView");
 }
 
@@ -3518,7 +3648,6 @@ function redrawCharts() {
   renderDashboardCategoryChart();
   renderDashboardTrendChart();
   renderReportsTrendChart();
-  renderReportsCategoryChart();
 }
 
 $("themeToggle").addEventListener("click", () => {
